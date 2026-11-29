@@ -40,7 +40,7 @@ function textOfFiles(root: string, matches: (name: string) => boolean): string {
 const generatedText = (root: string): string => textOfFiles(root, name => name.endsWith('.generated.ts'));
 
 /** The text of every `models.validators.generated.ts` under `root`; empty when the job wrote none. */
-const validatorsText = (sourceRoot: string): string => textOfFiles(sourceRoot, name => name === 'models.validators.generated.ts');
+const validatorsText = (root: string): string => textOfFiles(root, name => name === 'models.validators.generated.ts');
 
 function assertGeneratedValidatorsBound(source: string): void {
   assert.ok((source.match(/\bvalidate_\w+_[0-9a-f]{8}\b/g) ?? []).length >= 1, 'a codec binds to the generated validators');
@@ -56,7 +56,7 @@ test('global validation true binds IObject and IModel codecs to generated valida
   await compile(root);
   const source = generatedText(root);
   assertGeneratedValidatorsBound(source);
-  const companion = await importGeneratedModule(root, 'the payload companion', 'build/payload.model.generated.js');
+  const companion = await importGeneratedModule(root, 'the payload companion', 'build/__golem__/models/src/payload.model.generated.js');
   assert.equal(typeof companion.validateTPayload, 'function', 'the companion exports the validator of the interface');
   assert.equal(typeof companion.validateTAlias, 'function', 'the companion exports the validator of the alias');
   const { Payload } = await loadModelClasses(path.join(root, 'build/payload.model.js'), ['Payload']);
@@ -99,7 +99,7 @@ test('a sanity project emits no value limit and no validation function, and its 
   writeMixedModels(sourceRoot);
   writeModelGolemYaml(root, { validation: 'sanity' });
   await compile(root);
-  const validators = validatorsText(sourceRoot);
+  const validators = validatorsText(root);
   assert.notEqual(validators, '', 'the sanity project writes its validators module');
   assert.equal(/notBlank|rules\.js|\.length\s*<|codePointLength/.test(validators), false, 'the validators module holds no limit and imports no validation function');
   await importGeneratedModule(root, 'the generated model', 'build/mixed.model.js');
@@ -117,7 +117,7 @@ test('a project at true whose models are all off writes no validators module', a
   }]);
   writeModelGolemYaml(root, { validation: true });
   await compile(root);
-  assert.equal(validatorsText(sourceRoot), '');
+  assert.equal(validatorsText(root), '');
 });
 
 test('an off model with a validation function in its own file, held by a validating model, generates', async (t: TestContext) => {
@@ -131,7 +131,7 @@ test('an off model with a validation function in its own file, held by a validat
   writeGeneratedArtifacts(Object.entries(files).map(([name, content]) => ({ path: path.join(sourceRoot, name), content })));
   writeModelGolemYaml(root, { validation: true });
   await compile(root);
-  await importGeneratedModule(root, 'the generated model', 'build/parent.model.generated.js');
+  await importGeneratedModule(root, 'the generated model', 'build/__golem__/models/src/parent.model.generated.js');
   const codec = requireObjectCodec(generatedCodecIdFromRoot(root, 'TParent'));
   assert.equal(codec.validate({ child: { secret: '  ' }, note: 'ok' }), true, 'the off child is not checked');
   assert.equal(codec.validate({ child: { secret: 'x' }, note: 5 }), false);
@@ -167,10 +167,9 @@ test('SDK Money $ref plus extra TValidation, local TValidation, and TSerde compi
     'src/rules.ts': fixtureFile('rules.ts'),
     'src/checkout.model.ts': fixtureFile('checkout.model.ts').replace("'./sdk/index.js'", "'../sdk/index.js'"),
   });
-  const sourceRoot = path.join(root, 'src');
   const source = generatedText(root);
   assertGeneratedValidatorsBound(source);
-  const companion = fs.readFileSync(path.join(sourceRoot, 'checkout.model.generated.ts'), 'utf8');
+  const companion = fs.readFileSync(path.join(root, '.golem/models/src/checkout.model.generated.ts'), 'utf8');
   assert.equal((companion.match(/^import \{ [^}]*validate_[^}]+\} from /gm) ?? []).length, 1, 'the parent companion imports the shared validators once');
   const { Checkout } = await loadModelClasses(path.join(root, 'build/src/checkout.model.js'), ['Checkout']);
   const codec = requireObjectCodec(generatedCodecIdFromRoot(root, 'TCheckout'));

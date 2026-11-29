@@ -35,16 +35,15 @@ test('reformatting model and codec sources leaves every generated file unchanged
   for (const [file, content] of before) assert.equal(after.get(file), content, file);
 });
 
-const CONSUMER = `import type { ModelFields } from '@exprtlabs/golem/model';
-import { assert, fromWireFormat, parse, stringify, toWireFormat, validate, type WireFormat } from '@exprtlabs/golem/serde';
+const CONSUMER = `import { assert, fromWireFormat, parse, stringify, toWireFormat, validate, type WireFormat } from '@exprtlabs/golem/serde';
 import type { TTask } from './task.model.js';
 
-const task: ModelFields<TTask> = { title: 'a', priority: 1 };
+const task: TTask = { title: 'a', priority: 1 };
 export const text: string = stringify<TTask>(task, { validate: false });
 export const wire: WireFormat<TTask> = toWireFormat<TTask>(task);
-export const decoded: ModelFields<TTask> = fromWireFormat<TTask>(wire);
-export const parsed: ModelFields<TTask> = parse<TTask>(text);
-export function narrowed(value: unknown): ModelFields<TTask> { return validate<TTask>(value) ? value : assert<TTask>(value); }
+export const decoded: TTask = fromWireFormat<TTask>(wire);
+export const parsed: TTask = parse<TTask>(text);
+export function narrowed(value: unknown): TTask { return validate<TTask>(value) ? value : assert<TTask>(value); }
 // @ts-expect-error a title that is no string is no task
 stringify<TTask>({ title: 1, priority: 1 });
 `;
@@ -64,8 +63,8 @@ test('model companion assert functions share one runtime helper', t => {
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-assert-helper-', name: null, linkWorkspaceNodeModules: true });
   writeModelSources(sourceRoot, priority(''));
   const companion = generate({ root, profile: { validation: true } }).artifacts.find(artifact => artifact.path.endsWith('task.model.generated.ts'))?.content ?? '';
-  assert.match(companion, /^export function assertTTask\(value: unknown, options\?: __GolemValidateOptions\): unknown \{\n  return __golemAssertModel_TTask\(value, options\);/m);
-  assert.match(companion, /^function __golemAssertModel_TTask\(value: unknown, options\?: __GolemSerdeOptions\): unknown \{\n  assertModelValue\(value, options, /m);
+  assert.match(companion, /^export function assertTTask\(value: unknown, options\?: __GolemValidateOptions\): Record<string, unknown> \{\n  return __golemAssertModel_TTask\(value, options\);/m);
+  assert.match(companion, /^function __golemAssertModel_TTask\(value: unknown, options\?: __GolemSerdeOptions\): Record<string, unknown> \{\n  assertModelValue\(value, options, /m);
 });
 
 test('a model file that declares only IObject types compiles under noUnusedLocals', async t => {

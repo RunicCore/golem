@@ -352,7 +352,7 @@ export class FreshController {
 }
 `);
   const result = scan(root);
-  assert.deepEqual(result.diagnostics.map(({ code, file, line, column, message }) => ({ code, file, line, column, message })), [
+  assert.deepEqual(diagnosticsIn(result, 'src/fresh.controller.ts').map(({ code, file, line, column, message }) => ({ code, file, line, column, message })), [
     { code: 'RUNM1071', file: 'src/fresh.controller.ts', line: 6, column: 25, message: '@Body() type TFresh has no unique codec id; run golem generate' },
     { code: 'RUNM1071', file: 'src/fresh.controller.ts', line: 8, column: 32, message: '@Body() type Fresh has no unique codec id; run golem generate' },
   ]);

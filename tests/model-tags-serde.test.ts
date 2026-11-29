@@ -239,8 +239,8 @@ import type { TA } from './a.model.js';
 export type TB = IObject<{ back?: TA; copy: Pick<TA, 'token'> }>;
 `.text);
   await buildModelProjectWith(root, { validation: true });
-  const a = await loadFunctions(path.join(root, 'build/a.model.generated.js'), ['parseTA', 'stringifyTA']);
-  const b = await loadFunctions(path.join(root, 'build/b.model.generated.js'), ['parseTB', 'stringifyTB']);
+  const a = await loadFunctions(path.join(root, 'build/__golem__/models/src/a.model.generated.js'), ['parseTA', 'stringifyTA']);
+  const b = await loadFunctions(path.join(root, 'build/__golem__/models/src/b.model.generated.js'), ['parseTB', 'stringifyTB']);
 
   assert.deepEqual(a.parseTA('{"token":"4","other":{"copy":{"token":"5"}}}'), { token: 4, other: { copy: { token: 5 } } });
   assert.deepEqual(JSON.parse(requireString(a.stringifyTA({ token: 4, other: { copy: { token: 5 } } }), 'text')), { token: '4', other: { copy: { token: '5' } } });
@@ -268,7 +268,7 @@ export type TLinkWire = IObject<{ label: string; next?: TLinkWire }>;
 export type TChain = IObject<{ path: string & TSerde<typeof encode, typeof decode> }>;
 `);
     await buildModelProjectWith(root, { validation });
-    const a = await loadFunctions(path.join(root, 'build/a.model.generated.js'), ['parseTChain', 'stringifyTChain']);
+    const a = await loadFunctions(path.join(root, 'build/__golem__/models/src/a.model.generated.js'), ['parseTChain', 'stringifyTChain']);
     assert.deepEqual(a.parseTChain('{"path":{"label":"a","next":{"label":"b"}}}'), { path: 'a>b' });
     assert.deepEqual(JSON.parse(requireString(a.stringifyTChain({ path: 'a>b' }), 'text')), { path: { label: 'a', next: { label: 'b' } } });
   });
@@ -314,7 +314,7 @@ export type TBoth = IModel<{ token: Token; label: string } & { token: Token; at:
 export type TEither = IModel<{ value: ({ kind: 'one'; token: Token } | { kind: 'two'; other: Token }) & Discriminator<'kind'> }>;
 `);
     await buildModelProjectWith(root, { validation });
-    await importGeneratedModule(root, 'the generated model', 'build/a.model.generated.js');
+    await importGeneratedModule(root, 'the generated model', 'build/__golem__/models/src/a.model.generated.js');
     const encodeCalls = await loadCounter(path.join(root, 'build/codecs.js'), 'encodeCalls');
     const both = requireObjectCodec(generatedCodecIdFromRoot(root, 'TBoth'));
     const at = new Date('2025-01-02T03:04:05.000Z');

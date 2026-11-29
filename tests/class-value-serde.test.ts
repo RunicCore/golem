@@ -61,15 +61,14 @@ export {};
  * A field typed `unknown` or `string` fails the assignments, and the `@ts-expect-error` line fails when the field is not a class.
  */
 async function assertFieldClasses(root: string, sourceRoot: string, imports: readonly string[], fields: Readonly<Record<string, string>>): Promise<void> {
-  const lines = Object.entries(fields).map(([field, type]) => `export const ${field}: ${type} = null as unknown as ModelFields<TA>['${field}'];`);
+  const lines = Object.entries(fields).map(([field, type]) => `export const ${field}: ${type} = null as unknown as TA['${field}'];`);
   const [firstField] = Object.keys(fields);
   fs.writeFileSync(path.join(sourceRoot, 'probe.ts'), [
-    "import type { ModelFields } from '@exprtlabs/golem/model';",
     "import type { TA } from './a.model.js';",
     ...imports,
     ...lines,
     '// @ts-expect-error the field is a class instance, not a string',
-    `export const notString: string = null as unknown as ModelFields<TA>['${firstField}'];`,
+    `export const notString: string = null as unknown as TA['${firstField}'];`,
     '',
   ].join('\n'));
   await command(root, process.execPath, [TSC, '-p', 'tsconfig.json', '--noEmit']);

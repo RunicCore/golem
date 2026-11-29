@@ -159,7 +159,7 @@ test('a scan that fails after a good run is reported, and the run keeps its line
   // protects: T-429 a fault of the scan after a run must not drop the run line the caller prints
   const { root, config } = generationWatchFixture(t);
   const model = path.join(root, 'src/cart.model.ts');
-  const companion = path.join(root, 'src/cart.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/cart.model.generated.ts');
   const goodModel = fs.readFileSync(model, 'utf8');
   // The scan after the run is the first stat that finds the run's output: the scans before it do not.
   let armed = false;
@@ -192,7 +192,7 @@ test('a job record that cannot be saved after the job wrote its files is reporte
   // protects: T-484 a failed record save does not say that the job wrote no files
   const { root, config } = generationWatchFixture(t);
   const model = path.join(root, 'src/cart.model.ts');
-  const companion = path.join(root, 'src/cart.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/cart.model.generated.ts');
   let armed = false;
   const rename = (from: string, to: string): void => {
     if (armed && path.basename(to) === 'jobs.json') {
@@ -265,7 +265,7 @@ test('watch keeps model dependencies outside the models root after a run that re
   const { runs, errors, context, stop } = startGenerationWatch(config);
 
   try {
-    const companion = path.join(app, 'src/cart.model.generated.ts');
+    const companion = path.join(app, '.golem/models/src/cart.model.generated.ts');
     await until(() => runs() >= 1 && fs.existsSync(companion), () => `initial generation ${context()}`);
     assert.doesNotMatch(fs.readFileSync(companion, 'utf8'), /\btag\b/);
 
@@ -296,9 +296,9 @@ test('watch generates a new file that ends in a configured model suffix', async 
   fs.writeFileSync(path.join(root, 'src/cart.entity.ts'), entity('Cart'));
   const { errors, stop, context } = startGenerationWatch(config);
   try {
-    await until(() => fs.existsSync(path.join(root, 'src/cart.entity.generated.ts')), () => `initial generation ${context()}`);
+    await until(() => fs.existsSync(path.join(root, '.golem/models/src/cart.entity.generated.ts')), () => `initial generation ${context()}`);
     fs.writeFileSync(path.join(root, 'src/pet.entity.ts'), entity('Pet'));
-    await until(() => fs.existsSync(path.join(root, 'src/pet.entity.generated.ts')), () => `the new file is generated ${context()}`);
+    await until(() => fs.existsSync(path.join(root, '.golem/models/src/pet.entity.generated.ts')), () => `the new file is generated ${context()}`);
   } finally {
     stop();
   }
@@ -314,7 +314,7 @@ test('watch generates a new model file in a folder of the models root outside sr
     await until(() => runs() === 1, 'initial generation');
     fs.mkdirSync(path.join(root, 'lib'));
     fs.writeFileSync(path.join(root, 'lib/pet.model.ts'), "import type { IModel } from '@exprtlabs/golem/model';\n\nexport type TPet = IModel<{ name: string }>;\n");
-    await until(() => fs.existsSync(path.join(root, 'lib/pet.model.generated.ts')), () => `the companion is written (errors=${errors.map(String).join('; ')})`);
+    await until(() => fs.existsSync(path.join(root, '.golem/models/lib/pet.model.generated.ts')), () => `the companion is written (errors=${errors.map(String).join('; ')})`);
     assert.equal(runs(), 2, 'one regeneration for the new file');
   } finally {
     stop();
@@ -325,7 +325,7 @@ test('watch generates a new model file in a folder of the models root outside sr
 test('watch generates a new file that a run in flight did not read', async (t: TestContext) => {
   // protects: T-307 a model file created during a run is generated without another edit
   const { root, config } = generationWatchFixture(t);
-  const companion = path.join(root, 'src/cart.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/cart.model.generated.ts');
   let createWhileRunning = false;
   // The companion is published by rename after the run read its sources: create a model file at that moment.
   const rename = (from: string, to: string): void => {
@@ -340,7 +340,7 @@ test('watch generates a new file that a run in flight did not read', async (t: T
     await until(() => runs() === 1, 'initial generation');
     createWhileRunning = true;
     fs.writeFileSync(path.join(root, 'src/cart.model.ts'), fs.readFileSync(path.join(root, 'src/cart.model.ts'), 'utf8').replace('note: string', 'note: string; edited?: boolean'));
-    await until(() => fs.existsSync(path.join(root, 'src/pet.model.generated.ts')), () => `the model created during the run is generated (errors=${errors.map(String).join('; ')})`);
+    await until(() => fs.existsSync(path.join(root, '.golem/models/src/pet.model.generated.ts')), () => `the model created during the run is generated (errors=${errors.map(String).join('; ')})`);
     assert.equal(createWhileRunning, false, 'the file was created while the triggered run was writing');
   } finally {
     stop();
@@ -359,7 +359,7 @@ test('a file that is no source, added to a watched folder, starts no run', async
     fs.writeFileSync(path.join(root, 'src/cart.model.ts~'), 'editor backup');
     // The sentinel edit starts run 2 only if the files above started none before it.
     fs.writeFileSync(source, fs.readFileSync(source, 'utf8').replace('note: string', 'note: string; sentinel?: boolean'));
-    await until(() => fs.readFileSync(path.join(root, 'src/cart.model.generated.ts'), 'utf8').includes('sentinel'), 'the sentinel edit is generated');
+    await until(() => fs.readFileSync(path.join(root, '.golem/models/src/cart.model.generated.ts'), 'utf8').includes('sentinel'), 'the sentinel edit is generated');
     assert.equal(runs(), 2);
   } finally {
     stop();
@@ -377,9 +377,9 @@ test('an edit of a source and a new source in the model output folder each start
   try {
     await until(() => runs() === 1, () => `initial generation ${context()}`);
     fs.writeFileSync(source, fs.readFileSync(source, 'utf8').replace('note: string', 'note: string; sentinel?: boolean'));
-    await until(() => fs.readFileSync(path.join(root, 'src/cart.model.generated.ts'), 'utf8').includes('sentinel'), () => `the edit is generated ${context()}`);
+    await until(() => fs.readFileSync(path.join(root, 'src/src/cart.model.generated.ts'), 'utf8').includes('sentinel'), () => `the edit is generated ${context()}`);
     fs.writeFileSync(path.join(root, 'src/pet.model.ts'), "import type { IModel } from '@exprtlabs/golem/model';\n\nexport type TPet = IModel<{ name: string }>;\n");
-    await until(() => fs.existsSync(path.join(root, 'src/pet.model.generated.ts')), () => `the new source is generated ${context()}`);
+    await until(() => fs.existsSync(path.join(root, 'src/src/pet.model.generated.ts')), () => `the new source is generated ${context()}`);
   } finally {
     stop();
   }
@@ -390,7 +390,7 @@ test('an editor save by renaming over the file, a save through a backup file and
   // protects: R-31 the events of an editor's save and of a delete reach the watch as one run each
   const { root, config } = generationWatchFixture(t);
   const source = path.join(root, 'src/cart.model.ts');
-  const companion = path.join(root, 'src/cart.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/cart.model.generated.ts');
   const pet = path.join(root, 'src/pet.model.ts');
   const original = fs.readFileSync(source, 'utf8');
   const edited = (field: string): string => original.replace('note: string', `note: string; ${field}?: boolean`);
@@ -409,7 +409,7 @@ test('an editor save by renaming over the file, a save through a backup file and
     assert.equal(runs(), 3, 'one run for the save');
 
     fs.writeFileSync(pet, newModel('Pet'));
-    const petCompanion = path.join(root, 'src/pet.model.generated.ts');
+    const petCompanion = path.join(root, '.golem/models/src/pet.model.generated.ts');
     await until(() => fs.existsSync(petCompanion), `the new model is generated ${context()}`);
     fs.rmSync(pet);
     await until(() => !fs.existsSync(petCompanion), `the output of the deleted model is removed ${context()}`);
@@ -483,7 +483,7 @@ test('watch generates once a missing file outside the models root, imported by a
   try {
     await until(() => errors.length > 0, 'the missing import is reported');
     fs.writeFileSync(path.join(root, 'shared/note.ts'), 'export type Note = { text: string };\n');
-    await until(() => fs.existsSync(path.join(app, 'src/cart.model.generated.ts')), () => `the created file starts a run (errors=${errors.map(String).join('; ')})`);
+    await until(() => fs.existsSync(path.join(app, '.golem/models/src/cart.model.generated.ts')), () => `the created file starts a run (errors=${errors.map(String).join('; ')})`);
   } finally {
     stop();
   }
@@ -534,7 +534,7 @@ for (const [way, include] of [['outside the root', '../shared/**/*.ts'], ['behin
     const { errors, stop, context } = startGenerationWatch(config);
     try {
       // The app writes the companion of a shared model into its own output, in the folder of the shared package.
-      const companion = (name: string): string => path.join(root, 'app/src/generated/models/shared', `${name}.model.generated.ts`);
+      const companion = (name: string): string => path.join(root, 'app/.golem/models/shared', `${name}.model.generated.ts`);
       await until(() => fs.existsSync(companion('money')), () => `initial generation ${context()}`);
       fs.writeFileSync(path.join(root, 'shared/order.model.ts'), newModel('Order'));
       await until(() => fs.existsSync(companion('order')), () => `the new shared model is generated ${context()}`);
@@ -554,7 +554,7 @@ test('watch generates a new model file in a shared folder that holds only a help
   try {
     await until(() => runs() === 1, () => `initial generation (errors=${errors.map(String).join('; ')})`);
     fs.writeFileSync(path.join(root, 'shared/billing/invoice.model.ts'), newModel('Invoice'));
-    const companion = path.join(root, 'app/src/generated/models/shared/billing/invoice.model.generated.ts');
+    const companion = path.join(root, 'app/.golem/models/shared/billing/invoice.model.generated.ts');
     await until(() => fs.existsSync(companion), () => `the model beside the helper is generated (errors=${errors.map(String).join('; ')})`);
   } finally {
     stop();
@@ -565,7 +565,7 @@ test('watch generates a new model file in a shared folder that holds only a help
 test('stopping an in-process watch closes its compiler', { skip: process.platform === 'win32' }, async (t: TestContext) => {
   const { root, config } = generationWatchFixture(t);
   const { errors, stop } = startGenerationWatch(config);
-  const companion = path.join(root, 'src/cart.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/cart.model.generated.ts');
   try {
     await until(() => fs.existsSync(companion) && compilerChildren(process.pid).length > 0, 'initial generation starts the compiler');
   } finally {
@@ -608,7 +608,7 @@ test('a pipeline session keeps a shared resource while a job that requested it i
 /** The cart model of `root` and its companion: `edit(field)` gives the source an optional boolean `field`, and `generated()` reads the companion ('' while it does not exist). */
 function cartModel(root: string): { companion: string; edit: (field: string) => void; generated: () => string } {
   const source = path.join(root, 'src/cart.model.ts');
-  const companion = path.join(root, 'src/cart.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/cart.model.generated.ts');
   const original = fs.readFileSync(source, 'utf8');
   const edit = (field: string): void => fs.writeFileSync(source, original.replace('note: string', `note: string; ${field}?: boolean`));
   const generated = (): string => fs.existsSync(companion) ? fs.readFileSync(companion, 'utf8') : '';

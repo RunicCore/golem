@@ -33,7 +33,7 @@ export type TBox = IObject<{ items: TTree | string; when: Date }>;
 `,
   });
   await buildModelProject(root);
-  const { stringifyTBox } = await loadFunctions(path.join(root, 'build/box.model.generated.js'), ['stringifyTBox']);
+  const { stringifyTBox } = await loadFunctions(path.join(root, 'build/__golem__/models/src/box.model.generated.js'), ['stringifyTBox']);
   return (value, options) => requireString(stringifyTBox(value, options), 'the JSON text');
 }
 

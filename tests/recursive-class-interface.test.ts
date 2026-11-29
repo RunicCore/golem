@@ -9,8 +9,7 @@ import { buildModelProject, createModelProject, writeModelGolemYaml, writeModelS
 import { expectJsonObject, valueAt } from './support/json.js';
 import { loadWireRoundTrip } from './support/recursive-fixtures.js';
 
-const MODELS = `import type { IModel } from '@exprtlabs/golem/model';
-import { TTreeBaseModel, TForestBaseModel, TGenericBaseModel, TApplesBaseModel } from './tree.model.generated.js';
+const MODELS = `import { model, type IModel } from '@exprtlabs/golem/model';
 export interface Tree { name: string; kids: Tree[] }
 export interface Page<T> { items: T[]; next?: Page<T> }
 export interface Äpfel { next?: Äpfel }
@@ -19,10 +18,10 @@ export type TApples = IModel<{ interfaced: Äpfel; aliased: Ärger }>;
 export type TTree = IModel<Tree>;
 export type TForest = IModel<{ root: Tree }>;
 export type TGeneric = IModel<{ page: Page<string> }>;
-export class TreeModel extends TTreeBaseModel {}
-export class ForestModel extends TForestBaseModel {}
-export class GenericModel extends TGenericBaseModel {}
-export class ApplesModel extends TApplesBaseModel {}
+export class TreeModel extends model<TTree>() {}
+export class ForestModel extends model<TForest>() {}
+export class GenericModel extends model<TGeneric>() {}
+export class ApplesModel extends model<TApples>() {}
 `;
 
 const CONTROLLER = `import { Body, Controller, Post } from '@nestjs/common';
@@ -54,7 +53,7 @@ for (const [label, profile] of [['validation off', { validation: false }], ['val
     writeModelGolemYaml(root, profile);
     const built = await buildModelProject(root);
     assert.equal(built.code, 0, `${built.stdout}${built.stderr}`);
-    const wire = await loadWireRoundTrip(path.join(root, 'build/tree.model.generated.js'), ['TTree', 'TForest', 'TApples', 'TGeneric']);
+    const wire = await loadWireRoundTrip(path.join(root, 'build/__golem__/models/src/tree.model.generated.js'), ['TTree', 'TForest', 'TApples', 'TGeneric']);
     const tree = { name: 'a', kids: [{ name: 'b', kids: [{ name: 'c', kids: [] }] }] };
     assert.deepEqual(wire('TTree', tree), tree);
     assert.deepEqual(wire('TForest', { root: tree }), { root: tree });

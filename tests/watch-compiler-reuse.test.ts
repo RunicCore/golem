@@ -30,7 +30,7 @@ test('watch reuses one compiler across edits and tsconfig path-mapping changes',
   const writeModel = (imports: readonly string[], fields: string): void => {
     fs.writeFileSync(modelSource, [...imports, original.replace('note: string', `note: string; ${fields}`)].join('\n'));
   };
-  const companion = path.join(root, 'src/cart.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/cart.model.generated.ts');
   const generated = (): string => fs.existsSync(companion) ? fs.readFileSync(companion, 'utf8') : '';
 
   const binary = path.join(workspace, 'packages/golem/dist/bin/golem.js');

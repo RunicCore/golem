@@ -50,13 +50,12 @@ test('toWireFormat<T> returns the emitted JSON type through the golem rewrite wi
     linkWorkspaceNodeModules: true,
   });
   writeModelSources(sourceRoot, {
-    'payment-editor.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+    'payment-editor.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Minimum } from '@exprtlabs/golem/tags';
-import { TPaymentEditorBaseModel } from './payment-editor.model.generated.js';
 
 export type TPaymentEditor = IModel<{ amount: number & Minimum<0>; note: string; paidAt: Date }>;
 
-export class PaymentEditor extends TPaymentEditorBaseModel {
+export class PaymentEditor extends model<TPaymentEditor>() {
   public get summary(): string {
     return \`\${this.amount}: \${this.note}\`;
   }
@@ -65,12 +64,11 @@ export class PaymentEditor extends TPaymentEditorBaseModel {
   });
   writeModelGolemYaml(root, { validation: true });
   writeModelSources(sourceRoot, {
-    'main.ts': `import { toWireFormat } from '@exprtlabs/golem/serde';
+    'main.ts': `import { toWireFormat, type WireFormat } from '@exprtlabs/golem/serde';
 import { PaymentEditor, type TPaymentEditor } from './payment-editor.model.js';
-import type { TPaymentEditorJSON } from './payment-editor.model.generated.js';
 
 const editor = new PaymentEditor({ amount: 30, note: 'Lunch', paidAt: new Date('2026-01-02T03:04:05.000Z') });
-const wire: TPaymentEditorJSON = toWireFormat<TPaymentEditor>(editor);
+const wire: WireFormat<TPaymentEditor> = toWireFormat<TPaymentEditor>(editor);
 const fromClass = toWireFormat<PaymentEditor>(editor);
 const paidAt: string = fromClass.paidAt;
 // @ts-expect-error summary is a model getter, not a wire field.
@@ -96,8 +94,7 @@ test('wire output omits optional fields that are absent or undefined', async t =
     linkWorkspaceNodeModules: true,
   });
   writeModelSources(sourceRoot, {
-    'visit.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TSlotBaseModel, TVisitBaseModel } from './visit.model.generated.js';
+    'visit.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 
 export type TSlot = IModel<{ at: Date; room?: string }>;
 export type TVisit = IModel<{
@@ -107,13 +104,13 @@ export type TVisit = IModel<{
   detail?: { at: Date; memo?: string };
   window?: Partial<Pick<TSlot, 'at' | 'room'>>;
 }>;
-export class Slot extends TSlotBaseModel {}
-export class Visit extends TVisitBaseModel {}
+export class Slot extends model<TSlot>() {}
+export class Visit extends model<TVisit>() {}
 `,
   });
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
-  const generated = await import(pathToFileURL(path.join(root, 'build/visit.model.generated.js')).href) as {
+  const generated = await import(pathToFileURL(path.join(root, 'build/__golem__/models/src/visit.model.generated.js')).href) as {
     readonly toWireFormatTVisit: (value: unknown) => Record<string, unknown>;
     readonly stringifyTVisit: (value: unknown) => string;
   };

@@ -23,7 +23,7 @@ function generateRoot(t: TestContext): string {
 test('nested TSerde with exact and T|T[] fail-fast reports one issue', async (t) => {
   const root = generateRoot(t);
   await compile(root);
-  const codecs = await loadFunctions(path.join(root, 'build/order.model.generated.js'), ['fromWireFormatTOrder']);
+  const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/order.model.generated.js'), ['fromWireFormatTOrder']);
   const loaded = requireRecord(codecs.fromWireFormatTOrder({
     money: { amount: '12.50', currency: 'USD' },
     tag: 'open',

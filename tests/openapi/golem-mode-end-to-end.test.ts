@@ -62,7 +62,7 @@ test('two golem-mode SDKs with one operation name share one models job; a modelO
   const first: GolemModeSdkSetup = { document: charges('createCharge'), folder: 'sdk/charges', name: 'Charges' };
   const second: GolemModeSdkSetup = { document: charges('createCharge', { note: { type: 'string' } }), folder: 'sdk/refunds', name: 'Refunds' };
   const project = await loadGolemModeProject(scope, 'golem-mode-two-', [first, second]);
-  const models = path.join(project.root, 'src/generated/models');
+  const models = path.join(project.root, '.golem/models');
   const written = ['models.validators.generated.ts', 'sdk/charges.sdk.generated.ts', 'sdk/refunds.sdk.generated.ts'].map(file => [file, fs.readFileSync(path.join(models, file), 'utf8')]);
   assert.match(written[0]![1]!, /export function validate_sdk_charges_createCharge_input\(/);
   assert.match(written[0]![1]!, /export function validate_sdk_refunds_createCharge_input\(/);

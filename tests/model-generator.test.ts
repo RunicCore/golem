@@ -177,7 +177,8 @@ test('a model named with a non-ASCII letter generates a companion that keeps the
   const source = path.join(sourceRoot, 'cafe.model.ts');
   fs.writeFileSync(source, "import type { IModel } from '@exprtlabs/golem/model';\nexport type TCafé = IModel<{ label: string }>;\n");
   const result = generate({ root, sources: [source], profile: { validation: true } });
-  assert.ok(result.artifacts.some(artifact => artifact.content.includes('registerModelBase("TCafé_')));
+  assert.ok(result.artifacts.some(artifact => artifact.path.endsWith('codec-keys.json') && artifact.content.includes('cafe.model.ts#TCafé')));
+  assert.ok(result.artifacts.some(artifact => artifact.content.includes('registerModelBase("TCaf__')));
 });
 
 test('rejects missing sources and profile-mismatched manifests before emitting artifacts', (t: TestContext) => {
@@ -806,7 +807,7 @@ test('a TValidation function of a folder outside the root runs in the built app'
   const root = sharedRulesApp(t);
   fs.writeFileSync(path.join(root, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { strict: true, target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', skipLibCheck: true, outDir: 'build', rootDir: '..' },
-    include: ['src/**/*.ts', '../shared/**/*.ts'],
+    include: ['src/**/*.ts', '../shared/**/*.ts', '.golem/models/**/*.ts'],
   }));
   await buildModelProjectWith(root, { validation: true });
   const { fromWireFormatTOrder, toWireFormatTOrder } = await loadFunctions(path.join(root, 'build/a/.golem/models/src/order.model.generated.js'), ['fromWireFormatTOrder', 'toWireFormatTOrder']);
@@ -1007,8 +1008,8 @@ export type TA = IModel<{ n: number & TValidation<typeof $v0> }>;
   );
 });
 
-test('a model class named in the form of a generated local stops generation with RUNM1088 where another model uses it', (t: TestContext) => {
-  // protects: T-643 R-59 an imported class named $b is a diagnostic with file and line, never a raw TypeError
+test('a model class named in the form of a generated local generates cleanly without importing the class name', (t: TestContext) => {
+  // protects: v1.2.0 companions resolve nested model classes via requireIModelClass(codecId) instead of importing the class directly
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-local-form-', name: 'local-form', linkWorkspaceNodeModules: true });
   writeModelSources(sourceRoot, {
     'b.model.ts': tsSource`import { model, type IModel } from '@exprtlabs/golem/model';
@@ -1020,12 +1021,8 @@ import { $b } from './b.model.js';
 export type TA = IModel<{ b: $b }>;
 `,
   });
-  assert.throws(
-    () => generate({ root, profile: { validation: true } }),
-    (error: unknown) => error instanceof Error && error.message.endsWith(
-      'b.model.ts:3:14 RUNM1088: The class is named "$b", which has the form of a local of generated code (a $, one lowercase letter and digits). Generated code cannot import it under that name. Rename it.',
-    ),
-  );
+  const result = generate({ root, profile: { validation: true } });
+  assert.ok(result.artifacts.some((artifact) => artifact.path.endsWith('a.model.generated.ts')));
 });
 
 test('serde functions exported under the form of a generated local are imported under an alias and convert', async (t: TestContext) => {
@@ -1082,7 +1079,7 @@ test('an empty model block scans from the golem.yaml folder, writes the default 
   assert.equal(job.id, 'model');
   assert.equal(job.package, '@exprtlabs/golem-model');
   assert.deepEqual(job.facts, {
-    id: 'model', outputs: [{ path: output, kind: 'folder', importedByApp: true }], ownedRoots: [output], inputFiles: [], inputFolders: [], readsProgram: true,
+    id: 'model', outputs: [{ path: output, kind: 'folder', importedByApp: true }], ownedRoots: [output], scanRoots: [app], inputFiles: [], inputFolders: [], readsProgram: true,
     provides: ['ModelBoundary', 'CodecsHost'], needs: [], hooks: ['model.validatorEnhancer', 'model.codecData'], watch: [{ suffixes: ['.model.ts', '.models.ts'] }],
   });
   assert.deepEqual(job.options, { root: app, directory: app, output, tsconfig: path.join(app, 'tsconfig.json'), profile: config.profile });
@@ -1176,7 +1173,7 @@ for (const [name, output, resolved] of [
     fs.mkdirSync(path.join(root, 'outside'));
     fs.symlinkSync(path.join(root, 'outside'), path.join(app, 'linked'), 'dir');
     await assert.rejects(() => resolveConfig(filename), (error: unknown) => error instanceof JobRuleError
-      && error.message === `Job model: output ${path.relative(process.cwd(), path.join(root, resolved))} is outside the tsconfig directory ${path.relative(process.cwd(), app)}. Move it inside.`);
+      && error.message === `Job model: root ${path.relative(process.cwd(), path.join(root, resolved))} is outside ${path.relative(process.cwd(), app)}; use one golem.yaml per tsconfig.`);
     assert.deepEqual(fs.readdirSync(path.join(root, 'outside')), []);
   });
 }

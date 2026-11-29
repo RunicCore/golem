@@ -45,9 +45,9 @@ async function run(cwd: string, script: string, env: NodeJS.ProcessEnv = { GOLEM
 const attempt = `const attempt = (use) => { try { use(); return null; } catch (error) { return error.message; } };`;
 
 test('a second project on the install the process holds is accepted, reached through a link or not; one on another install is refused', async () => {
-  const first = fakeInstall('6.0.3');
+  const first = fakeInstall('7.1.0');
   const sameInstall = linkedTo(first);
-  const other = fakeInstall('6.0.4');
+  const other = fakeInstall('7.1.1');
   const cwd = directory();
   const answer = await run(cwd, `import { requestTypeScriptRoot, selectedTypeScript } from '${tooling('typescript-selection.js')}';
 ${attempt}
@@ -57,47 +57,47 @@ const refused = attempt(() => requestTypeScriptRoot(${JSON.stringify(other)}));
 console.log(JSON.stringify({ accepted, version, refused }));`);
   assert.deepEqual(answer, {
     accepted: [null, null],
-    version: '6.0.3',
-    refused: `One golem process loads one TypeScript: 6.0.3 at ${path.relative(cwd, fs.realpathSync(path.join(first, 'node_modules/typescript')))} was selected from the project at ${path.relative(cwd, first)}, but the project at ${path.relative(cwd, other)} uses 6.0.4 at ${path.relative(cwd, fs.realpathSync(path.join(other, 'node_modules/typescript')))}. Run one golem build tool per TypeScript install.`,
+    version: '7.1.0',
+    refused: `One golem process loads one TypeScript: 7.1.0 at ${path.relative(cwd, fs.realpathSync(path.join(first, 'node_modules/typescript')))} was selected from the project at ${path.relative(cwd, first)}, but the project at ${path.relative(cwd, other)} uses 7.1.1 at ${path.relative(cwd, fs.realpathSync(path.join(other, 'node_modules/typescript')))}. Run one golem build tool per TypeScript install.`,
   });
 });
 
 test('a request that arrives after the working directory chose the TypeScript names where the choice came from', async () => {
-  const working = fakeInstall('6.0.3');
-  const other = fakeInstall('6.0.4');
+  const working = fakeInstall('7.1.0');
+  const other = fakeInstall('7.1.1');
   const answer = await run(working, `import { requestTypeScriptRoot, selectedTypeScript } from '${tooling('typescript-selection.js')}';
 ${attempt}
 const version = selectedTypeScript().version;
 const same = attempt(() => requestTypeScriptRoot(${JSON.stringify(linkedTo(working))}));
 const refused = attempt(() => requestTypeScriptRoot(${JSON.stringify(other)}));
 console.log(JSON.stringify({ version, same, refused }));`) as { version: string; same: string | null; refused: string };
-  assert.equal(answer.version, '6.0.3');
+  assert.equal(answer.version, '7.1.0');
   assert.equal(answer.same, null);
-  assert.match(answer.refused, /^One golem process loads one TypeScript: 6\.0\.3 at .* was selected from the working directory .*before any project asked for its TypeScript.*uses 6\.0\.4 at /);
+  assert.match(answer.refused, /^One golem process loads one TypeScript: 7\.1\.0 at .* was selected from the working directory .*before any project asked for its TypeScript.*uses 7\.1\.1 at /);
 });
 
 test('GOLEM_TYPESCRIPT_ROOT is the TypeScript of the process and no request is compared with it', async () => {
-  const override = fakeInstall('6.0.3');
-  const other = fakeInstall('6.0.4');
+  const override = fakeInstall('7.1.0');
+  const other = fakeInstall('7.1.1');
   const answer = await run(directory(), `import { requestTypeScriptRoot, selectedTypeScript } from '${tooling('typescript-selection.js')}';
 ${attempt}
 const before = attempt(() => requestTypeScriptRoot(${JSON.stringify(other)}));
 const version = selectedTypeScript().version;
 const after = attempt(() => requestTypeScriptRoot(${JSON.stringify(other)}));
 console.log(JSON.stringify({ before, version, after }));`, { GOLEM_TYPESCRIPT_ROOT: override });
-  assert.deepEqual(answer, { before: null, version: '6.0.3', after: null });
+  assert.deepEqual(answer, { before: null, version: '7.1.0', after: null });
 });
 
 test('two copies of the module in one process share one TypeScript choice', async () => {
   // protects: T-8 regression, a nested copy of golem (the generators depend on it) did not see the golem command's choice
-  const requested = fakeInstall('6.0.3');
-  const working = fakeInstall('6.0.4');
+  const requested = fakeInstall('7.1.0');
+  const working = fakeInstall('7.1.1');
   const copy = (name: string): string => `${tooling('typescript-selection.js')}?copy=${name}`;
   const answer = await run(working, `const first = await import('${copy('first')}');
 const second = await import('${copy('second')}');
 first.requestTypeScriptRoot(${JSON.stringify(requested)});
 console.log(JSON.stringify({ version: second.selectedTypeScript().version, same: first.selectedTypeScript().version }));`);
-  assert.deepEqual(answer, { version: '6.0.3', same: '6.0.3' });
+  assert.deepEqual(answer, { version: '7.1.0', same: '7.1.0' });
 });
 
 /** A project of a golem.yaml and a tsconfig whose directory holds the TypeScript at `node_modules/typescript`, a link to `typescript` or a directory of the given fake version. */
@@ -135,7 +135,7 @@ console.log(JSON.stringify(results));`);
 test('a host opened from a directory without TypeScript loads the TypeScript beside the tsconfig of its project', async () => {
   const unsupported = project({ version: '5.9.0' });
   const [result] = await opened(directory(), [unsupported]) as { error?: string }[];
-  assert.match(result.error ?? '', /golem supports TypeScript 6\.0\+ and 7\.1\+; found 5\.9\.0 at .*case-\d+[\\/]node_modules[\\/]typescript/);
+  assert.match(result.error ?? '', /golem supports TypeScript 7\.1\+; found 5\.9\.0 at .*case-\d+[\\/]node_modules[\\/]typescript/);
 });
 
 test('two projects that share one TypeScript install both open in one process', async () => {

@@ -36,21 +36,19 @@ test('union members are emitted in canonical order whichever order the checker c
   // Each model is generated alone, so its literal types are created in its own declaration order.
   // The checker orders a union by type creation, so only the analysis's own sort can make the two outputs agree.
   // (Models in one program share their literal types, so the checker orders their unions alike and no such pair could fail.)
-  const fieldLines = (name: 'a' | 'b'): string[] => {
+  const validatorText = (name: 'a' | 'b'): string => {
     const project = createModelProject(t, { prefix: `golem-union-order-${name}-`, name: `union-order-${name}` });
     for (const source of [`${name}.model.ts`, 'other.model.ts']) writeFileSync(path.join(project.sourceRoot, source), readFixture(`models/union-order/${source}`));
     const artifact = generate({ root: project.root, profile: { validation: true } }).artifacts
-      .find(candidate => candidate.path.endsWith(`${name}.model.generated.ts`));
-    assert.ok(artifact, `${name}.model.generated.ts must be generated`);
-    // Every generated type alias that mentions a field, with the alias name normalised (codec-id lines carry hashes and are excluded).
-    return artifact.content.split('\n')
-      .filter(line => /^(export )?type \w+ = /.test(line) && /\b(priority|mixed|link)\b/.test(line))
-      .map(line => line.replace(/\bT[AB](?![a-z])/g, 'T')); // TA, TAJSON, TABaseModel -> T, TJSON, TBaseModel
+      .find(candidate => candidate.path.endsWith('models.validators.generated.ts'));
+    assert.ok(artifact, `models.validators.generated.ts must be generated for ${name}`);
+    return artifact.content.replace(/\bT[AB]_[0-9a-f]{8}\b/g, 'T_HASH').replace(/\bT[AB](?![a-z])/g, 'T');
   };
-  const fromA = fieldLines('a');
-  assert.ok(fromA.length > 0, 'generated type aliases must mention the union fields');
-  assert.ok(fromA.some(line => /\blink\b/.test(line)), 'the model-reference union must be among the compared aliases');
-  assert.deepEqual(fromA, fieldLines('b'));
+  const fromA = validatorText('a');
+  assert.match(fromA, /\bpriority\b/);
+  assert.match(fromA, /\bmixed\b/);
+  assert.match(fromA, /\blink\b/);
+  assert.equal(fromA, validatorText('b'));
 });
 
 for (const validation of [false, true]) {
@@ -190,10 +188,9 @@ test('a number beside an array and null writes null as null in stringify, with v
   const cases = [{ v: 1 }, { v: [1, 2] }, { v: null }] as const;
   for (const validation of [false, true]) {
     const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-number-or-numbers-', name: 'number-or-numbers', linkWorkspaceNodeModules: true });
-    writeFileSync(path.join(sourceRoot, 'amount.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
-import { TAmountBaseModel } from './amount.model.generated.js';
+    writeFileSync(path.join(sourceRoot, 'amount.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TAmount = IModel<{ v: number | number[] | null }>;
-export class Amount extends TAmountBaseModel {}
+export class Amount extends model<TAmount>() {}
 `);
     writeModelGolemYaml(root, { validation });
     await buildModelProject(root);

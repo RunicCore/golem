@@ -14,7 +14,7 @@ async function roundTrips(t: TestContext, sources: Record<string, string>, value
   const { root, names } = await buildRecursiveNames(t, sources);
   assert.deepEqual(names, [...fields].sort());
   for (const [file, model, value] of values) {
-    const wire = await loadWireRoundTrip(path.join(root, `build/${file}.model.generated.js`), [model]);
+    const wire = await loadWireRoundTrip(path.join(root, `build/__golem__/models/src/${file}.model.generated.js`), [model]);
     assert.deepEqual(wire(model, value), value);
   }
 }

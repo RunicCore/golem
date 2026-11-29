@@ -218,7 +218,7 @@ const ACCEPT_ROWS = [
   { name: 'PartialPick', label: 'Partial of a Pick', before: '', projection: "Partial<Pick<Customer, 'age'>>", accepted: ['{}', '{"age":36}'], rejected: ['{"age":"x"}', '{"name":"Ada"}'] },
   { name: 'PickJoined', label: 'a Pick joined with another type', before: '', projection: "Pick<Customer, 'name'> & { x: string }", accepted: ['{"name":"Ada","x":"y"}'], rejected: ['{"name":"Ada"}', '{"name":5,"x":"y"}'] },
   { name: 'IndexedAccess', label: 'an indexed access of a member', before: '', projection: "Customer['name']", accepted: ['"Ada"'], rejected: ['5'] },
-  { name: 'RecordKeyof', label: 'a Record over keyof', before: '', projection: 'Record<keyof Customer, number>', accepted: ['{"name":1,"age":2}'], rejected: ['{"name":"Ada","age":2}', '{"name":1}'] },
+  { name: 'RecordKeyof', label: 'a Record over keyof', before: '', projection: 'Record<Extract<keyof Customer, string>, number>', accepted: ['{"name":1,"age":2}'], rejected: ['{"name":"Ada","age":2}', '{"name":1}'] },
 ] as const;
 
 const projectionScope = fileFixtureScope();

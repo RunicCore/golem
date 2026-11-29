@@ -635,10 +635,10 @@ test('esbuild: a build of a validating model bundles its generated validators fr
 test('vite serve: a validating model file imports its validators, which resolve from the .js specifier to the TypeScript file', async (t) => {
   const root = await generatedProject(t, 'vite-validating', { validation: true });
   const { server } = await serve(t, root);
-  const companion = await server.transformRequest('/src/money.model.generated.ts');
-  const imported = server.moduleGraph.getModuleById(path.join(root, 'src/money.model.generated.ts'))?.importedModules ?? new Set();
-  assert.ok(companion && [...imported].some((module) => module.file === path.join(root, 'src/generated/models/models.validators.generated.ts')), 'the .js specifier resolves to the .ts file');
-  assert.ok(await server.transformRequest('/src/generated/models/models.validators.generated.ts'), 'the validators module is served from its .ts file');
+  const companion = await server.transformRequest('/.golem/models/src/money.model.generated.ts');
+  const imported = server.moduleGraph.getModuleById(path.join(root, '.golem/models/src/money.model.generated.ts'))?.importedModules ?? new Set();
+  assert.ok(companion && [...imported].some((module) => module.file === path.join(root, '.golem/models/models.validators.generated.ts')), 'the .js specifier resolves to the .ts file');
+  assert.ok(await server.transformRequest('/.golem/models/models.validators.generated.ts'), 'the validators module is served from its .ts file');
 });
 
 test('esbuild: an error is located at the file and the line of the call', async (t) => {

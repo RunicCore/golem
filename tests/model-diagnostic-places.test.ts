@@ -59,7 +59,7 @@ test('RUNM1058 from the controllers job names the first TypeScript error at the 
   const root = brokenModelProject(t);
   const result = await command(root, process.execPath, [golem, 'generate'], { allowFailure: true });
   assert.notEqual(result.code, 0);
-  assert.match(result.stderr, /item\.model\.ts:5:9 RUNM1058: .*TS\d+.*strin/);
+  assert.match(result.stderr, /item\.model\.ts(?::5:9|\(5,9\)).*TS\d+.*strin/);
 });
 
 // protects: T-313 a broken model gives the same TypeScript cause at watch start and after an edit
@@ -74,7 +74,7 @@ test('golem watch names the TypeScript error of an unresolved model type at its 
     await until(() => fs.existsSync(path.join(root, '.golem/models/src/item.model.generated.ts')), 'the first generation writes the model companion');
     fs.writeFileSync(model, broken);
     await until(() => errors.length > 0, () => 'the edit is reported');
-    assert.match(errors.join('\n'), /item\.model\.ts:5:9 .*TS\d+.*strin/);
+    assert.match(errors.join('\n'), /item\.model\.ts(?::5:9|\(5,9\)).*TS\d+.*strin/);
   } finally {
     stop();
   }

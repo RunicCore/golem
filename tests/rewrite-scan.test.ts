@@ -23,7 +23,7 @@ const CODEC_KEYS = '.golem/codec-keys.json';
 /** A project of the shared model fixtures plus the named fixture files, all under `src/`. */
 function project(t: TestContext, files: readonly string[] = []): string {
   const { root } = createModelProject(t, { prefix: 'golem-rewrite-scan-', linkTypescript: true, packages: { '@nestjs/common': path.join(workspace, 'node_modules/@nestjs/common') } });
-  for (const file of [...BASE, ...files]) copyFixtureFile(root, `rewrite/${file}`, `src/${file}`);
+  for (const file of [...BASE, ...files]) copyFixtureFile(root, `rewrite/${file}`, file.endsWith('.generated.ts') ? `.golem/models/src/${file}` : `src/${file}`);
   copyFixtureFile(root, 'rewrite/codec-keys.json', CODEC_KEYS);
   return root;
 }
@@ -67,7 +67,7 @@ function position(source: string, needle: string): { line: number; column: numbe
 
 const SERDE = "import { requireObjectCodec as __golem_requireObjectCodec } from '@exprtlabs/golem/internal/model-runtime';";
 /** The load of the module that registers the payment codecs, added for any call on a payment model. */
-const PAYMENT_MODULE = "import './payment.model.generated.js';";
+const PAYMENT_MODULE = "import '../.golem/models/src/payment.model.generated.js';";
 
 test('each serde call with a type argument becomes a call on its codec', (t) => {
   const root = project(t, ['calls.ts']);
@@ -84,7 +84,7 @@ test('each serde call with a type argument becomes a call on its codec', (t) => 
     'export const read = __golem_requireObjectCodec("TMoney_11111111").fromWireFormat(text);',
   ]);
   assert.deepEqual(result.files.get('src/calls.ts')?.imports, [
-    { from: './payment.model.generated.js', names: [] },
+    { from: '../.golem/models/src/payment.model.generated.js', names: [] },
     { from: '@exprtlabs/golem/internal/model-runtime', names: ['requireObjectCodec'] },
   ]);
 });
@@ -118,7 +118,7 @@ test('parse and fromWireFormat of a class construct it, and options that name co
     `export const nested = ${parse}(text, { construct: Payment, ...{ validate: ${parse}(text) === undefined } });`,
   ]);
   assert.deepEqual(result.files.get('src/construct.ts')?.imports, [
-    { from: './payment.model.generated.js', names: [] },
+    { from: '../.golem/models/src/payment.model.generated.js', names: [] },
     { from: '@exprtlabs/golem/internal/model-runtime', names: ['requireObjectCodec'] },
   ]);
 });
@@ -148,9 +148,9 @@ test('a class named through a type-only namespace import is constructed through 
   const result = scan(root);
   assert.deepEqual(result.diagnostics, []);
   assert.deepEqual(result.files.get('src/type-only-namespace.ts')?.imports, [
-    { from: './ledger.model.generated.js', names: [] },
+    { from: '../.golem/models/src/ledger.model.generated.js', names: [] },
+    { from: '../.golem/models/src/payment.model.generated.js', names: [] },
     { from: './ledger.model.js', names: ['Ledger'] },
-    { from: './payment.model.generated.js', names: [] },
     { from: './payment.model.js', names: ['Payment'] },
     { from: '@exprtlabs/golem/internal/model-runtime', names: ['requireObjectCodec'] },
   ]);
@@ -172,13 +172,13 @@ test('a call next to a source phase import and import attributes is rewritten an
     linkTypescript: true,
     compilerOptions: { module: 'ESNext', moduleResolution: 'Bundler', resolveJsonModule: true, lib: ['es2026', 'esnext.modulesource'] },
   });
-  for (const file of [...BASE, 'import-phases.ts']) copyFixtureFile(root, `rewrite/${file}`, `src/${file}`);
+  for (const file of [...BASE, 'import-phases.ts']) copyFixtureFile(root, `rewrite/${file}`, file.endsWith('.generated.ts') ? `.golem/models/src/${file}` : `src/${file}`);
   copyFixtureFile(root, 'rewrite/codec-keys.json', CODEC_KEYS);
   writeModelSources(path.join(root, 'src'), { 'mod.d.ts': "declare module '*.wasm' {}\n", 'config.json': '{"mode":"strict"}\n' });
   const result = scan(root);
   assert.deepEqual(result.diagnostics, []);
   const code = rewritten(root, result, 'import-phases.ts');
-  assert.equal(code, `import './payment.model.generated.js';
+  assert.equal(code, `import '../.golem/models/src/payment.model.generated.js';
 import { Payment as __golem_Payment } from './payment.model.js';
 import { requireObjectCodec as __golem_requireObjectCodec } from '@exprtlabs/golem/internal/model-runtime';
 import { parse } from '@exprtlabs/golem/serde';
@@ -199,11 +199,11 @@ test('a call on a model named only as a type imports the generated module that r
   const result = scan(root);
   assert.deepEqual(result.diagnostics, []);
   assert.deepEqual(result.files.get('src/load-codec.ts')?.imports, [
-    { from: './payment.model.generated.js', names: [] },
+    { from: '../.golem/models/src/payment.model.generated.js', names: [] },
     { from: '@exprtlabs/golem/internal/model-runtime', names: ['requireObjectCodec'] },
   ]);
   const code = rewritten(root, result, 'load-codec.ts');
-  assert.equal(code.split('\n').filter((line) => line === "import './payment.model.generated.js';").length, 1);
+  assert.equal(code.split('\n').filter((line) => line === "import '../.golem/models/src/payment.model.generated.js';").length, 1);
   assert.ok(code.includes("import type { TMoney } from './payment.model.js';"), 'the type-only import stays as the user wrote it');
 });
 
@@ -218,7 +218,7 @@ test('a project reached through a folder link loads the generated module that re
 
   assert.deepEqual(result.diagnostics, []);
   assert.deepEqual(result.files.get('src/load-codec.ts')?.imports, [
-    { from: './payment.model.generated.js', names: [] },
+    { from: '../.golem/models/src/payment.model.generated.js', names: [] },
     { from: '@exprtlabs/golem/internal/model-runtime', names: ['requireObjectCodec'] },
   ]);
 });
@@ -228,9 +228,9 @@ test('a class imported only as a type is constructed through an aliased value im
   const result = scan(root);
   assert.deepEqual(result.diagnostics, []);
   assert.deepEqual(result.files.get('src/type-only.ts')?.imports, [
-    { from: './ledger.model.generated.js', names: [] },
+    { from: '../.golem/models/src/ledger.model.generated.js', names: [] },
+    { from: '../.golem/models/src/payment.model.generated.js', names: [] },
     { from: './ledger.model.js', names: ['Ledger'] },
-    { from: './payment.model.generated.js', names: [] },
     { from: './payment.model.js', names: ['Payment'] },
     { from: '@exprtlabs/golem/internal/model-runtime', names: ['requireObjectCodec'] },
   ]);
@@ -253,15 +253,18 @@ test('a model class registers once, several classes of one model register under 
   // A subclass of a registered class and the default class do not register.
   assert.deepEqual(runRewritten(rewritten(root, result, 'ledger.model.ts')).registered, [['TLedger_33333333#Ledger', 'Ledger'], ['TLedger_33333333#AdminLedger', 'AdminLedger']]);
   assert.deepEqual(runRewritten(rewritten(root, result, 'payment.model.ts')).registered, [['TPayment_22222222', 'Payment']]);
-  assert.deepEqual(result.files.get('src/ledger.model.ts')?.imports, [{ from: '@exprtlabs/golem/internal/model-runtime', names: ['registerIModelClass'] }]);
-  assert.equal(result.files.get('src/registered.model.ts'), undefined, 'the plain statement exists');
-  assert.equal(result.files.get('src/rewritten.model.ts'), undefined, 'the aliased statement exists');
+  assert.deepEqual(result.files.get('src/ledger.model.ts')?.imports, [
+    { from: '../.golem/models/src/ledger.model.generated.js', names: [] },
+    { from: '@exprtlabs/golem/internal/model-runtime', names: ['modelBase', 'registerIModelClass'] },
+  ]);
+  assert.deepEqual(runRewritten(rewritten(root, result, 'registered.model.ts')).registered, [['TRegistered_44444444', 'Registered']], 'the plain statement is not duplicated');
+  assert.equal(result.files.get('src/rewritten.model.ts'), undefined, 'the already-rewritten file needs no edits');
 });
 
 test('classes of one model in several files register under <id>#<class>, and the model has no default class', (t) => {
   // protects: T-195 review: the default class of a model never depends on which file loads last
   const root = project(t);
-  for (const name of ['A', 'B']) fs.writeFileSync(path.join(root, `src/${name.toLowerCase()}.ts`), `import { TPaymentBaseModel } from './payment.model.generated.js';\nexport class ${name} extends TPaymentBaseModel {}\n`);
+  for (const name of ['A', 'B']) fs.writeFileSync(path.join(root, `src/${name.toLowerCase()}.ts`), `import { model } from '@exprtlabs/golem/model';\nimport type { TPayment } from './payment.model.js';\nexport class ${name} extends model<TPayment>() {}\n`);
 
   const result = scan(root);
 
@@ -271,11 +274,11 @@ test('classes of one model in several files register under <id>#<class>, and the
   assertLines(rewritten(root, result, 'b.ts'), ['__golem_registerIModelClass("TPayment_22222222#B", B);']);
 });
 
-test('a class that reaches the generated base through a renamed re-export counts as a class of its model', (t) => {
-  // protects: T-207 a class whose file never names the BaseModel was left out of the model's class count
+test('a class that reaches the model HOC through a renamed re-export counts as a class of its model', (t) => {
+  // protects: T-207 a class whose file reaches model() through a renamed re-export still counts toward the model's class count
   const root = project(t);
-  fs.writeFileSync(path.join(root, 'src/base.ts'), "export { TPaymentBaseModel as PaymentBase } from './payment.model.generated.js';\n");
-  fs.writeFileSync(path.join(root, 'src/a.ts'), "import { PaymentBase } from './base.js';\nexport class A extends PaymentBase {}\n");
+  fs.writeFileSync(path.join(root, 'src/base.ts'), "export { model as makeModel } from '@exprtlabs/golem/model';\n");
+  fs.writeFileSync(path.join(root, 'src/a.ts'), "import { makeModel } from './base.js';\nimport type { TPayment } from './payment.model.js';\nexport class A extends makeModel<TPayment>() {}\n");
 
   const result = scan(root);
 
@@ -560,7 +563,7 @@ export const client = new ProfileClient({ baseUrl: 'https://api.test' });
 test('a file outside the project root with a rewrite site is rewritten by the project scan and by the per-file scan', (t) => {
   const { root: outer } = createModelProject(t, { prefix: 'golem-rewrite-outside-', linkTypescript: true });
   const root = path.join(outer, 'app');
-  for (const file of BASE) copyFixtureFile(root, `rewrite/${file}`, `src/${file}`);
+  for (const file of BASE) copyFixtureFile(root, `rewrite/${file}`, file.endsWith('.generated.ts') ? `.golem/models/src/${file}` : `src/${file}`);
   copyFixtureFile(root, 'rewrite/codec-keys.json', CODEC_KEYS);
   fs.writeFileSync(path.join(root, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', strict: true, skipLibCheck: true },
@@ -572,8 +575,9 @@ import type { TMoney } from '../app/src/payment.model.js';
 declare const text: string;
 export const money = parse<TMoney>(text);
 `);
-  fs.writeFileSync(path.join(outer, 'shared/payment.model.ts'), `import { TPaymentBaseModel } from '../app/src/payment.model.generated.js';
-export class SharedPayment extends TPaymentBaseModel {}
+  fs.writeFileSync(path.join(outer, 'shared/payment.model.ts'), `import { model } from '@exprtlabs/golem/model';
+import type { TPayment } from '../app/src/payment.model.js';
+export class SharedPayment extends model<TPayment>() {}
 `);
   fs.writeFileSync(path.join(outer, 'shared/plain.ts'), "export const plain = 1;\n");
   // Keys are exact paths from the tsconfig directory, so the class outside the root has a key of its own.
@@ -641,10 +645,11 @@ test('RUNM1067 for a model whose generated file is missing says to wait for gole
   });
   const messages = (): string[] => scan(root).diagnostics.map(({ message }) => message);
 
-  assert.deepEqual(messages(), [`parse<TA> has no unique codec id. ${path.relative(process.cwd(), path.join(root, 'src/a.model.generated.ts'))} is missing. Wait for golem generate or golem watch to write it.`]);
+  assert.deepEqual(messages(), [`parse<TA> has no unique codec id. ${path.relative(process.cwd(), path.join(root, '.golem/models/src/a.model.generated.ts'))} is missing. Wait for golem generate or golem watch to write it.`]);
 
   // A generated file that exists but lacks the key is not something to wait for, however old it is.
-  const companion = path.join(root, 'src/a.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/a.model.generated.ts');
+  fs.mkdirSync(path.dirname(companion), { recursive: true });
   fs.writeFileSync(companion, 'export {};\n');
   fs.utimesSync(companion, new Date(1_000_000), new Date(1_000_000));
   assert.deepEqual(messages(), ['parse<TA> has no unique codec id']);
@@ -654,11 +659,9 @@ test('a class registers under the id its own file keys, never under a same-named
   const root = bareProject(t, {
     // `Foo` is keyed only in b.model.ts; a.model.ts declares its own `Foo` and reads b's through a namespace.
     'b.model.ts': 'export type TFoo = { id: string };\nexport const Foo = 1;\n',
-    'a.model.generated.ts': 'export abstract class TFooBaseModel {}\n',
-    'a.model.ts': "import { TFooBaseModel } from './a.model.generated.js';\nimport * as b from './b.model.js';\nexport class Foo extends TFooBaseModel {}\nexport const other = b.Foo;\n",
-    'c.model.generated.ts': 'export abstract class TBarBaseModel {}\n',
-    'c.model.ts': "import { TBarBaseModel } from './c.model.generated.js';\nexport class Bar extends TBarBaseModel {}\n",
-  }, { 'src/b.model.ts#Foo': 'TFoo_bbbbbbbb', 'src/b.model.ts#TFoo': 'TFoo_bbbbbbbb', 'src/c.model.ts#Bar': 'TBar_cccccccc' });
+    'a.model.ts': "import * as b from './b.model.js';\nexport class Foo {}\nexport const other = b.Foo;\n",
+    'c.model.ts': "import { model } from '@exprtlabs/golem/model';\nexport type TBar = { id: string };\nexport class Bar extends model<TBar>() {}\n",
+  }, { 'src/b.model.ts#Foo': 'TFoo_bbbbbbbb', 'src/b.model.ts#TFoo': 'TFoo_bbbbbbbb', 'src/c.model.ts#Bar': 'TBar_cccccccc', 'src/c.model.ts#TBar': 'TBar_cccccccc' });
   const result = scan(root);
   assert.deepEqual(result.diagnostics, []);
   assert.equal(result.files.get('src/a.model.ts'), undefined, 'a class with no key of its own is not registered');
@@ -693,8 +696,8 @@ test('scanFile answers for one file as scanProgram does, and for no file that is
     const all = scanner.scanProgram();
     assert.deepEqual(scanner.scanFile(absolute('src/calls.ts')), all.files.get('src/calls.ts'));
     assert.deepEqual(scanner.scanFile(absolute('src/payment.model.ts')), all.files.get('src/payment.model.ts'));
-    assert.deepEqual(scanner.scanFile(absolute('src/payment.model.ts'))?.edits.map(({ expect }) => expect), ['']);
-    for (const candidate of ['src/payment.model.generated.ts', 'src/declared.d.ts', 'node_modules/pkg/index.d.ts', 'src/not-in-the-program.ts']) {
+    assert.deepEqual(scanner.scanFile(absolute('src/payment.model.ts'))?.edits.map(({ expect }) => expect), ['model<TPayment>()', '']);
+    for (const candidate of ['.golem/models/src/payment.model.generated.ts', 'src/declared.d.ts', 'node_modules/pkg/index.d.ts', 'src/not-in-the-program.ts']) {
       assert.equal(scanner.scanFile(absolute(candidate)), undefined, candidate);
     }
   });
@@ -704,8 +707,8 @@ test('a file lists the codec key file and generated files its edits were resolve
   const root = project(t, ['calls.ts', 'ledger.model.ts', 'ledger.model.generated.ts']);
   const result = scan(root);
   assert.deepEqual(scanned(result, 'calls.ts').dependencies, [CODEC_KEYS]);
-  assert.deepEqual(scanned(result, 'ledger.model.ts').dependencies, [CODEC_KEYS, 'src/ledger.model.generated.ts']);
-  assert.deepEqual(scanned(result, 'payment.model.ts').dependencies, [CODEC_KEYS, 'src/payment.model.generated.ts']);
+  assert.deepEqual(scanned(result, 'ledger.model.ts').dependencies, [CODEC_KEYS, '.golem/models/src/ledger.model.generated.ts']);
+  assert.deepEqual(scanned(result, 'payment.model.ts').dependencies, [CODEC_KEYS, '.golem/models/src/payment.model.generated.ts']);
 });
 
 test('a file with a byte order mark, CRLF line ends and Vietnamese text is scanned and applied at the compiler offsets', (t) => {
@@ -763,10 +766,9 @@ export const next = 1;
   assert.equal(segment?.[2], source.split('\n').findIndex((each) => each.startsWith('export const next')));
 });
 
-test('a class extending a base from any generated module registers, whatever suffix its file has', (t) => {
+test('a class extending model<T>() registers, whatever suffix its file has', (t) => {
   const root = bareProject(t, {
-    'order.entity.generated.ts': 'export abstract class TOrderBaseModel {}\n',
-    'order.entity.ts': "import { TOrderBaseModel } from './order.entity.generated.js';\nexport type TOrder = { id: string };\nexport class Order extends TOrderBaseModel {}\n",
+    'order.entity.ts': "import { model } from '@exprtlabs/golem/model';\nexport type TOrder = { id: string };\nexport class Order extends model<TOrder>() {}\n",
   }, { 'src/order.entity.ts#Order': 'TOrder_aaaaaaaa', 'src/order.entity.ts#TOrder': 'TOrder_aaaaaaaa' });
   const result = scan(root);
   assert.deepEqual(result.diagnostics, []);

@@ -70,7 +70,7 @@ function modelWatchFixture(t: TestContext): ModelWatchFixture {
     root,
     config: path.join(root, 'golem.yaml'),
     manifest,
-    companion: path.join(root, 'src/cart.model.generated.ts'),
+    companion: path.join(root, '.golem/models/src/cart.model.generated.ts'),
   };
 }
 
@@ -199,7 +199,7 @@ test('initial watch failure records a missing configured input and recovers on c
     const recoveredErrorCount = errors.length;
     // The next source edit is the observation point: a retry loop would report errors before it lands.
     const source = path.join(root, 'src/cart.model.ts');
-    const companion = path.join(root, 'src/cart.model.generated.ts');
+    const companion = path.join(root, '.golem/models/src/cart.model.generated.ts');
     fs.writeFileSync(source, fs.readFileSync(source, 'utf8').replace('note: string', 'note: string; probe?: string'));
     await until(() => fs.readFileSync(companion, 'utf8').includes('probe'), 'recovered watch regenerates the next edit');
     assert.equal(errors.length, recoveredErrorCount, 'recovered watch must not retry in a loop');
@@ -385,7 +385,7 @@ test('exec --watch generates a model file that was created during its first run'
   let stderr = '';
   parent.stderr?.on('data', (value: Buffer) => { stderr += value.toString(); });
   try {
-    await until(() => fs.existsSync(path.join(root, 'src/pet.model.generated.ts')), () => `the model created during the first run is generated (stderr=${stderr})`);
+    await until(() => fs.existsSync(path.join(root, '.golem/models/src/pet.model.generated.ts')), () => `the model created during the first run is generated (stderr=${stderr})`);
     assert.ok(fs.existsSync(created));
   } finally {
     await stopChild(parent);

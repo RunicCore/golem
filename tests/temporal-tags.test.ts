@@ -19,7 +19,7 @@ async function buildCodecs(scope: FixtureScope, name: string, source: Parameters
   fs.writeFileSync(path.join(sourceRoot, 'a.model.ts'), taggedModelSource(source).text);
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
-  return import(path.toNamespacedPath(path.join(root, 'build/a.model.generated.js'))) as Promise<{
+  return import(path.toNamespacedPath(path.join(root, 'build/__golem__/models/src/a.model.generated.js'))) as Promise<{
     parseTA: (text: string) => Record<string, unknown>;
     stringifyTA: (value: object) => string;
     fromWireFormatTA: (wire: unknown, options?: { validate?: boolean }) => Record<string, unknown>;

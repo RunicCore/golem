@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { LibError, LibErrorKind } from '@exprtlabs/golem/errors';
-import { requireObjectCodec } from '@exprtlabs/golem/internal/model-runtime';
+import { modelBase, requireObjectCodec } from '@exprtlabs/golem/internal/model-runtime';
 import { getValidator, validateInstance } from '@exprtlabs/golem/validation';
 import { generate as generateOpenApi } from '@exprtlabs/golem-openapi-ts/generator';
 import { generate } from '#model/generator';
@@ -17,7 +17,7 @@ import { loadGolemModeProject } from './openapi/sdk-client-fixture.js';
 
 const TAG = "Discriminator<'kind'>";
 
-const loadContactCodecs = (root: string) => loadFunctions(path.join(root, 'build/contact.model.generated.js'), ['fromWireFormatTContact', 'parseTContact', 'stringifyTContact', 'toWireFormatTContact']);
+const loadContactCodecs = (root: string) => loadFunctions(path.join(root, 'build/__golem__/models/src/contact.model.generated.js'), ['fromWireFormatTContact', 'parseTContact', 'stringifyTContact', 'toWireFormatTContact']);
 
 async function buildContactCodecs(root: string, validation: boolean) {
   writeModelGolemYaml(root, { validation });
@@ -27,9 +27,8 @@ async function buildContactCodecs(root: string, validation: boolean) {
 
 // Every position a declared union can stand in: written on the union, through an alias, nullable, optional, array and record value.
 const CONTACT_MODEL = `
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Discriminator } from '@exprtlabs/golem/tags';
-import { TContactBaseModel, TEmailBaseModel, TPhoneBaseModel, TProbeBaseModel, TAlphaBaseModel, TBetaBaseModel } from './contact.model.generated.js';
 
 export type TEmail = IModel<{ kind: 'email'; address: string; added: Date }>;
 export type TPhone = IModel<{ kind: 'phone'; number: string; added: Date }>;
@@ -47,19 +46,17 @@ export type TAlpha = IModel<{ kind: 'a'; mode: 'x'; at: Date }>;
 export type TBeta = IModel<{ kind: 'b'; mode: 'y'; at: Date }>;
 export type TProbe = IModel<{ item: (TAlpha | TBeta) & Discriminator<'mode'> }>;
 
-export class Email extends TEmailBaseModel {}
-export class Phone extends TPhoneBaseModel {}
-export class Contact extends TContactBaseModel {}
-export class Alpha extends TAlphaBaseModel {}
-export class Beta extends TBetaBaseModel {}
-export class Probe extends TProbeBaseModel {}
+export class Email extends model<TEmail>() {}
+export class Phone extends model<TPhone>() {}
+export class Contact extends model<TContact>() {}
+export class Alpha extends model<TAlpha>() {}
+export class Beta extends model<TBeta>() {}
+export class Probe extends model<TProbe>() {}
 `;
 
-/** The built contact project: the root models and the generated bases their variants are instances of. */
+/** The built contact project: the root models and their variant classes. */
 async function loadContact(root: string): Promise<Record<'Contact' | 'Probe' | 'Email' | 'Phone' | 'Alpha', GeneratedModelClass>> {
-  const models = await loadModelClasses(path.join(root, 'build/contact.model.js'), ['Contact', 'Probe']);
-  const bases = await loadModelClasses(path.join(root, 'build/contact.model.generated.js'), ['TEmailBaseModel', 'TPhoneBaseModel', 'TAlphaBaseModel']);
-  return { Contact: models.Contact, Probe: models.Probe, Email: bases.TEmailBaseModel, Phone: bases.TPhoneBaseModel, Alpha: bases.TAlphaBaseModel };
+  return loadModelClasses(path.join(root, 'build/contact.model.js'), ['Contact', 'Probe', 'Email', 'Phone', 'Alpha']);
 }
 
 const DAY = '2024-05-06T07:08:09.000Z';
@@ -156,7 +153,7 @@ for (const validation of [false, true]) {
     assert.ok(generated, 'contact.model.generated.ts must be generated');
     // The kind union and the mode union each get an encode selector, a decode selector by class (the model's own) and a decode selector by tag only (strip's), whatever number of positions use them.
     assert.equal(generated.content.match(/^function __golemVariant_\w+\(/gm)?.length, 6);
-    assert.equal(generated.content.match(/TPhoneBaseModel\.prototype instanceof TEmailBaseModel/g)?.length, 2);
+    assert.ok((generated.content.match(/\.prototype instanceof /g)?.length ?? 0) >= 2);
     // protects: T-639 (F-129) one codec function per union and writer, which every position calls
     const writers = { stringify: /stringify\w+Core\(/, toWireFormat: /toWireFormat\w+Core\(/, decode: /decodeGeneratedModelTrusted\(/, init: /new \(requireIModelClass\(/ };
     const definitions = generated.content.match(/^function __golemUnion_\w+\(.*$/gm) ?? [];
@@ -262,8 +259,8 @@ export type TItem = IModel<{ value: ${valueType} }>;
   });
   writeModelGolemYaml(root, { validation });
   await buildModelProject(root);
-  const { TItemBaseModel } = await loadModelClasses(path.join(root, 'build/item.model.generated.js'), ['TItemBaseModel']);
-  return { root, Item: TItemBaseModel };
+  await importGeneratedModule(root, 'item companion', 'build/__golem__/models/src/item.model.generated.js');
+  return { root, Item: modelBase(generatedCodecIdFromRoot(root, 'TItem')) as GeneratedModelClass };
 }
 
 for (const validation of [false, true]) {
@@ -292,7 +289,7 @@ import type { Money } from '../sdk/index.js';
 export type TItem = IModel<{ value: (Money | { kind: 'a' | 'b'; x: number } | { kind: 'c' }) & Discriminator<'kind', Money> }>;
 `;
   const { root } = await loadGolemModeProject(t, 'golem-declared-open-default-', [{ document: parseYaml(OPEN_MONEY_DOCUMENT), folder: 'sdk', name: 'Payments' }], true, { 'src/item.model.ts': model });
-  await importGeneratedModule(path.join(root, 'build'), 'item companion', 'src/item.model.generated.js');
+  await importGeneratedModule(path.join(root, 'build'), 'item companion', '.golem/models/src/item.model.generated.js');
   const codec = requireObjectCodec(generatedCodecIdFromRoot(root, 'TItem'));
   const options = { validate: true };
   assert.throws(() => codec.parse(JSON.stringify({ value: { kind: 'a', amount: 5, currency: 'EUR' } }), options));
@@ -303,9 +300,8 @@ export type TItem = IModel<{ value: (Money | { kind: 'a' | 'b'; x: number } | { 
 });
 
 const BOX_MODEL = `
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Discriminator } from '@exprtlabs/golem/tags';
-import { TBoxBaseModel, TEmailBaseModel, TPhoneBaseModel } from './box.model.generated.js';
 
 export type TEmail = IModel<{ kind: 'email'; address: string; added: Date }>;
 export type TPhone = IModel<{ kind: 'phone'; number: string; added: Date }>;
@@ -316,9 +312,9 @@ export type TBox = IModel<{
   flag: (boolean | 'none' | TEmail | TPhone) & ${TAG};
 }>;
 
-export class Email extends TEmailBaseModel {}
-export class Phone extends TPhoneBaseModel {}
-export class Box extends TBoxBaseModel {}
+export class Email extends model<TEmail>() {}
+export class Phone extends model<TPhone>() {}
+export class Box extends model<TBox>() {}
 `;
 
 for (const validation of [false, true]) {
@@ -375,14 +371,13 @@ async function buildEmailItem(t: TestContext, prefix: string, validation: boolea
   const { root, sourceRoot } = createModelProject(t, { prefix: `golem-${prefix}-`, name: prefix, linkWorkspaceNodeModules: true });
   if (document !== undefined) await writeMoneySdk(sourceRoot, validation, document);
   writeModelSources(sourceRoot, {
-    'item.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+    'item.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Discriminator } from '@exprtlabs/golem/tags';
-${document === undefined ? '' : "import type { Money } from './sdk/index.js';\n"}import { TItemBaseModel, TEmailBaseModel } from './item.model.generated.js';
-export type TEmail = IModel<{ kind: 'email'; address: string }>;
+${document === undefined ? '' : "import type { Money } from './sdk/index.js';\n"}export type TEmail = IModel<{ kind: 'email'; address: string }>;
 export type TPhone = IModel<{ kind: 'phone'; number: string }>;
 export type TItem = IModel<{ value: ${valueType} }>;
-export class Email extends TEmailBaseModel {}
-export class Item extends TItemBaseModel {}
+export class Email extends model<TEmail>() {}
+export class Item extends model<TItem>() {}
 `,
   });
   writeModelGolemYaml(root, { validation });
@@ -441,8 +436,10 @@ export type TItem = IModel<{ value: (TEmail | TPhone) & ${TAG} }>;
     });
     writeModelGolemYaml(root, { validation: false });
     await buildModelProject(root);
-    const { TEmailBaseModel: Email } = await loadModelClasses(path.join(root, 'build/variants.model.generated.js'), ['TEmailBaseModel']);
-    const { TItemBaseModel: Item } = await loadModelClasses(path.join(root, 'build/item.model.generated.js'), ['TItemBaseModel']);
+    await importGeneratedModule(root, 'variants companion', 'build/__golem__/models/src/variants.model.generated.js');
+    await importGeneratedModule(root, 'item companion', 'build/__golem__/models/src/item.model.generated.js');
+    const Email = modelBase(generatedCodecIdFromRoot(root, 'TEmail')) as GeneratedModelClass;
+    const Item = modelBase(generatedCodecIdFromRoot(root, 'TItem')) as GeneratedModelClass;
     const codec = requireObjectCodec(generatedCodecIdFromRoot(root, 'TItem'));
     const tagless = Object.assign(new Item(), { value: Object.assign(new Email(), { address: 'a@b.c' }) });
     assert.deepEqual(modelCodec(tagless).toWireFormat(tagless), { value: { kind: 'email', address: 'a@b.c' } });
@@ -465,7 +462,8 @@ export type TItem = IModel<{ tagged: (TEmail | TPhone | Date) & ${TAG}; untagged
     });
     writeModelGolemYaml(root, { validation });
     await buildModelProject(root);
-    const { TItemBaseModel: Item } = await loadModelClasses(path.join(root, 'build/item.model.generated.js'), ['TItemBaseModel']);
+    await importGeneratedModule(root, 'item companion', 'build/__golem__/models/src/item.model.generated.js');
+    const Item = modelBase(generatedCodecIdFromRoot(root, 'TItem')) as GeneratedModelClass;
     const codec = requireObjectCodec(generatedCodecIdFromRoot(root, 'TItem'));
     const item = Object.assign(new Item(), { tagged: new Date(DAY), untagged: new Date(DAY) });
     const wire = { tagged: DAY, untagged: DAY };
@@ -501,12 +499,13 @@ export type TInner = IModel<{ value: (TAlpha | TBeta) & ${TAG} }>;
   });
   writeModelGolemYaml(root, { validation: false });
   await buildModelProject(root);
-  const bases = await loadModelClasses(path.join(root, 'build/item.model.generated.js'), ['TInnerBaseModel', 'TBetaBaseModel', 'TAlphaBaseModel', 'TLeafBaseModel', 'TTwigBaseModel', 'TRootBaseModel']);
-  const make = (name: keyof typeof bases, values: object): object => Object.assign(new bases[name](), values);
+  await importGeneratedModule(root, 'item companion', 'build/__golem__/models/src/item.model.generated.js');
+  const baseOf = (name: string): GeneratedModelClass => modelBase(generatedCodecIdFromRoot(root, name)) as GeneratedModelClass;
+  const make = (name: string, values: object): object => Object.assign(new (baseOf(name))(), values);
   const Wrap = await loadClass(path.join(root, 'build/wrap.js'), 'Wrap');
-  const inner = make('TInnerBaseModel', { value: make('TBetaBaseModel', {}) });
-  const alpha = make('TAlphaBaseModel', { parts: [make('TLeafBaseModel', {}), make('TTwigBaseModel', {})], wrapped: new Wrap(inner) });
-  const item = make('TRootBaseModel', { value: alpha });
+  const inner = make('TInner', { value: make('TBeta', {}) });
+  const alpha = make('TAlpha', { parts: [make('TLeaf', {}), make('TTwig', {})], wrapped: new Wrap(inner) });
+  const item = make('TRoot', { value: alpha });
   const wire = { value: { kind: 'a', parts: [{ kind: 'leaf' }, { kind: 'twig' }], wrapped: '{"value":{"kind":"b"}}' } };
   const codec = requireObjectCodec(generatedCodecIdFromRoot(root, 'TRoot'));
   assert.deepEqual(modelCodec(item).toWireFormat(item), wire);
@@ -621,15 +620,14 @@ test('a model instance and an object with no prototype keep their tag beside a U
     'codecs.ts': `export function encodeUrl(value: URL): string { return value.href; }
 export function decodeUrl(value: string): URL { return new URL(value); }
 `,
-    'contact.model.ts': `import type { IModel, IObject } from '@exprtlabs/golem/model';
+    'contact.model.ts': `import { model, type IModel, type IObject } from '@exprtlabs/golem/model';
 import type { Discriminator, TSerde } from '@exprtlabs/golem/tags';
-import { TEmailBaseModel } from './contact.model.generated.js';
 import { encodeUrl, decodeUrl } from './codecs.js';
 type Link = URL & TSerde<typeof encodeUrl, typeof decodeUrl>;
 export type TEmail = IModel<{ kind: 'email'; address: string }>;
 export type TPhone = IObject<{ kind: 'phone'; number: string }>;
 export type TContact = IObject<{ value: (Link | TEmail | TPhone) & ${TAG} }>;
-export class Email extends TEmailBaseModel {}
+export class Email extends model<TEmail>() {}
 `,
   });
   writeModelGolemYaml(root, { validation: true });

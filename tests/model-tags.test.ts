@@ -356,7 +356,7 @@ export function decode(value: number & MinLength<3>): number { return value; }`,
     for (const item of cases) {
       const { root, sourceRoot } = fixture(t);
       if (item.bindings) fs.writeFileSync(path.join(sourceRoot, 'bindings.ts'), item.bindings.text);
-      const generated = path.join(sourceRoot, 'a.model.generated.ts');
+      const generated = path.join(root, '.golem/models/src/a.model.generated.ts');
       fs.writeFileSync(generated, '// existing generated output must survive a failed analysis\n');
       const imports = joinSource([
         item.imports,
