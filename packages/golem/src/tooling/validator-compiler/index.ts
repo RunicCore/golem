@@ -1,9 +1,13 @@
 import { GolemDiagnosticSeverity, type GolemDiagnostic } from '../generator-core.js';
 import { emit, exportNames, type PassExports } from './emit.js';
 import { lower } from './lower.js';
+import { lowerDescriptors, type DescriptorCompileInput } from './lower-descriptors.js';
+import type { IrModule } from './ir.js';
 import type { CompileInput, CompileOptions } from './options.js';
 
 export type { CompileOptions } from './options.js';
+export type { DescriptorCompileInput } from './lower-descriptors.js';
+export { compiledGraphCodecIds, lowerDescriptors } from './lower-descriptors.js';
 
 export interface CompileResult {
   /**
@@ -30,9 +34,11 @@ export interface CompileResult {
   readonly diagnostics: readonly GolemDiagnostic[];
 }
 
-/** Compiles JSON Schema 2020-12 roots to a module that exports one validator function per root. */
-export function compile(input: CompileInput, options: CompileOptions): CompileResult {
-  const { module: lowered, diagnostics } = lower(input, options);
+function emitCompiledModule(
+  lowered: IrModule,
+  diagnostics: readonly GolemDiagnostic[],
+  options: CompileOptions,
+): CompileResult {
   const { emitRoots } = options;
   const module = emitRoots === undefined ? lowered : { ...lowered, exports: lowered.exports.filter(({ name }) => emitRoots.has(name)) };
   const exports = new Map([...exportNames(module.exports.map(({ name }) => name))].map(([root, names]) => [root, names.validate] as const));
@@ -44,4 +50,16 @@ export function compile(input: CompileInput, options: CompileOptions): CompileRe
     ...(options.level === undefined ? {} : { level: options.level }),
   });
   return { source, exports, fastExports, passExports, diagnostics };
+}
+
+/** Compiles JSON Schema 2020-12 roots to a module that exports one validator function per root. */
+export function compile(input: CompileInput, options: CompileOptions): CompileResult {
+  const { module: lowered, diagnostics } = lower(input, options);
+  return emitCompiledModule(lowered, diagnostics, options);
+}
+
+/** Compiles TypeScript `SchemaGraph` descriptors directly to a validator module, bypassing JSON Schema serialization. */
+export function compileDescriptors(input: DescriptorCompileInput, options: CompileOptions): CompileResult {
+  const { module: lowered, diagnostics } = lowerDescriptors(input, options);
+  return emitCompiledModule(lowered, diagnostics, options);
 }

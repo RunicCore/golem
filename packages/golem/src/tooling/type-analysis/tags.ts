@@ -494,8 +494,10 @@ export type FunctionWriters = ReadonlyMap<ts.Symbol, ts.Node>;
  * tag of that type can name. When one argument is another type (a type parameter, an indexed access, an alias), a function can
  * reach a tag type by a call, an alias or an index, and `writers` is no more than a list of what the program writes directly.
  */
+const ALL_FUNCTION_ROLES: ReadonlySet<FunctionRole> = new Set<FunctionRole>(['validation', 'serialize', 'deserialize']);
+
 export interface FunctionIndex {
-  readonly complete: boolean;
+  readonly incompleteRoles: ReadonlySet<FunctionRole>;
   readonly writers: ReadonlyMap<ts.Type, FunctionWriters>;
 }
 
@@ -531,16 +533,16 @@ function isValueOrNamespace(declaration: ts.Declaration): boolean {
 
 function buildFunctionIndex(checker: ts.TypeChecker, files: readonly ts.SourceFile[]): FunctionIndex {
   const writers = new Map<ts.Type, Map<ts.Symbol, ts.Node>>();
-  let complete = true;
+  const incompleteRoles = new Set<FunctionRole>();
   const visit = (node: ts.Node): void => {
     // `import('...').TValidation<F>` names its tag by the qualifier of the import type.
     const reference = typeReferenceOf(node) ?? (ts.isExpressionWithTypeArguments(node) ? { name: node.expression, typeArguments: node.typeArguments } : undefined);
     const tagName = reference?.typeArguments ? golemTagName(checker, checker.getSymbolAtLocation(reference.name)) : undefined;
-    TAG_FUNCTION_ROLES.get(tagName ?? '')?.forEach((_role, position) => {
+    TAG_FUNCTION_ROLES.get(tagName ?? '')?.forEach((role, position) => {
       const argument = reference?.typeArguments?.[position];
       const written = argument && ts.isTypeQueryNode(argument) ? writtenFunction(checker, argument) : undefined;
       if (!argument || !written) {
-        complete = false;
+        incompleteRoles.add(role);
         return;
       }
       const own = writers.get(written.type) ?? new Map<ts.Symbol, ts.Node>();
@@ -550,11 +552,11 @@ function buildFunctionIndex(checker: ts.TypeChecker, files: readonly ts.SourceFi
     ts.forEachChild(node, visit);
   };
   for (const file of files) visit(file);
-  return { complete, writers };
+  return { incompleteRoles, writers };
 }
 
 /** For a context that reads no function tag (a `Discriminator` read): it knows no function, so a function tag that it met would refuse. */
-export const NO_FUNCTIONS_KNOWN = (): FunctionIndex => ({ complete: false, writers: new Map() });
+export const NO_FUNCTIONS_KNOWN = (): FunctionIndex => ({ incompleteRoles: ALL_FUNCTION_ROLES, writers: new Map() });
 
 const indexByChecker = new WeakMap<ts.TypeChecker, FunctionIndex>();
 
@@ -757,10 +759,11 @@ function functionBinding(
   const index = context.functionIndex();
   const writers = index.writers.get(fn.type);
   const [only, ...others] = writers?.keys() ?? [];
-  if (index.complete && only !== undefined && others.length === 0) {
+  const roleComplete = !index.incompleteRoles.has(kind);
+  if (roleComplete && only !== undefined && others.length === 0) {
     return valueBindingForSymbol(context, only, kind, fn.owner);
   }
-  const writes = index.complete
+  const writes = roleComplete
     ? `This program writes ${describeWriters(writers)} in tags.`
     : `The tags of this program that write \`typeof\` name ${describeWriters(writers)}; a tag written another way can name more.`;
   const registry = context.writtenFunctions;
@@ -1175,11 +1178,23 @@ const TAG_READERS: ReadonlyMap<string, TagReader> = new Map<string, TagReader>([
  * The tag a symbol names with its reader, or undefined when it is no golem tag. The meaning comes from the tag the symbol resolves to; the name
  * written at a use site is the importer's choice.
  */
+const golemTagCache = new WeakMap<ts.TypeChecker, WeakMap<ts.Symbol, { readonly name: string; readonly read: TagReader } | null>>();
+
 function golemTag(checker: ts.TypeChecker, symbol: ts.Symbol | undefined): { readonly name: string; readonly read: TagReader } | undefined {
-  if (!isGolemTagSymbol(checker, symbol)) return undefined;
+  if (!symbol) return undefined;
+  let bySymbol = golemTagCache.get(checker);
+  if (!bySymbol) golemTagCache.set(checker, bySymbol = new WeakMap());
+  const cached = bySymbol.get(symbol);
+  if (cached !== undefined) return cached ?? undefined;
+  if (!isGolemTagSymbol(checker, symbol)) {
+    bySymbol.set(symbol, null);
+    return undefined;
+  }
   const name = targetSymbol(checker, symbol)?.getName();
   const read = name === undefined ? undefined : TAG_READERS.get(name);
-  return name === undefined || read === undefined ? undefined : { name, read };
+  const result = name === undefined || read === undefined ? null : { name, read };
+  bySymbol.set(symbol, result);
+  return result ?? undefined;
 }
 
 function golemTagName(checker: ts.TypeChecker, symbol: ts.Symbol | undefined): string | undefined {

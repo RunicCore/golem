@@ -703,8 +703,12 @@ function emitLenientObjectStringify(
     return code`(${field.piece} !== undefined ? ${member}${index < first ? code` + ","` : code``} : '')`;
   });
   const present = join(fields.filter((field) => field.required).map((field) => code`${field.piece} !== undefined`), code` && `);
+  lines.push(code`  if (${present}) return '{' + ${join(chunks, code` + `)} + '}';`);
+  if (fields.length === 1 && fields[0].required) {
+    lines.push(code`  return '{}';`);
+    return stringifyFunction(header, [...inlineLocalLines(ctx), ...lines], guard, value);
+  }
   lines.push(
-    code`  if (${present}) return '{' + ${join(chunks, code` + `)} + '}';`,
     code`  let out = '{';`,
     code`  let sep = false;`,
   );

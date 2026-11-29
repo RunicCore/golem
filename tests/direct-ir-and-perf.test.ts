@@ -1,0 +1,351 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+import { GolemDiagnosticSeverity } from '@exprtlabs/golem/generator-api';
+import {
+  emitCodecRuntimeCode,
+  identifier,
+  localCode,
+  presentKeysCode,
+  render,
+} from '@exprtlabs/golem/internal/emitter';
+import { createSchemaGraph, internDescriptors } from '@exprtlabs/golem/internal/schema-graph';
+import type { ModelTypeDescriptor } from '@exprtlabs/golem/internal/schema';
+import * as ts from '@exprtlabs/golem/internal/ts';
+import { functionIndexOf } from '@exprtlabs/golem/internal/type-analysis';
+import {
+  buildCodecValidationPlan,
+  compilePlanValidators,
+} from '@exprtlabs/golem/internal/validation-plan';
+import { compileDescriptors } from '@exprtlabs/golem/internal/validator-compiler';
+import type { Validator } from '@exprtlabs/golem/validation';
+import { generate } from '#model/generator';
+import { MAX_CONTROL_SPREAD, parseRunArguments } from '../scripts/benchmark/run.js';
+
+import { createModelProject } from './model-project.js';
+import { compileValidatorModule } from './support/compiled-validators.js';
+import { workspace } from './support/process.js';
+import { stripTypes } from './support/run-module.js';
+
+const runtimeModule = pathToFileURL(path.join(workspace, 'packages/golem/dist/runtime-validation.js')).href;
+let tempCounter = 0;
+
+async function loadCompiledValidators(
+  source: string,
+  exports: ReadonlyMap<string, string>,
+  modules: Readonly<Record<string, string>> = {},
+): Promise<Readonly<Record<string, Validator>>> {
+  const dir = mkdtempSync(path.join(tmpdir(), `golem-direct-ir-${tempCounter++}-`));
+  try {
+    const file = path.join(dir, 'validators.mjs');
+    writeFileSync(file, stripTypes(source));
+    for (const [name, content] of Object.entries(modules)) writeFileSync(path.join(dir, name), content);
+    const ns = await import(pathToFileURL(file).href) as Readonly<Record<string, Validator>>;
+    return Object.fromEntries([...exports].map(([root, exported]) => [root, ns[exported]] as const));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('1. Direct IR parity: compileDescriptors matches JSON Schema compilePlanValidators across rich TS models', async () => {
+  const rulesSource = `
+export function isPositive(v) { return typeof v === 'number' && v > 0 ? true : 'must be positive'; }
+export function isEvenLength(v) { return typeof v === 'string' && v.length % 2 === 0; }
+`;
+  const validations = new Map([
+    ['rules#isPositive', { importPath: './rules.mjs', exportName: 'isPositive' }],
+    ['rules#isEvenLength', { importPath: './rules.mjs', exportName: 'isEvenLength' }],
+  ]);
+
+  const dateSerde = {
+    id: 'builtin:Date',
+    wireDescriptor: { kind: 'string' as const, constraints: [{ kind: 'format' as const, value: 'date-time' }] },
+  };
+
+  const leafDescriptor: ModelTypeDescriptor = {
+    kind: 'object',
+    properties: {
+      id: { kind: 'number', constraints: [{ kind: 'integer' }, { kind: 'minimum', value: 1 }, { kind: 'maximum', value: 1000 }] },
+      email: { kind: 'string', constraints: [{ kind: 'format', value: 'email' }] },
+      code: { kind: 'string', constraints: [{ kind: 'pattern', value: '^[A-Z]{2}\\d{2}$' }], validations: ['rules#isEvenLength'] },
+      createdAt: { kind: 'class-value', typeName: 'Date', classRef: { path: ['Date'] }, serde: dateSerde },
+      next: { kind: 'union', variants: [{ kind: 'reference', name: 'Leaf' }, { kind: 'null' }] },
+    },
+    required: ['id', 'email', 'code', 'createdAt', 'next'],
+    additionalProperties: false,
+  };
+
+  const unionDescriptor: ModelTypeDescriptor = {
+    kind: 'union',
+    variants: [
+      { kind: 'object', properties: { kind: { kind: 'literal', value: 'a' }, score: { kind: 'number', validations: ['rules#isPositive'] } }, required: ['kind', 'score'], additionalProperties: false },
+      { kind: 'object', properties: { kind: { kind: 'literal', value: 'b' }, tags: { kind: 'array', item: { kind: 'string' }, constraints: [{ kind: 'minItems', value: 1 }, { kind: 'uniqueItems' }] } }, required: ['kind', 'tags'], additionalProperties: false },
+    ],
+    discriminator: {
+      propertyName: 'kind',
+      variants: [{ values: ['a'] }, { values: ['b'] }],
+    },
+  };
+
+  const rootDescriptor: ModelTypeDescriptor = {
+    kind: 'object',
+    properties: {
+      leaf: { kind: 'reference', name: 'Leaf' },
+      pair: { kind: 'tuple', items: [{ kind: 'string' }, { kind: 'number', constraints: [{ kind: 'integer' }] }] },
+      choice: { kind: 'reference', name: 'Choice', projection: true },
+    },
+    required: ['leaf', 'pair', 'choice'],
+    additionalProperties: false,
+  };
+
+  const graph = createSchemaGraph({
+    Leaf: leafDescriptor,
+    Choice: unionDescriptor,
+    Root: rootDescriptor,
+  });
+  graph.seal();
+
+  const direct = compileDescriptors(
+    { graphs: [graph], defaultValidation: true, validations },
+    { unknownFormats: 'error', language: 'ts', fastPath: 'all', specifiers: { values: { 'validation-runtime': runtimeModule } } },
+  );
+  assert.deepEqual(direct.diagnostics.filter(d => d.severity === GolemDiagnosticSeverity.Error), []);
+
+  const plan = buildCodecValidationPlan([graph], [], {}, true);
+  const viaPlan = compilePlanValidators(plan, {
+    owner: 'test',
+    unknownFormats: 'error',
+    documentName: 'test',
+    validations,
+    specifiers: { values: { 'validation-runtime': runtimeModule } },
+  });
+  assert.deepEqual(viaPlan.diagnostics.filter(d => d.severity === GolemDiagnosticSeverity.Error), []);
+
+  const directFns = await loadCompiledValidators(direct.source, direct.exports, { 'rules.mjs': rulesSource });
+  const planFns = await loadCompiledValidators(viaPlan.source, viaPlan.exports, { 'rules.mjs': rulesSource });
+
+  const rootNode = graph.nodeFor(rootDescriptor, 'Root');
+  assert.ok(rootNode);
+  const modelKey = rootNode.codecId;
+  const wireKey = `${rootNode.codecId}#wire`;
+
+  const validModel = {
+    leaf: { id: 42, email: 'a@example.com', code: 'AB12', createdAt: new Date('2026-01-01T00:00:00Z'), next: null },
+    pair: ['ok', 7],
+    choice: { kind: 'a', score: 10 },
+  };
+  const validWire = {
+    leaf: { id: 42, email: 'a@example.com', code: 'AB12', createdAt: '2026-01-01T00:00:00Z', next: null },
+    pair: ['ok', 7],
+    choice: { kind: 'b', tags: ['x', 'y'] },
+  };
+  const invalidModelSamples: readonly unknown[] = [
+    {
+      leaf: { id: 1.5, email: 'not-an-email', code: 'BAD', createdAt: 'not-a-date', next: { id: 0, email: 'x@y.z', code: 'AB12', createdAt: new Date(), next: null } },
+      pair: ['ok', 2.5, 'extra'],
+      choice: { kind: 'a', score: -5 },
+      extra: true,
+    },
+    {
+      leaf: { id: 10, email: 'a@b.c', code: 'AB12', createdAt: new Date(), next: null },
+      pair: ['ok', 1],
+      choice: { kind: 'unknown' },
+    },
+    {
+      leaf: { id: 10, email: 'a@b.c', code: 'AB12', createdAt: new Date(), next: null },
+      pair: ['ok', 1],
+      choice: { kind: 'b', tags: ['dup', 'dup'] },
+    },
+  ];
+  const invalidWireSamples: readonly unknown[] = [
+    {
+      leaf: { id: 10, email: 'a@b.c', code: 'AB12', createdAt: 'not-a-date-time', next: null },
+      pair: ['ok', 1],
+      choice: { kind: 'b', tags: [] },
+    },
+  ];
+
+  for (const sample of [validModel, ...invalidModelSamples]) {
+    const directIssues = directFns[modelKey](sample, true);
+    const planIssues = planFns[modelKey](sample, true);
+    assert.deepEqual(
+      directIssues.map(i => ({ path: i.path, code: i.code })),
+      planIssues.map(i => ({ path: i.path, code: i.code })),
+    );
+  }
+  assert.equal(directFns[modelKey](validModel, true).length, 0);
+
+  for (const sample of [validWire, ...invalidWireSamples]) {
+    const directIssues = directFns[wireKey](sample, true);
+    const planIssues = planFns[wireKey](sample, true);
+    assert.deepEqual(
+      directIssues.map(i => ({ path: i.path, code: i.code })),
+      planIssues.map(i => ({ path: i.path, code: i.code })),
+    );
+  }
+  assert.equal(directFns[wireKey](validWire, true).length, 0);
+});
+
+test('2. Single-pass full validator: no definedKeys, single Object.keys, exact issue order, skips non-enum/undefined, single getter call', async () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      a: { type: 'string' },
+      b: { type: 'number' },
+    },
+    required: ['a', 'b'],
+    minProperties: 2,
+    additionalProperties: false,
+  };
+  const mod = await compileValidatorModule({ roots: { closed: schema } });
+  const validate = mod.byRoot.closed;
+
+  assert.equal(mod.source.includes('definedKeys'), false, 'full validator must not call definedKeys');
+  const objectKeysMatches = mod.source.match(/Object\.keys\(/g) ?? [];
+  assert.ok(objectKeysMatches.length <= 1, `expected at most one Object.keys call, found ${objectKeysMatches.length}`);
+
+  // Valid object with non-enumerable extra and undefined extra: accepted, getters called once.
+  let aReads = 0;
+  let bReads = 0;
+  let extraReads = 0;
+  const obj: Record<string, unknown> = {
+    get a() { aReads++; return 'ok'; },
+    get b() { bReads++; return 42; },
+    get undefExtra() { extraReads++; return undefined; },
+  };
+  Object.defineProperty(obj, 'hidden', { value: 'secret', enumerable: false });
+  assert.deepEqual(validate(obj, true), []);
+  assert.equal(aReads, 1);
+  assert.equal(bReads, 1);
+  assert.equal(extraReads, 1);
+
+  // Invalid object: verify exact issue order (properties -> required -> unknownKey -> field issues).
+  const invalid = { a: 123, extra1: 'bad' };
+  const issues = validate(invalid, true);
+  assert.deepEqual(
+    issues.map(i => ({ code: i.code, path: i.path })),
+    [
+      { code: 'required', path: ['b'] },
+      { code: 'unknownKey', path: ['extra1'] },
+      { code: 'type', path: ['a'] },
+    ],
+  );
+  // Also trigger minProperties failure alongside required and unknownKey.
+  const tooSmall = { extra1: 'bad' };
+  const tooSmallIssues = validate(tooSmall, true);
+  assert.deepEqual(
+    tooSmallIssues.map(i => ({ code: i.code, path: i.path })),
+    [
+      { code: 'tooSmall', path: [] },
+      { code: 'required', path: ['a'] },
+      { code: 'required', path: ['b'] },
+      { code: 'unknownKey', path: ['extra1'] },
+    ],
+  );
+});
+
+test('3. Small-object presentKeysCode: <= 4 fields uses propertyIsEnumerable without Object.keys and invokes getters once', () => {
+  const v0 = localCode('value', 0);
+  const v1 = localCode('value', 1);
+  const v2 = localCode('value', 2);
+  const rendered = render(presentKeysCode(
+    identifier('obj'),
+    [
+      ['a', v0],
+      ['b', v1],
+      ['c', v2],
+    ],
+  ));
+  assert.match(rendered, /propertyIsEnumerable/);
+  assert.equal(rendered.includes('Object.keys'), false);
+
+  // Verify runtime semantics: skips inherited & non-enumerable properties, reads own enumerable getters once.
+  const fn = new Function('obj', `${rendered} return [${render(v0)}, ${render(v1)}, ${render(v2)}];`) as (obj: object) => readonly unknown[];
+  const proto = { a: 'inherited' };
+  let bReads = 0;
+  const target = Object.create(proto) as Record<string, unknown>;
+  Object.defineProperty(target, 'b', { get() { bReads++; return 99; }, enumerable: true });
+  Object.defineProperty(target, 'c', { value: 'non-enum', enumerable: false });
+  assert.deepEqual(fn(target), [undefined, 99, undefined]);
+  assert.equal(bReads, 1);
+});
+
+test('4. Lenient single-required-field stringify omits dead fallback loop and returns "{}" when absent', () => {
+  const singleField: ModelTypeDescriptor = {
+    kind: 'object',
+    properties: { id: { kind: 'string' } },
+    required: ['id'],
+    additionalProperties: false,
+  };
+  const graph = createSchemaGraph();
+  internDescriptors(graph, [{ name: 'Single', descriptor: singleField, validation: false }]);
+  graph.seal();
+
+  const source = render(emitCodecRuntimeCode(graph, {
+    validationLevel: false,
+    modelBases: { basesOf: () => [] },
+    registerCodecs: false,
+  }));
+  assert.equal(source.includes("let out = '{';"), false, 'must not emit dead fallback loop for single required field');
+  assert.equal(source.includes('let sep = false;'), false);
+  assert.match(source, /return '\{\}';/);
+});
+
+test('5. Pass-through class model emit omits decode*Model helper and redundant arrow wrapper', (t: TestContext) => {
+  const { root, sourceRoot } = createModelProject(t, {
+    prefix: 'golem-passthrough-emit-',
+    name: 'passthrough-emit',
+    linkWorkspaceNodeModules: true,
+  });
+  fs.writeFileSync(
+    path.join(sourceRoot, 'plain.model.ts'),
+    `import type { IModel } from '@exprtlabs/golem/model';
+export type TPlain = IModel<{ id: string; count: number }>;
+`,
+  );
+  const result = generate({ root, profile: { validation: true } });
+  const companion = result.artifacts.find(a => a.path.endsWith('plain.model.generated.ts'));
+  assert.ok(companion, 'expected generated companion');
+  assert.equal(companion.content.includes('function decodeTPlainModel'), false, 'must not emit pass-through decode helper');
+  assert.equal(companion.content.includes('decode: (constructor, json) => decodeTPlainModel'), false);
+  assert.match(companion.content, /decode: \(constructor, json\) => constructModel\(constructor, requireModelObject\(json, "TPlain"\)\) as object,/);
+});
+
+test('6. Tag-index E-115: generic TValidation<F> does not mark TSerde roles incomplete', (t: TestContext) => {
+  const { root, sourceRoot } = createModelProject(t, {
+    prefix: 'golem-tag-index-e115-',
+    name: 'tag-index-e115',
+    linkWorkspaceNodeModules: true,
+  });
+  const file = path.join(sourceRoot, 'sample.ts');
+  fs.writeFileSync(
+    file,
+    `import type { TSerde, TValidation } from '@exprtlabs/golem/tags';
+export function ser(v: number): string { return String(v); }
+export function deser(v: string): number { return Number(v); }
+export type Wrapped<F extends (v: string) => boolean> = string & TValidation<F>;
+export type NumWire = number & TSerde<typeof ser, typeof deser>;
+`,
+  );
+  const program = ts.createProgramFromSources({ root, sources: [file] });
+  try {
+    const checker = program.getTypeChecker();
+    const index = functionIndexOf(checker, () => program.getSourceFiles().filter(f => !program.isSourceFileDefaultLibrary(f)));
+    assert.equal(index.incompleteRoles.has('validation'), true);
+    assert.equal(index.incompleteRoles.has('serialize'), false);
+    assert.equal(index.incompleteRoles.has('deserialize'), false);
+  } finally {
+    program.close();
+  }
+});
+
+test('7. Benchmark stability guard: MAX_CONTROL_SPREAD is 0.10 and parseRunArguments supports --force', () => {
+  assert.equal(MAX_CONTROL_SPREAD, 0.10);
+  assert.deepEqual(parseRunArguments(['--force']), { force: true });
+  assert.deepEqual(parseRunArguments([]), {});
+});

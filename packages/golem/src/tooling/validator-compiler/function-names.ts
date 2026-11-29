@@ -68,6 +68,8 @@ export interface Notation {
   readonly fastCheck: Code;
   /** A local that holds a value read from the input, so a read from an array (`any`) is as checked as one from an object. */
   readonly read: Code;
+  /** A local that holds an optional list of keys. */
+  readonly stringList: Code;
   /** The type of a constant that holds a list of JSON values. */
   readonly literals: Code;
   /** The type of a constant that holds the tag list of each branch of a union. */
@@ -89,10 +91,11 @@ export const NOTATIONS: Readonly<Record<Language, Notation>> = {
     wrapperResult: code`: readonly ${rtType.validation.SchemaIssue}[]`,
     read: code`: unknown`,
     fastCheck: code`: (value: unknown) => boolean`,
+    stringList: code`: string[] | undefined`,
     literals: code`: readonly ${rtType.validation.JsonValue}[]`,
     tagLists: code`: readonly (readonly ${rtType.validation.JsonValue}[])[]`,
   },
-  js: { value: NONE, path: NONE, issues: NONE, all: NONE, sanity: NONE, record: NONE, verdict: NONE, wrapperResult: NONE, read: NONE, fastCheck: NONE, literals: NONE, tagLists: NONE },
+  js: { value: NONE, path: NONE, issues: NONE, all: NONE, sanity: NONE, record: NONE, verdict: NONE, wrapperResult: NONE, read: NONE, fastCheck: NONE, stringList: NONE, literals: NONE, tagLists: NONE },
 };
 
 export function functionParameters(fn: IrFunction, notation: Notation, reads: Reads): Code {

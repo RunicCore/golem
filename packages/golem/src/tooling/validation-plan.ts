@@ -5,7 +5,7 @@ import { canonicalSchemaKey } from './canonical-schema-key.js';
 import { compareText, isRecord, type GolemDiagnostic, type GolemProfile } from './generator-core.js';
 import { codecShortName, type SchemaGraph, type SchemaNode } from './schema-graph.js';
 import type { JsonSchema } from './schema.js';
-import { compile, type CompileResult } from './validator-compiler/index.js';
+import { compile, compileDescriptors, compiledGraphCodecIds, type CompileResult } from './validator-compiler/index.js';
 import type { CompileInput, CompileOptions, SchemaPlace } from './validator-compiler/options.js';
 
 export type { SchemaPlace };
@@ -556,4 +556,118 @@ export function compileSdkValidators(input: SdkValidatorsInput, options: PlanVal
       return name === undefined ? options.locate?.(resource, pointer) : locateModel(name);
     },
   }, new Set(input.plan?.ownSchemas ?? []));
+}
+
+export interface GraphValidatorsInput {
+  readonly graphs: readonly SchemaGraph[];
+  readonly defaultValidation: GolemProfile['validation'];
+  readonly additionalSchemas?: Readonly<Record<string, JsonSchema>>;
+  readonly operations?: SdkValidatorsInput['operations'];
+}
+
+/** The own root ids (`codecId`, `#wire`, `#model-only`, `#wire-only`) compiled from `graphs`. */
+export function compiledGraphRootIds(
+  graphs: readonly SchemaGraph[],
+  defaultValidation: GolemProfile['validation'],
+): ReadonlySet<string> {
+  const compiled = compiledGraphCodecIds(graphs, defaultValidation);
+  const ownSchemas = new Set<string>();
+  for (const graph of graphs) {
+    for (const node of graph.nodes.values()) {
+      if (node.kind === 'reference' || !compiled.has(node.codecId)) continue;
+      ownSchemas.add(node.codecId);
+      if (!node.sameSchema) ownSchemas.add(`${node.codecId}#wire`);
+      if (node.modelOnlyJsonSchema !== undefined) ownSchemas.add(`${node.codecId}#model-only`);
+      if (node.wireOnlyJsonSchema !== undefined) ownSchemas.add(`${node.codecId}#wire-only`);
+    }
+  }
+  return ownSchemas;
+}
+
+/**
+ * Compile `SchemaGraph` models directly to validators without going through `buildCodecValidationPlan`,
+ * while still supporting `additionalSchemas` (e.g. tag schemas) and OpenAPI SDK `operations`.
+ */
+export function compileGraphValidators(
+  input: GraphValidatorsInput,
+  options: PlanValidatorsOptions,
+): PlanValidators {
+  const compiled = compiledGraphCodecIds(input.graphs, input.defaultValidation);
+  const ownSchemas = new Set<string>();
+  const modelNames: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const graph of input.graphs) {
+    for (const node of graph.nodes.values()) {
+      if (node.kind === 'reference' || !compiled.has(node.codecId)) continue;
+      const own = (id: string): void => {
+        ownSchemas.add(id);
+        modelNames[id] = node.name;
+      };
+      own(node.codecId);
+      if (!node.sameSchema) own(`${node.codecId}#wire`);
+      if (node.modelOnlyJsonSchema !== undefined) own(`${node.codecId}#model-only`);
+      if (node.wireOnlyJsonSchema !== undefined) own(`${node.codecId}#wire-only`);
+    }
+  }
+  const extraRoots = new Map<string, unknown>();
+  for (const [id, schema] of Object.entries(input.additionalSchemas ?? {}).sort(([left], [right]) => compareText(left, right))) {
+    extraRoots.set(id, withoutOwnId(lowerDiscriminatorMappings(schema), id));
+  }
+  const loweredSchemas = new Map<unknown, unknown>();
+  const lowerOnce = (schema: unknown): unknown => {
+    if (!loweredSchemas.has(schema)) loweredSchemas.set(schema, lowerDiscriminatorMappings(schema));
+    return loweredSchemas.get(schema);
+  };
+  const extraResources = new Map<string, unknown>();
+  for (const operation of input.operations ?? []) {
+    for (const [name, schema] of Object.entries(operation.roots)) {
+      const root = lowerOnce(schema);
+      if (ownSchemas.has(name) || extraRoots.has(name)) {
+        throw new Error(`Cannot compile the SDK validators: the operation root ${JSON.stringify(name)} has the name of another root.`);
+      }
+      extraRoots.set(name, root);
+    }
+    for (const [name, schema] of Object.entries(operation.resources)) {
+      const resource = lowerOnce(schema);
+      if (extraResources.has(name) && !sameSchema(extraResources.get(name), resource)) {
+        throw new Error(`Cannot compile the SDK validators: two operations give the resource ${JSON.stringify(name)} different schemas.`);
+      }
+      extraResources.set(name, resource);
+    }
+  }
+  for (const name of extraResources.keys()) {
+    if (ownSchemas.has(name) || extraRoots.has(name)) {
+      throw new Error(`Cannot compile the SDK validators: the resource ${JSON.stringify(name)} has the name of a root.`);
+    }
+  }
+  const locateModel = options.locateModel ?? ((name: string): SchemaPlace => ({ where: `model ${name}` }));
+  const { source, exports, fastExports, passExports, diagnostics } = compileDescriptors(
+    {
+      graphs: input.graphs,
+      defaultValidation: input.defaultValidation,
+      ...(extraRoots.size === 0 ? {} : { extraRoots }),
+      ...(extraResources.size === 0 ? {} : { extraResources }),
+      ...(options.validations === undefined ? {} : { validations: options.validations }),
+    },
+    {
+      unknownFormats: options.unknownFormats,
+      documentName: options.documentName,
+      language: 'ts',
+      fastPath: ownSchemas,
+      ...(options.level === undefined ? {} : { level: options.level }),
+      ...(options.emitRoots === undefined ? {} : { emitRoots: options.emitRoots }),
+      locate: (resource, pointer) => {
+        const name = modelNames[resource];
+        return name === undefined ? options.locate?.(resource, pointer) : locateModel(name);
+      },
+      ...(options.specifiers === undefined ? {} : { specifiers: options.specifiers }),
+    },
+  );
+  const banner = `/* Generated by ${options.owner}. Do not edit. */\n`;
+  return {
+    source: source === '' ? '' : `${banner}${source}`,
+    exports,
+    fastExports,
+    passExports,
+    diagnostics,
+  };
 }

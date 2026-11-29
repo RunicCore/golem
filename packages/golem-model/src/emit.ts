@@ -1585,27 +1585,29 @@ function emitClassModel(context: EmitContext, emission: ModelFieldEmission): Pie
   if (!node) throw new Error(`Internal error: no schema node for model "${specification.name}".`);
   const codecId = literal(node.codecId);
   const decodeModel = identifier(`decode${specification.name}Model`);
+  const decodeHelper = decodeFields.length > 0
+    ? [
+      code`function ${decodeModel}(constructor: ${rtType.model.GeneratedModelConstructor}, json: unknown): object {`,
+      code`  const values = ${rt.conversion.requireModelObject}(json, ${literal(specification.name)});`,
+      code`  const result: Record<string, unknown> = { ...values };`,
+      ...decodeFields,
+      code`  return ${rt.conversion.constructModel}(constructor, result) as object;`,
+      code`}`,
+      BLANK,
+    ]
+    : [];
+  const decodeProperty = decodeFields.length > 0
+    ? code`  decode: ${decodeModel},`
+    : code`  decode: (constructor, json) => ${rt.conversion.constructModel}(constructor, ${rt.conversion.requireModelObject}(json, ${literal(specification.name)})) as object,`;
   return [
     ...helpers.flatMap((each) => [each, BLANK]),
-    code`function ${decodeModel}(constructor: ${rtType.model.GeneratedModelConstructor}, json: unknown): object {`,
-    code`  const values = ${rt.conversion.requireModelObject}(json, ${literal(specification.name)});`,
-    ...(decodeFields.length
-      ? [
-        code`  const result: Record<string, unknown> = { ...values };`,
-        ...decodeFields,
-        code`  return ${rt.conversion.constructModel}(constructor, result) as object;`,
-      ]
-      : [
-        code`  return ${rt.conversion.constructModel}(constructor, values) as object;`,
-      ]),
-    code`}`,
-    BLANK,
+    ...decodeHelper,
     code`${rt.serde.registerModelBase}(${codecId}, {`,
     code`  fields: [${join(fieldNames.map((name) => literal(name)), code`, `)}],`,
     code`  init: (${initFields.length ? code`self, values` : code`_self, _values`}) => {`,
     ...initFields,
     code`  },`,
-    code`  decode: (constructor, json) => ${decodeModel}(constructor, json),`,
+    decodeProperty,
     code`  profile: { validation: ${literal(specification.validation ?? profile.validation)} },`,
     ...validatorEnhancerLines(context, specification),
     // A model with a dynamic map, or an explicit additionalProperties true, has no program state: the keys outside its

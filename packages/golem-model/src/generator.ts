@@ -9,7 +9,7 @@ import type {
   HookParticipants,
   InputObserver,
 } from '@exprtlabs/golem/generator-api';
-import { buildCodecValidationPlan, compileLevel, compileSdkValidators, type CodecSchemaClosureEntry } from '@exprtlabs/golem/internal/validation-plan';
+import { compileGraphValidators, compiledGraphRootIds, compileLevel, type CodecSchemaClosureEntry } from '@exprtlabs/golem/internal/validation-plan';
 import { GolemDiagnosticSeverity, compareText, isInsideDirectory, resolveProfile, type GolemDiagnostic, type ResolvedGolemProfile } from '@exprtlabs/golem/generator-api';
 import { canonicalPath, displayPath } from '@exprtlabs/golem/internal/generator-support';
 import { CODEC_DATA_HOOK, DEFAULT_MODEL_SUFFIXES, defaultModelOutput, MODEL_BLOCK, outsideModelsRootMessage, VALIDATOR_ENHANCER_HOOK, type CodecDataParticipant, type ModelContext, type ValidatorEnhancerParticipant } from './plan.js';
@@ -609,12 +609,7 @@ export function generate(context: GolemModelContext): GolemModelResult {
     graphs.flatMap((graph) => graph.schemas)
       .sort((left, right) => compareText(left.key, right.key)),
   );
-  const validationPlan = buildCodecValidationPlan(
-    schemaGraphs,
-    [],
-    Object.fromEntries(schemaEntries.map((compilation) => [compilation.id, compilation.schema])),
-    normalized.profile.validation,
-  );
+  const ownSchemaIds = compiledGraphRootIds(schemaGraphs, normalized.profile.validation);
   const tagSchemaIds = new Set(schemaEntries.map((compilation) => compilation.id));
   const validatorsOutput = join(normalized.output, 'models.validators.generated.ts');
   // A model never validates above its project, so a project that does not validate has no validators: its SDKs have no operation roots.
@@ -622,21 +617,29 @@ export function generate(context: GolemModelContext): GolemModelResult {
   const sdkOperations = normalized.profile.validation !== false ? sdkValidatorOperations(sdks) : [];
   // The module holds the validators of the validating models and the SDK operations. Without such a root the tag schemas
   // are compiled for their diagnostics alone: no codec calls a validator, so no module is written or imported.
-  const holdsValidators = validationPlan.ownSchemas.length > 0 || sdkOperations.length > 0;
+  const holdsValidators = ownSchemaIds.size > 0 || sdkOperations.length > 0;
   const compiledValidators = holdsValidators || tagSchemaIds.size > 0
-    ? compileSdkValidators({ plan: validationPlan, operations: sdkOperations }, {
-      owner: '@exprtlabs/golem-model',
-      unknownFormats: normalized.profile.unknownFormats,
-      level: compileLevel(normalized.profile.validation),
-      validations: validatorImports(graphs, normalized.profile, validatorsOutput),
-      documentName: 'the model schemas',
-      // A tag schema is compiled for its diagnostics only: no codec calls its validator, so the module holds none.
-      emitRoots: new Set([
-        ...Object.keys(validationPlan.schemas).filter((id) => !tagSchemaIds.has(id)),
-        ...sdkOperations.flatMap((operation) => Object.keys(operation.roots)),
-      ]),
-      locate: (resource) => resource.startsWith('golem:model-tag:') ? { where: FIELD_TYPE_PLACE } : undefined,
-    })
+    ? compileGraphValidators(
+      {
+        graphs: schemaGraphs,
+        defaultValidation: normalized.profile.validation,
+        additionalSchemas: Object.fromEntries(schemaEntries.map((compilation) => [compilation.id, compilation.schema])),
+        operations: sdkOperations,
+      },
+      {
+        owner: '@exprtlabs/golem-model',
+        unknownFormats: normalized.profile.unknownFormats,
+        level: compileLevel(normalized.profile.validation),
+        validations: validatorImports(graphs, normalized.profile, validatorsOutput),
+        documentName: 'the model schemas',
+        // A tag schema is compiled for its diagnostics only: no codec calls its validator, so the module holds none.
+        emitRoots: new Set([
+          ...ownSchemaIds,
+          ...sdkOperations.flatMap((operation) => Object.keys(operation.roots)),
+        ]),
+        locate: (resource) => resource.startsWith('golem:model-tag:') ? { where: FIELD_TYPE_PLACE } : undefined,
+      },
+    )
     : undefined;
   const validators = holdsValidators ? compiledValidators : undefined;
   const validatorDiagnostics = withoutRepeatedFieldTypeWarnings(compiledValidators?.diagnostics ?? []);

@@ -1435,7 +1435,7 @@ test('identical sets, patterns and literals are declared once for the module', a
   const model = {
     type: 'object',
     properties: { k: { type: 'string', pattern: '^p' }, m: { const: 'x' } },
-    additionalProperties: false,
+    additionalProperties: { type: 'boolean' },
   };
   const roots = { first: model, second: { ...model, minProperties: 1 } };
   const source = emitted(roots);
@@ -1443,7 +1443,7 @@ test('identical sets, patterns and literals are declared once for the module', a
   assert.equal(count(source, /new RegExp\(/g), 1);
   assert.equal(count(source, /JSON\.parse\(/g), 1);
   const { first, second } = await compileValidators({ roots });
-  assert.deepEqual(first({ k: 'pa', m: 'x', z: 1 }, true), [{ path: ['z'], code: 'unknownKey', key: 'z' }]);
+  assert.deepEqual(first({ k: 'pa', m: 'x', z: 1 }, true), [{ path: ['z'], code: 'type', expected: ['boolean'] }]);
   assert.deepEqual(second({}, true), [{ path: [], code: 'tooSmall', measure: 'properties', limit: 1, inclusive: true }]);
   assert.deepEqual(second({ k: 'q', m: 'y' }, true), [
     { path: ['k'], code: 'pattern', pattern: '^p' },

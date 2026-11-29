@@ -577,6 +577,14 @@ export class FunctionWriter {
     this.requiredKeys(pass);
     // Ahead of `properties`: with fail-fast the first issue is the object's own unknown key. A key test that made `unknown` ran it.
     if (test.unknown !== undefined) this.failWhen(test.unknown);
+    if (test.unknownKeys !== undefined) {
+      const key = this.fresh('key');
+      this.open(code`if (${test.unknownKeys} !== undefined)`);
+      this.open(code`for (const ${key} of ${test.unknownKeys})`);
+      this.issue(code`code: 'unknownKey', key: ${key}`, code`[...${PATH}, ${key}]`);
+      this.close();
+      this.close();
+    }
     // The passes below fail only after the values are read, which the key test left to them.
     const outer = this.mode;
     // A failure of the passes reads this object's values, then fails as the enclosing object does, which reads its own.
@@ -584,7 +592,7 @@ export class FunctionWriter {
       const chained = code`{ ${test.list.failure} ${outer.fail.fail()} }`;
       this.mode = { ...outer, fail: { ...outer.fail, issue: () => [chained], fail: () => chained } };
     }
-    if (check.additional && reads.visitsAdditional && test.list !== undefined && test.unknown === undefined) this.additionalKeys(pass, check.additional, test.list);
+    if (check.additional && reads.visitsAdditional && test.list !== undefined && test.unknown === undefined && test.unknownKeys === undefined) this.additionalKeys(pass, check.additional, test.list);
     this.declaredProperties(pass);
     if (pass.patternsToRun.length > 0) this.patternKeys(pass);
     // `additionalProperties` takes every key the other two did not.
@@ -621,6 +629,7 @@ export class FunctionWriter {
     if (skipped.length > 0) this.line(code`if (${join(skipped, code` || `)}) continue;`);
     if (list.kind === 'raw') this.skipState(list.stateFields, key);
     if (additional.kind === 'forbid') {
+      if (list.kind === 'raw') this.line(code`if (${value}[${key}] === undefined) continue;`);
       this.issue(code`code: 'unknownKey', key: ${key}`, code`[...${PATH}, ${key}]`);
     } else {
       const schema = additional.schema;

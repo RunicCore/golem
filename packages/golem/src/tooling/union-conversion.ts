@@ -82,6 +82,13 @@ export function presentKeysCode(
   options: { readonly declare?: (local: Code) => Code; readonly otherwise?: Code; readonly skip?: Code } = {},
 ): Code {
   const { declare = (local: Code) => local, otherwise, skip } = options;
+  if (captures.length === 0) return code``;
+  if (captures.length <= 4 && otherwise === undefined && skip === undefined) {
+    return code`const ${join(
+      captures.map(([key, local]) => code`${declare(local)} = ${presentValueCode(object, literal(key), code`${object}[${literal(key)}]`)}`),
+      code`, `,
+    )};`;
+  }
   const cases = join(captures.map(([key, local]) => code`case ${literal(key)}: ${local} = ${object}[${literal(key)}]; break;`), code` `);
   const other = otherwise === undefined ? code`` : code` default: ${otherwise}`;
   const pass = code`switch (${PRESENT_KEY}) { ${cases}${other} }`;

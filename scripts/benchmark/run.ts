@@ -11,11 +11,12 @@ import { compareTable, costTable, formatCompareTable, formatCostTable } from './
 import { parseWorkerOutput, type WorkerJob, type WorkerOutput } from './worker-protocol.js';
 
 export const DEFAULT_SETTINGS: Settings = { warmupMs: 120, batchMs: 90, batches: 4, rounds: 2 };
+export const MAX_CONTROL_SPREAD = 0.10;
 /**
  * `adapters` names the adapters to run; it defaults to every adapter in `BENCH_ADAPTERS`.
  * `payloads` names the payloads to run; it defaults to every payload in `ALL_PAYLOADS`.
  */
-export interface RunOptions { readonly settings: Settings; readonly outputFile: string; readonly rawFile: string; readonly adapters?: readonly AdapterId[]; readonly payloads?: readonly PayloadId[]; readonly log?: (line: string) => void }
+export interface RunOptions { readonly settings: Settings; readonly outputFile: string; readonly rawFile: string; readonly adapters?: readonly AdapterId[]; readonly payloads?: readonly PayloadId[]; readonly force?: boolean; readonly log?: (line: string) => void }
 
 /** A bad command line or option value. The caller fixes it; `main` prints it without a stack trace. */
 export class BenchmarkUsageError extends Error {}
@@ -154,6 +155,21 @@ export function runBenchmark(options: RunOptions): BenchmarkRun {
       measured, settings: options.settings, environment: environment(), git: gitState(root),
       packages: packageVersions(root), measuredAt: new Date().toISOString(), adapters: selected.map(a => a.id), payloads: payloadIds, loadAverage: { start: loadStart, end: loadEnd },
     });
+    if (
+      options.outputFile === path.join(root, FULL_RESULTS_FILE)
+      && !options.force
+      && results.noise !== undefined
+      && results.noise.controlSpread > MAX_CONTROL_SPREAD
+    ) {
+      const cacheOutput = path.join(root, '.cache/benchmark/results.json');
+      writeFilesTogether([
+        [options.rawFile, () => JSON.stringify({ settings: options.settings, measured }, null, 2) + '\n'],
+        [cacheOutput, () => JSON.stringify(results, null, 2) + '\n'],
+      ]);
+      throw new BenchmarkUsageError(
+        `Control spread ${(results.noise.controlSpread * 100).toFixed(1)}% exceeded ${(MAX_CONTROL_SPREAD * 100).toFixed(0)}%; refused to overwrite ${FULL_RESULTS_FILE} (wrote .cache/benchmark/results.json instead). Rerun on a quieter host or pass --force.`,
+      );
+    }
     writeFilesTogether([
       [options.rawFile, () => JSON.stringify({ settings: options.settings, measured }, null, 2) + '\n'],
       [options.outputFile, () => JSON.stringify(results, null, 2) + '\n'],
@@ -199,16 +215,21 @@ function noiseLine(results: BenchmarkResults): string {
   return `Noise: host load average (1, 5, 15 min) ${load(noise.loadAverage.start)} at the start, ${load(noise.loadAverage.end)} at the end; control spread ${(noise.controlSpread * 100).toFixed(1)}%`;
 }
 
-const USAGE = 'Usage: npm run bench -- [--adapters <id>,<id>] [--payloads <id>,<id>]';
+const USAGE = 'Usage: npm run bench -- [--adapters <id>,<id>] [--payloads <id>,<id>] [--force]';
 
 /**
- * Reads `--adapters a,b` and `--payloads a,b`, each also as `--name=a,b`. Any other argument, or a name that no adapter
+ * Reads `--adapters a,b`, `--payloads a,b` (each also as `--name=a,b`), and `--force`. Any other argument, or a name that no adapter
  * or payload has, is a usage error. A run with a filter writes under `.cache`, not to the committed results.
  */
-export function parseRunArguments(args: readonly string[]): { readonly adapters?: readonly AdapterId[]; readonly payloads?: readonly PayloadId[] } {
+export function parseRunArguments(args: readonly string[]): { readonly adapters?: readonly AdapterId[]; readonly payloads?: readonly PayloadId[]; readonly force?: boolean } {
   const lists = new Map<string, string>();
+  let force = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+    if (arg === '--force') {
+      force = true;
+      continue;
+    }
     const [flag] = arg.split('=', 1);
     if (flag !== '--adapters' && flag !== '--payloads') throw new BenchmarkUsageError(`Unknown argument "${arg}". ${USAGE}`);
     lists.set(flag, arg === flag ? args[++i] ?? '' : arg.slice(flag.length + 1));
@@ -219,6 +240,7 @@ export function parseRunArguments(args: readonly string[]): { readonly adapters?
   return {
     ...(adapters ? { adapters: selectAdapters(adapters).map(a => a.id) } : {}),
     ...(payloads ? { payloads: selectPayloads(payloads).map(p => p.id) } : {}),
+    ...(force ? { force: true } : {}),
   };
 }
 
