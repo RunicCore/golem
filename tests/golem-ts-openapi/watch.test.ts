@@ -85,7 +85,7 @@ function fixture(t: TestContext): RealFixture {
     controller,
     document: path.join(root, 'generated/openapi.json'),
     sdkClient: path.join(root, 'sdk/client.ts'),
-    modelCompanion: path.join(root, 'src/cart.model.generated.ts'),
+    modelCompanion: path.join(root, '.golem/models/src/cart.model.generated.ts'),
   };
 }
 

@@ -128,7 +128,7 @@ test('a tsconfig key that names a build tsconfig with a paths alias generates an
   write(root, 'src/lib/ids.ts', 'export type Id = string;\n');
   write(root, 'src/item.model.ts', "import type { IModel } from '@exprtlabs/golem/model';\nimport type { Id } from '@lib/ids.js';\nexport type TItem = IModel<{ id: Id }>;\n");
   await runPipeline(path.join(root, 'golem.yaml'));
-  assert.ok(fs.existsSync(path.join(root, 'src/item.model.generated.ts')), 'the model that uses the alias generated');
+  assert.ok(fs.existsSync(path.join(root, '.golem/models/src/item.model.generated.ts')), 'the model that uses the alias generated');
   assert.equal((await build(root)).exitCode, 0);
 });
 
@@ -139,7 +139,7 @@ test('a job root outside the directory of the yaml tsconfig fails in golem gener
   fs.writeFileSync(path.join(root, 'app/tsconfig.json'), JSON.stringify({ extends: '../tsconfig.json', include: ['../src/**/*.ts'] }));
   const yaml = path.join(root, 'golem.yaml');
   const outside = (error: Error): boolean => {
-    assert.equal(error.message, `Job model: root ${path.relative(process.cwd(), fs.realpathSync(root))} is outside ${path.relative(process.cwd(), path.join(fs.realpathSync(root), 'app'))}; use one golem.yaml per tsconfig.`);
+    assert.equal(error.message, `Job model: root ${path.relative(process.cwd(), path.join(fs.realpathSync(root), '.golem/models'))} is outside ${path.relative(process.cwd(), path.join(fs.realpathSync(root), 'app'))}; use one golem.yaml per tsconfig.`);
     return true;
   };
   await assert.rejects(runPipeline(yaml), outside);

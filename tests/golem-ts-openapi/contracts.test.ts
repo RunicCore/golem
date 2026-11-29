@@ -54,7 +54,7 @@ async function generateFixture(
 test('uses the IModel wire TSerde contract before any model companion exists', async t => {
   const root = fixture(t, readFixture("controllers/contracts/uses-the-imodel-wire-tserde-contract-before-any-model-companion-exists/controller.ts"));
 
-  assert.equal(fs.existsSync(path.join(root, 'src/payment.model.generated.ts')), false);
+  assert.equal(fs.existsSync(path.join(root, '.golem/models/src/payment.model.generated.ts')), false);
   const document = documentOf(await generateFixture(root));
   const amount = propertySchema(schemaOf(document, 'TPayment'), 'amount');
   assert.equal(amount.type, 'string');
@@ -302,11 +302,10 @@ test('a model with a class is the component named by the class; a model without 
   ].join('\n'), {
     files: {
       'src/order.model.ts': [
-        "import type { IModel } from '@exprtlabs/golem/model';",
-        "import { TOrderBaseModel } from './order.model.generated.js';",
+        "import { model, type IModel } from '@exprtlabs/golem/model';",
         'export type TOrder = IModel<{ id: string; total: number }>;',
         'export type TInvoice = IModel<{ id: string }>;',
-        'export class PurchaseOrder extends TOrderBaseModel {}',
+        'export class PurchaseOrder extends model<TOrder>() {}',
         '',
       ].join('\n'),
     },
@@ -373,7 +372,7 @@ export class OrdersController {
   const declaration = fs.realpathSync(path.join(root, 'node_modules/@acme/money/index.d.ts'));
 
   await assert.rejects(
-    generate({ root, output: path.join(root, 'openapi.json'), info: { title: 'Contract fixture', version: '1' }, profile: { validation: false }, models: { root, directory: root, output: path.join(root, 'src/generated/models'), suffixes: ['.entity.ts', '.record.ts'] } }),
+    generate({ root, output: path.join(root, 'openapi.json'), info: { title: 'Contract fixture', version: '1' }, profile: { validation: false }, models: { root, directory: root, output: path.join(root, '.golem/models'), suffixes: ['.entity.ts', '.record.ts'] } }),
     (error: unknown) => String(error).includes(`RUNM1074: ${path.relative(process.cwd(), declaration)}#TPkgMoney is declared in a file whose name has no model suffix. Golem reads a model from a file whose name ends in .entity.ts or .record.ts. Move the model into such a file.`),
   );
 });
@@ -443,10 +442,9 @@ export class ItemsController {
 }
 `, {
     files: {
-      'src/filter.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TFilterBaseModel } from './filter.model.generated.js';
+      'src/filter.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TFilter = IModel<{ term: string; page?: number }>;
-export class Filter extends TFilterBaseModel {}
+export class Filter extends model<TFilter>() {}
 `,
     },
   });
@@ -639,10 +637,9 @@ export class OrderDto {
 }
 `, {
     files: {
-      'src/money.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TMoneyBaseModel } from './money.model.generated.js';
+      'src/money.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TMoney = IModel<{ cents: number }>;
-export class Money extends TMoneyBaseModel { format(): string { return String(this.cents); } }
+export class Money extends model<TMoney>() { format(): string { return String(this.cents); } }
 export function encodeMoney(value: Money): string { return value.format(); }
 export function decodeMoney(value: string): Money { throw new Error(value); }
 `,

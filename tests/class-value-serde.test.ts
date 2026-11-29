@@ -61,14 +61,15 @@ export {};
  * A field typed `unknown` or `string` fails the assignments, and the `@ts-expect-error` line fails when the field is not a class.
  */
 async function assertFieldClasses(root: string, sourceRoot: string, imports: readonly string[], fields: Readonly<Record<string, string>>): Promise<void> {
-  const lines = Object.entries(fields).map(([field, type]) => `export const ${field}: ${type} = null as unknown as TAFields['${field}'];`);
+  const lines = Object.entries(fields).map(([field, type]) => `export const ${field}: ${type} = null as unknown as ModelFields<TA>['${field}'];`);
   const [firstField] = Object.keys(fields);
   fs.writeFileSync(path.join(sourceRoot, 'probe.ts'), [
-    "import type { TAFields } from './a.model.generated.js';",
+    "import type { ModelFields } from '@exprtlabs/golem/model';",
+    "import type { TA } from './a.model.js';",
     ...imports,
     ...lines,
     '// @ts-expect-error the field is a class instance, not a string',
-    `export const notString: string = null as unknown as TAFields['${firstField}'];`,
+    `export const notString: string = null as unknown as ModelFields<TA>['${firstField}'];`,
     '',
   ].join('\n'));
   await command(root, process.execPath, [TSC, '-p', 'tsconfig.json', '--noEmit']);
@@ -108,7 +109,7 @@ type Flag = bigint & TSerde<typeof encodeFlag, typeof decodeFlag>;`, fields }).t
   await importGeneratedModule(root, 'the Temporal runtime', 'build/temporal-runtime.js');
   await buildModelProject(root);
   const A = (await loadModelClasses(path.join(root, `build/${file}.model.js`), [name]))[name];
-  return { A, generatedSource: fs.readFileSync(path.join(sourceRoot, `${file}.model.generated.ts`), 'utf8'), root };
+  return { A, generatedSource: fs.readFileSync(path.join(root, `.golem/models/src/${file}.model.generated.ts`), 'utf8'), root };
 }
 
 test('class-valued TSerde fields round-trip', async t => {
@@ -156,7 +157,7 @@ export type TA = IObject<${item.model}>;
 `);
     writeModelGolemYaml(root, { validation: true });
     await buildModelProject(root);
-    const codecs = await loadFunctions(path.join(root, 'build/a.model.generated.js'), ['parseTA', 'stringifyTA']);
+    const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/a.model.generated.js'), ['parseTA', 'stringifyTA']);
     const text = '{"id":"o1","amount":"9007199254740993"}';
     const model = requireRecord(codecs.parseTA(text), 'model');
     assert.equal(model.amount, 9007199254740993n);
@@ -173,7 +174,7 @@ test('optional class-value field', async t => {
 test('invalid wire value is rejected before decoding', async t => {
   const { root } = await build(t, tsSource`bytes: Bytes`, VALIDATED);
   // parse<Model> runs JSON validation by default; fromWireFormat with validate false does not validate.
-  const codecs = await loadFunctions(path.join(root, 'build/a.model.generated.js'), ['parseTA']);
+  const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/a.model.generated.js'), ['parseTA']);
   assert.throws(() => codecs.parseTA('{"bytes":"***"}'));
   assert.doesNotThrow(() => codecs.parseTA('{"bytes":"AQID"}'));
 });
@@ -199,7 +200,7 @@ for (const [level, builds, { name }] of [['on', classFields, VALIDATED], ['off',
     test(`${field}: a wire value of the wrong JSON type is rejected with validation ${level}`, async () => {
       // protects: T-659 F-39 a TSerde reads only the JSON type of its wire (string, number or boolean), also when validation is off
       const { A, root } = await builds();
-      const codecs = await loadFunctions(path.join(root, `build/${name.toLowerCase()}.model.generated.js`), [`parseT${name}`]);
+      const codecs = await loadFunctions(path.join(root, `build/__golem__/models/src/${name.toLowerCase()}.model.generated.js`), [`parseT${name}`]);
       const parse = (wire: object) => codecs[`parseT${name}`](JSON.stringify(wire), { validate: false });
       assert.doesNotThrow(() => modelCodec(A).fromWireFormat(CLASS_WIRE, { validate: false }));
       assert.doesNotThrow(() => parse(CLASS_WIRE));
@@ -256,7 +257,7 @@ export type TMaybe = IObject<{ door: Door | null }>;
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
   const Gate = await loadClass(path.join(root, 'build/codecs.js'), 'Gate');
-  const codecs = await loadFunctions(path.join(root, 'build/gate.model.generated.js'), GATE_POSITIONS.flatMap(({ name }) => GATE_OPERATIONS.map((operation) => `${operation}${name}`)));
+  const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/gate.model.generated.js'), GATE_POSITIONS.flatMap(({ name }) => GATE_OPERATIONS.map((operation) => `${operation}${name}`)));
   return { codecs, ok: new Gate('ok') };
 });
 

@@ -4,9 +4,8 @@ export function builtinTagsModelSource({ mobx }: { readonly mobx: boolean }): So
   const mobxImport = mobx ? tsSource`import { asGenObservable } from '@exprtlabs/golem-openapi-ts/mobx';` : tsSource``;
   const mobxInitialization = mobx ? tsSource`asGenObservable(this);` : tsSource``;
   const emailPattern = literal('^\\p{Letter}+$');
-  return tsSource`import type { IModel } from '@exprtlabs/golem/model';
+  return tsSource`import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 import type { ExclusiveMax, ExclusiveMin, ExclusiveMaximum, ExclusiveMinimum, Format, Integer, Max, MaxItems, MaxLength, Maximum, Min, MinItems, MinLength, Minimum, MultipleOf, Pattern, UniqueItems } from '@exprtlabs/golem/tags';
-import { TABaseModel, type TAFields } from './a.model.generated.js';
 ${mobxImport}
 export type TA = IModel<{
   integer: number & Integer;
@@ -28,8 +27,8 @@ export type TA = IModel<{
   aliasExclusiveMax: number & ExclusiveMax<7>;
 }>;
 
-export class A extends TABaseModel {
-  constructor(values: Partial<TAFields> = {}) {
+export class A extends model<TA>() {
+  constructor(values?: ModelInit<TA>) {
     super(values);
     ${mobxInitialization}
   }

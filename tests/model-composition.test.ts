@@ -20,30 +20,27 @@ test('an unrelated same-name class does not become a model constructor', async t
   fs.writeFileSync(path.join(sourceRoot, 'item.model.ts'), readFixture("models/model-composition/an-unrelated-same-name-class-does-not-become-a-model-constructor/item.model.ts"));
   writeModelGolemYaml(root, { validation: false });
   await buildModelProject(root);
-  const { TParentBaseModel, TItemBaseModel } = await loadModelClasses(path.join(root, 'build/item.model.generated.js'), ['TParentBaseModel', 'TItemBaseModel']);
+  await importGeneratedModule(root, 'the item companion', 'build/__golem__/models/src/item.model.generated.js');
   const Item = await loadClass(path.join(root, 'build/item.model.js'), 'Item');
-  const parent = new TParentBaseModel({ child: { id: 'child' } });
-  assert.ok(valueAt(parent, 'child') instanceof TItemBaseModel);
+  const parentCodec = requireObjectCodec(generatedCodecIdFromRoot(root, 'TParent'));
+  const parent = parentCodec.fromWireFormat({ child: { id: 'child' } });
   assert.equal(valueAt(parent, 'child') instanceof Item, false);
-  assert.deepEqual(modelCodec(parent).toWireFormat(parent), { child: { id: 'child' } });
+  assert.deepEqual(parentCodec.toWireFormat(parent), { child: { id: 'child' } });
 });
 
 test('first generation resolves model class bases through project path aliases', async t => {
   const { root, sourceRoot } = fixture(t);
-  const config = JSON.parse(fs.readFileSync(path.join(root, 'tsconfig.json'), 'utf8'));
-  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ private: true, type: 'module', imports: { '#generated/*': './build/*.model.generated.js' } }));
-  config.compilerOptions.paths = { '#generated/*': ['./src/*.model.generated.ts'] };
-  fs.writeFileSync(path.join(root, 'tsconfig.json'), JSON.stringify(config));
   fs.writeFileSync(path.join(sourceRoot, 'item.model.ts'), readFixture("models/model-composition/first-generation-resolves-model-class-bases-through-project-path-aliases/item.model.ts"));
   fs.writeFileSync(path.join(sourceRoot, 'parent.model.ts'), readFixture("models/model-composition/first-generation-resolves-model-class-bases-through-project-path-aliases/parent.model.ts"));
   writeModelGolemYaml(root, { validation: false });
   await buildModelProject(root);
-  const { TParentBaseModel } = await loadModelClasses(path.join(root, 'build/parent.model.generated.js'), ['TParentBaseModel']);
+  await importGeneratedModule(root, 'the parent companion', 'build/__golem__/models/src/parent.model.generated.js');
   const { Item } = await loadModelClasses(path.join(root, 'build/item.model.js'), ['Item']);
-  const parent = new TParentBaseModel({ child: { id: 'nested' } });
+  const parentCodec = requireObjectCodec(generatedCodecIdFromRoot(root, 'TParent'));
+  const parent = parentCodec.fromWireFormat({ child: { id: 'nested' } });
   assert.ok(valueAt(parent, 'child') instanceof Item);
   assert.equal(valueAt(parent, 'child', 'label'), 'nested');
-  assert.deepEqual(modelCodec(parent).toWireFormat(parent), { child: { id: 'nested' } });
+  assert.deepEqual(parentCodec.toWireFormat(parent), { child: { id: 'nested' } });
 });
 
 
@@ -55,7 +52,7 @@ test('IModel exposes fields and rejects root unions before emitting artifacts', 
   for (const validation of [true, false]) {
     assert.throws(() => generate({ root, profile: { validation } }), /RUNM1052.*The IModel fields type must be an object type, but TItem has a union/);
   }
-  assert.equal(fs.existsSync(path.join(sourceRoot, 'item.model.generated.ts')), false);
+  assert.equal(fs.existsSync(path.join(root, '.golem/models/src/item.model.generated.ts')), false);
 });
 
 // protects: T-425 a non-object IModel root stops with RUNM1052 (Date[] once generated an invalid file, string[] a false RUNM1004)
@@ -77,7 +74,7 @@ for (const { name, declaration, fields, validation, found } of nonObjectRoots) {
       () => generate({ root, profile: { validation } }),
       new RegExp(`RUNM1052: The ${declaration} fields type must be an object type, but TItem has ${found}\\.`),
     );
-    assert.equal(fs.existsSync(path.join(sourceRoot, 'item.model.generated.ts')), false);
+    assert.equal(fs.existsSync(path.join(root, '.golem/models/src/item.model.generated.ts')), false);
   });
 }
 
@@ -129,12 +126,13 @@ test('an IModel over an SDK model generates a class with the fields of that mode
   const { root, sourceRoot } = fixture(t);
   await writeMoneySdk(sourceRoot);
   writeModelSources(sourceRoot, {
-    'item.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+    'item.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Money } from './sdk/index.js';
 export type TItem = IModel<Money>;
+export class Item extends model<TItem>() {}
 `,
-    'consumer.ts': `import { TItemBaseModel } from './item.model.generated.js';
-declare const item: TItemBaseModel;
+    'consumer.ts': `import type { Item } from './item.model.js';
+declare const item: Item;
 export const amount: number = item.amount;
 export const currency: string = item.currency;
 // @ts-expect-error the amount field is a number
@@ -149,16 +147,17 @@ test('an SDK model beside objects tagged by a literal union generates and decode
   const { root, sourceRoot } = fixture(t);
   await writeMoneySdk(sourceRoot);
   writeModelSources(sourceRoot, {
-    'item.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+    'item.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Discriminator } from '@exprtlabs/golem/tags';
 import type { Money } from './sdk/index.js';
 export type TItem = IModel<{ value: (Money | { kind: 'a' | 'b'; x: number } | { kind: 'c' }) & Discriminator<'kind', Money> }>;
+export class Item extends model<TItem>() {}
 `,
   });
   await buildModelProjectWith(root, { validation: true });
-  const { TItemBaseModel } = await loadModelClasses(path.join(root, 'build/item.model.generated.js'), ['TItemBaseModel']);
+  const { Item } = await loadModelClasses(path.join(root, 'build/item.model.js'), ['Item']);
   for (const value of [{ kind: 'a', x: 1 }, { kind: 'b', x: 2 }, { kind: 'c' }, { amount: 5, currency: 'EUR' }]) {
-    assert.deepEqual(modelCodec(TItemBaseModel).toWireFormat(modelCodec(TItemBaseModel).fromWireFormat({ value })), { value });
+    assert.deepEqual(modelCodec(Item).toWireFormat(modelCodec(Item).fromWireFormat({ value })), { value });
   }
 });
 
@@ -177,7 +176,7 @@ export type TItem = IModel<{ value: (Money | { kind: 'a' | 'b'; x: number } | { 
     () => generate({ root, profile: { validation: true } }),
     /item\.model\.ts:\d+:\d+ RUNM1087: Union variants .* share the "kind" value "b"\./,
   );
-  assert.equal(fs.existsSync(path.join(sourceRoot, 'item.model.generated.ts')), false);
+  assert.equal(fs.existsSync(path.join(root, '.golem/models/src/item.model.generated.ts')), false);
 });
 
 for (const validation of [true, false]) test(`an IModel over an SDK model keeps a field spelled like a brand key, drops the real brand keys, and encodes and validates with the codec of the SDK model (validation ${validation})`, async t => {
@@ -205,13 +204,12 @@ components:
     profile: { validation },
   })).artifacts);
   writeModelSources(sourceRoot, {
-    'item.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+    'item.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Odd } from './sdk/index.js';
-import { TItemBaseModel, TPlainBaseModel } from './item.model.generated.js';
 export type TItem = IModel<Odd>;
 export type TPlain = IModel<{ amount: number; '__@generatedModelWireBrand@1': string }>;
-export class Item extends TItemBaseModel {}
-export class Plain extends TPlainBaseModel {}
+export class Item extends model<TItem>() {}
+export class Plain extends model<TPlain>() {}
 `,
     'consumer.ts': `import { Item, type Plain } from './item.model.js';
 export const item = new Item({ amount: 1, '__@generatedModelWireBrand@1': 'plain' });
@@ -324,7 +322,7 @@ export type TItem = IModel<${fields}>;
       () => generate({ root, profile: { validation } }),
       new RegExp(`RUNM1085: Field "x" of TItem combines ${scalar} with an object type, and no value is both\\. Keep one of the two types, or move the object into its own field`),
     );
-    assert.equal(fs.existsSync(path.join(sourceRoot, 'item.model.generated.ts')), false);
+    assert.equal(fs.existsSync(path.join(root, '.golem/models/src/item.model.generated.ts')), false);
   });
 }
 
@@ -352,15 +350,16 @@ export type TItem = IModel<${fields}>;
 for (const validation of [true, false]) {
   test(`a Date with a phantom brand generates a Date field and round-trips a Date with validation ${validation ? 'on' : 'off'}`, async t => {
     const { root, sourceRoot } = fixture(t);
-    fs.writeFileSync(path.join(sourceRoot, 'item.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
+    fs.writeFileSync(path.join(sourceRoot, 'item.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type Timestamp = Date & { readonly __brand: 'Timestamp' };
 export type Optional = Date & { readonly __brand?: 'Optional' };
 export type TItem = IModel<{ at: Timestamp; later?: Optional }>;
+export class Item extends model<TItem>() {}
 `);
     writeModelGolemYaml(root, { validation });
     await buildModelProject(root);
-    const { TItemBaseModel } = await loadModelClasses(path.join(root, 'build/item.model.generated.js'), ['TItemBaseModel']);
-    const decoded = modelCodec(TItemBaseModel).fromWireFormat({ at: '2024-05-06T07:08:09.000Z', later: '2025-01-02T03:04:05.000Z' });
+    const { Item } = await loadModelClasses(path.join(root, 'build/item.model.js'), ['Item']);
+    const decoded = modelCodec(Item).fromWireFormat({ at: '2024-05-06T07:08:09.000Z', later: '2025-01-02T03:04:05.000Z' });
     assert.equal(valueAt(decoded, 'at') instanceof Date, true);
     assert.equal(valueAt(decoded, 'later') instanceof Date, true);
     assert.deepEqual(modelCodec(decoded).toWireFormat(decoded), { at: '2024-05-06T07:08:09.000Z', later: '2025-01-02T03:04:05.000Z' });
@@ -376,7 +375,7 @@ export type Email = string & { readonly __brand: 'Email' };
 export type TItem = IModel<{ email: Email }>;
 `);
     await buildModelProjectWith(root, { validation: true, exact });
-    await importGeneratedModule(root, 'the item companion', 'build/item.model.generated.js');
+    await importGeneratedModule(root, 'the item companion', 'build/__golem__/models/src/item.model.generated.js');
     const codec = requireObjectCodec(generatedCodecIdFromRoot(root, 'TItem'));
     assert.deepEqual(codec.parse('{"email":"a@b.c"}'), { email: 'a@b.c' });
     assert.equal(codec.validate({ email: 'a@b.c' }), true);
@@ -387,7 +386,7 @@ export type TItem = IModel<{ email: Email }>;
 /** Build the project with validation on and return the codec of its `TItem`. */
 async function builtItemCodec(root: string): Promise<ReturnType<typeof requireObjectCodec>> {
   await buildModelProjectWith(root, { validation: true });
-  await importGeneratedModule(root, 'the item companion', 'build/item.model.generated.js');
+  await importGeneratedModule(root, 'the item companion', 'build/__golem__/models/src/item.model.generated.js');
   return requireObjectCodec(generatedCodecIdFromRoot(root, 'TItem'));
 }
 
@@ -542,14 +541,15 @@ export type TItem = IModel<{ ${field} }${options}>;
 // protects: T-585 validation off keeps the positional conversion of a rest element in the middle
 test('a tuple with a rest element in the middle round-trips its items in order with validation off', async t => {
   const { root, sourceRoot } = fixture(t);
-  fs.writeFileSync(path.join(sourceRoot, 'item.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
+  fs.writeFileSync(path.join(sourceRoot, 'item.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TItem = IModel<{ row: [string, ...Date[], number] }>;
+export class Item extends model<TItem>() {}
 `);
   writeModelGolemYaml(root, { validation: false });
   await buildModelProject(root);
-  const { TItemBaseModel } = await loadModelClasses(path.join(root, 'build/item.model.generated.js'), ['TItemBaseModel']);
+  const { Item } = await loadModelClasses(path.join(root, 'build/item.model.js'), ['Item']);
   const wire = { row: ['a', '2024-01-01T00:00:00.000Z', '2024-01-02T00:00:00.000Z', 3] };
-  const decoded = modelCodec(TItemBaseModel).fromWireFormat(wire);
+  const decoded = modelCodec(Item).fromWireFormat(wire);
   assert.deepEqual(valueAt(decoded, 'row'), ['a', new Date('2024-01-01T00:00:00.000Z'), new Date('2024-01-02T00:00:00.000Z'), 3]);
   assert.deepEqual(modelCodec(decoded).toWireFormat(decoded), wire);
 });
@@ -620,19 +620,21 @@ export type TItem = IModel<{ x: bigint & { readonly __brand: 'Id' } }>;
 for (const validation of [true, false]) {
   test(`a derived model that narrows an array-of-models field decodes model instances with validation ${validation ? 'on' : 'off'}`, async t => {
     const { root, sourceRoot } = fixture(t);
-    fs.writeFileSync(path.join(sourceRoot, 'pets.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
+    fs.writeFileSync(path.join(sourceRoot, 'pets.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TPet = IModel<{ name: string }>;
 export type TCat = IModel<{ name: string; lives: number }>;
 export type TOwner = IModel<{ pet: TPet; pets: TPet[] }>;
 export type TCatOwner = IModel<TOwner & { pet: TCat; pets: TCat[] }>;
+export class Cat extends model<TCat>() {}
+export class CatOwner extends model<TCatOwner>() {}
 `);
     writeModelGolemYaml(root, { validation });
     await buildModelProject(root);
-    const { TCatOwnerBaseModel, TCatBaseModel } = await loadModelClasses(path.join(root, 'build/pets.model.generated.js'), ['TCatOwnerBaseModel', 'TCatBaseModel']);
+    const { CatOwner, Cat } = await loadModelClasses(path.join(root, 'build/pets.model.js'), ['CatOwner', 'Cat']);
     const wire = { pet: { name: 'Tom', lives: 9 }, pets: [{ name: 'Kit', lives: 3 }] };
-    const decoded = modelCodec(TCatOwnerBaseModel).fromWireFormat(wire);
-    assert.equal(valueAt(decoded, 'pet') instanceof TCatBaseModel, true);
-    assert.equal(valueAt(decoded, 'pets', 0) instanceof TCatBaseModel, true);
+    const decoded = modelCodec(CatOwner).fromWireFormat(wire);
+    assert.equal(valueAt(decoded, 'pet') instanceof Cat, true);
+    assert.equal(valueAt(decoded, 'pets', 0) instanceof Cat, true);
     assert.deepEqual(modelCodec(decoded).toWireFormat(decoded), wire);
   });
 }

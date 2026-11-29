@@ -15,11 +15,10 @@ import { command, workspace } from './support/process.js';
 const scope = fileFixtureScope();
 
 // A class model that a call site imports with `import type`: the build adds the value import of the class for `construct`, and it copies the specifier of the type-only import.
-const ITEM_MODEL = `import type { IModel } from '@exprtlabs/golem/model';
-import { TItemBaseModel } from './item.model.generated';
+const ITEM_MODEL = `import { model, type IModel } from '@exprtlabs/golem/model';
 
 export type TItem = IModel<{ title: string }>;
-export class Item extends TItemBaseModel {}
+export class Item extends model<TItem>() {}
 `;
 const CONSTRUCT_SITE = `import { parse } from '@exprtlabs/golem/serde';
 import type { Item } from './item.model';

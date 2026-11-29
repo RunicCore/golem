@@ -129,7 +129,7 @@ test('validation-on projection cases share one generated project', async t => {
   const built = (directory: string, file: string): string => path.join(root, 'build', directory, file);
   // Codec ids are read from the one directory's companion, since several directories declare a Container.
   const codecIdIn = (directory: string, shortName: string): string =>
-    generatedCodecId(fs.readFileSync(path.join(sourceRoot, directory, 'item.model.generated.ts'), 'utf8'), shortName);
+    generatedCodecId(fs.readFileSync(path.join(root, '.golem/models/src', directory, 'item.model.generated.ts'), 'utf8'), shortName);
 
   await t.test('nested projections strip omitted fields and retain intact child models with validation=true', async () => {
     await assertNestedProjections(root, 'build/nested-projections/address.model.js', true);
@@ -269,11 +269,10 @@ components:
   })).artifacts);
   writeModelGolemYaml(root, { validation: true });
   const writeView = (field: string, options = ''): void => writeModelSources(sourceRoot, {
-    'view.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+    'view.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Envelope } from './sdk/index.js';
-import { TViewBaseModel } from './view.model.generated.js';
 export type TView = IModel<{ envelope: ${field} }${options}>;
-export class View extends TViewBaseModel {}
+export class View extends model<TView>() {}
 `,
   });
   return { root, writeView };
@@ -321,11 +320,10 @@ test('a projection keeps a source field whose string key is spelled like a brand
   const { root, sourceRoot } = fixture(t);
   writeModelGolemYaml(root, { validation: true });
   writeModelSources(sourceRoot, {
-    'view.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TViewBaseModel } from './view.model.generated.js';
+    'view.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export interface Look { name: string; '__@generatedModelWireBrand@1': string; extra: string }
 export type TView = IModel<{ look: Omit<Look, 'extra'> }>;
-export class View extends TViewBaseModel {}
+export class View extends model<TView>() {}
 `,
   });
   await buildModelProject(root);
@@ -339,14 +337,13 @@ test('an indexed access to an anonymous field of a model stays a plain object, n
   const { root, sourceRoot } = fixture(t);
   writeModelGolemYaml(root, { validation: false });
   writeModelSources(sourceRoot, {
-    'invoice.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TAddressBaseModel, TInvoiceBaseModel, TOrderBaseModel } from './invoice.model.generated.js';
+    'invoice.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TOrder = IModel<{ shipping: { street: string; city: string } }>;
 export type TAddress = IModel<{ street: string; city: string }>;
 export type TInvoice = IModel<{ billing: TOrder['shipping']; picked: Pick<TOrder, 'shipping'>['shipping']; inline: { street: string; city: string } }>;
-export class Order extends TOrderBaseModel {}
-export class Address extends TAddressBaseModel {}
-export class Invoice extends TInvoiceBaseModel {}
+export class Order extends model<TOrder>() {}
+export class Address extends model<TAddress>() {}
+export class Invoice extends model<TInvoice>() {}
 `,
   });
   await buildModelProject(root);

@@ -11,15 +11,16 @@ import { loadModelClasses } from './openapi/helpers.js';
 import { fileFixtureScope, onceShared } from './fixture-project.js';
 import { buildModelProject, createModelProject, writeModelGolemYaml } from './model-project.js';
 
-const SOURCE = `import type { IModel } from '@exprtlabs/golem/model';
+const SOURCE = `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { AdditionalProperties } from '@exprtlabs/golem/tags';
-import { TLeafBaseModel, TTreeBaseModel, TStampedBaseModel, TKeeperBaseModel, type TTreeFields } from './nested.model.generated.js';
 export type TLeaf = IModel<{ id: string; when?: Date }>;
 export type TTree = IModel<{ leaf: TLeaf; leaves: TLeaf[]; maybe: TLeaf | null }>;
 export type TStamped = IModel<{ id: string } & AdditionalProperties<Date>>;
 export type TKeeper = IModel<{ stamped: TStamped }>;
-export class Tree extends TTreeBaseModel { constructor(values: Partial<TTreeFields> = {}) { super(values); } }
-export { TLeafBaseModel, TStampedBaseModel, TKeeperBaseModel };
+export class Leaf extends model<TLeaf>() {}
+export class Tree extends model<TTree>() {}
+export class Stamped extends model<TStamped>() {}
+export class Keeper extends model<TKeeper>() {}
 `;
 
 const LEAF = { id: 'a' };
@@ -30,7 +31,7 @@ const buildFor = (validation: boolean) => onceShared(async () => {
   fs.writeFileSync(path.join(sourceRoot, 'nested.model.ts'), SOURCE);
   writeModelGolemYaml(root, { validation, exact: false });
   await buildModelProject(root);
-  const models = await loadModelClasses(path.join(root, 'build/nested.model.js'), ['Tree', 'TKeeperBaseModel']);
+  const models = await loadModelClasses(path.join(root, 'build/nested.model.js'), ['Tree', 'Keeper']);
   const codec = (name: string) => requireObjectCodec(generatedCodecIdFromRoot(root, name));
   return { models, tree: codec('TTree'), keeper: codec('TKeeper') };
 });
@@ -59,17 +60,17 @@ for (const validation of [true, false]) {
     // protects: T-646 fromWireFormat and parse built an empty model from 'text' or null in a nested class field; golem rejects bad input and never coerces it (F-39)
     const { models, tree, keeper } = await builds.get(validation)!();
     const options = { validate: false, construct: models.Tree };
-    const keeperOptions = { validate: false, construct: models.TKeeperBaseModel };
+    const keeperOptions = { validate: false, construct: models.Keeper };
     const rows: [string, () => unknown, string][] = [
-      ['text', () => tree.fromWireFormat({ ...TREE, leaf: 'text' }, options), 'TLeafBaseModel expected an object. @[["leaf"]] input=true'],
-      ['null', () => tree.fromWireFormat({ ...TREE, leaf: null }, options), 'TLeafBaseModel expected an object. @[["leaf"]] input=true'],
-      ['item', () => tree.fromWireFormat({ ...TREE, leaves: [LEAF, 5] }, options), 'TLeafBaseModel expected an object. @[["leaves",1]] input=true'],
-      ['maybe text', () => tree.fromWireFormat({ ...TREE, maybe: 'text' }, options), 'TLeafBaseModel expected an object. @[["maybe"]] input=true'],
-      ['map text', () => keeper.fromWireFormat({ stamped: 'text' }, keeperOptions), 'TStampedBaseModel expected an object. @[["stamped"]] input=true'],
-      ['parse text', () => tree.parse(JSON.stringify({ ...TREE, leaf: 'text' }), options), 'TLeafBaseModel expected an object. @[["leaf"]] input=true'],
-      ['parse null', () => tree.parse(JSON.stringify({ ...TREE, leaf: null }), options), 'TLeafBaseModel expected an object. @[["leaf"]] input=true'],
-      ['parse item', () => tree.parse(JSON.stringify({ ...TREE, leaves: [LEAF, 5] }), options), 'TLeafBaseModel expected an object. @[["leaves",1]] input=true'],
-      ['parse map text', () => keeper.parse(JSON.stringify({ stamped: 'text' }), keeperOptions), 'TStampedBaseModel expected an object. @[["stamped"]] input=true'],
+      ['text', () => tree.fromWireFormat({ ...TREE, leaf: 'text' }, options), 'TLeaf expected an object. @[["leaf"]] input=true'],
+      ['null', () => tree.fromWireFormat({ ...TREE, leaf: null }, options), 'TLeaf expected an object. @[["leaf"]] input=true'],
+      ['item', () => tree.fromWireFormat({ ...TREE, leaves: [LEAF, 5] }, options), 'TLeaf expected an object. @[["leaves",1]] input=true'],
+      ['maybe text', () => tree.fromWireFormat({ ...TREE, maybe: 'text' }, options), 'TLeaf expected an object. @[["maybe"]] input=true'],
+      ['map text', () => keeper.fromWireFormat({ stamped: 'text' }, keeperOptions), 'TStamped expected an object. @[["stamped"]] input=true'],
+      ['parse text', () => tree.parse(JSON.stringify({ ...TREE, leaf: 'text' }), options), 'TLeaf expected an object. @[["leaf"]] input=true'],
+      ['parse null', () => tree.parse(JSON.stringify({ ...TREE, leaf: null }), options), 'TLeaf expected an object. @[["leaf"]] input=true'],
+      ['parse item', () => tree.parse(JSON.stringify({ ...TREE, leaves: [LEAF, 5] }), options), 'TLeaf expected an object. @[["leaves",1]] input=true'],
+      ['parse map text', () => keeper.parse(JSON.stringify({ stamped: 'text' }), keeperOptions), 'TStamped expected an object. @[["stamped"]] input=true'],
     ];
     const actual = Object.fromEntries(rows.map(([name, decode]) => [name, outcome(decode)]));
     assert.deepEqual(actual, Object.fromEntries(rows.map(([name, , expected]) => [name, expected])));
@@ -82,7 +83,7 @@ test('with validation off, parse still refuses a nested value that is no object 
   // protects: F-38 a job at validation false drops the validators, not the codec: its guards and its stringify and toWireFormat stay
   const { models, tree } = await builds.get(false)!();
   const options = { construct: models.Tree };
-  assert.equal(outcome(() => tree.parse(JSON.stringify({ ...TREE, leaf: 'text' }), options)), 'TLeafBaseModel expected an object. @[["leaf"]] input=true');
+  assert.equal(outcome(() => tree.parse(JSON.stringify({ ...TREE, leaf: 'text' }), options)), 'TLeaf expected an object. @[["leaf"]] input=true');
   const parsed = tree.parse(JSON.stringify(TREE), options);
   assert.ok(parsed instanceof models.Tree);
   assert.equal(tree.stringify(parsed), JSON.stringify(TREE));
@@ -105,12 +106,11 @@ test('a model constructor that throws at the root is a fault of the program, not
 test('a nested model whose constructor throws is a fault of the program, not bad input', async () => {
   // protects: T-660 the decode of a nested model ran its constructor inside the parent field conversion, so a program fault answered as bad input
   const { root, sourceRoot } = createModelProject(fileFixtureScope(), { prefix: 'golem-nested-constructor-', name: 'nested-constructor', linkWorkspaceNodeModules: true });
-  fs.writeFileSync(path.join(sourceRoot, 'fault.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
-import { TInnerBaseModel, TOuterBaseModel, type TInnerFields } from './fault.model.generated.js';
+  fs.writeFileSync(path.join(sourceRoot, 'fault.model.ts'), `import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 export type TInner = IModel<{ id: string }>;
 export type TOuter = IModel<{ inner: TInner }>;
-export class Inner extends TInnerBaseModel { constructor(values: Partial<TInnerFields> = {}) { super(values); if (values.id === 'boom') throw new Error('db down'); } }
-export class Outer extends TOuterBaseModel {}
+export class Inner extends model<TInner>() { constructor(values?: ModelInit<TInner>) { super(values); if (values?.id === 'boom') throw new Error('db down'); } }
+export class Outer extends model<TOuter>() {}
 `);
   writeModelGolemYaml(root, { validation: false, exact: false });
   await buildModelProject(root);

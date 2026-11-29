@@ -6,7 +6,7 @@ import { DEFAULT_MODEL_OUTPUT, defaultModelOutput } from '@exprtlabs/golem-model
 import { workspace } from './support/process.js';
 
 test('default generated paths resolve under the job root', () => {
-  assert.equal(defaultModelOutput('/project'), path.join('/project', 'src/generated/models'));
+  assert.equal(defaultModelOutput('/project'), path.join('/project', '.golem/models'));
 });
 
 // Budget (Spec A D4): default paths have one owner. Only the plan entry of golem-model may spell them.
@@ -28,6 +28,6 @@ test('no package source outside the plan entry of golem-model spells a default g
   assert.deepEqual(offenders, []);
 });
 
-test('the default model output is src/generated/models', () => {
-  assert.equal(DEFAULT_MODEL_OUTPUT, 'src/generated/models');
+test('the default model output is .golem/models', () => {
+  assert.equal(DEFAULT_MODEL_OUTPUT, '.golem/models');
 });

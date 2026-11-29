@@ -19,7 +19,7 @@ const FORMS = `${PLUGIN}/rewrite-covers-qualified-array-and-serde-forms`;
 const CONTROLLERS_JOB = `${PLUGIN}/rewrite-scans-a-controllers-job-project`;
 const CONTROLLER = 'src/payments.controller.ts';
 /** The load of the module that registers the payment codecs, added for any codec the controller names. */
-const PAYMENT_MODULE = "import './payment.model.generated.js';";
+const PAYMENT_MODULE = "import '../.golem/models/src/payment.model.generated.js';";
 const NEST_IMPORT = "import { nestModelCodec as __golem_nestModelCodec, nestModelReturn as __golem_nestModelReturn } from '@exprtlabs/golem-ts-openapi/internal/nest-runtime';";
 
 /** A project of the named source files (under `src/`) with the models job's generated files written. */
@@ -81,10 +81,9 @@ const sharedScans = { error: sharedScan('error'), warn: sharedScan('warn') };
 test('a golem model named like a library type (Record, Map) binds as a model for a @Body() and a return', (t) => {
   // protects: round-2 finding 1: the written label Record was tested against the primitive type names before the symbol was resolved
   const root = project(t, {
-    'src/record.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TRecordBaseModel } from './record.model.generated.js';
+    'src/record.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TRecord = IModel<{ id: string }>;
-export class Record extends TRecordBaseModel {}
+export class Record extends model<TRecord>() {}
 `,
     'src/record.controller.ts': `import { Body, Controller, Get, Post } from '@nestjs/common';
 import { Record } from './record.model.js';
@@ -111,7 +110,7 @@ test('with nest on, a model @Body() or @Query() parameter and a model return gai
   const code = rewritten(root, result, CONTROLLER);
   assert.deepEqual(code.split('\n').slice(0, 2), [PAYMENT_MODULE, NEST_IMPORT]);
   assert.deepEqual(result.files.get(CONTROLLER)?.imports, [
-    { from: './payment.model.generated.js', names: [] },
+    { from: '../.golem/models/src/payment.model.generated.js', names: [] },
     { from: '@exprtlabs/golem-ts-openapi/internal/nest-runtime', names: ['nestModelCodec', 'nestModelReturn'] },
   ]);
 
@@ -338,12 +337,10 @@ test('two Payment contracts keep distinct ids in their controllers', (t) => {
 test('a golem model that no key names fails with its position and what to run, as an alias and as a class', (t) => {
   // The model is added after golem generate ran, as when a dev server runs: no key table or manifest holds it.
   const root = paymentsProject(t);
-  fs.writeFileSync(path.join(root, 'src/fresh.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
-import { TFreshBaseModel } from './fresh.model.generated.js';
+  fs.writeFileSync(path.join(root, 'src/fresh.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TFresh = IModel<{ note: string }>;
-export class Fresh extends TFreshBaseModel {}
+export class Fresh extends model<TFresh>() {}
 `);
-  fs.writeFileSync(path.join(root, 'src/fresh.model.generated.ts'), 'export class TFreshBaseModel {}\n');
   fs.writeFileSync(path.join(root, 'src/fresh.controller.ts'), `import { Body, Controller, Post } from '@nestjs/common';
 import { Fresh, type TFresh } from './fresh.model.js';
 @Controller('fresh')
@@ -450,7 +447,7 @@ test('a method that calls parse and carries nest decorators gets both rewrites a
   const input = idOf(root, 'TPaymentInput');
   const code = rewritten(root, result, 'src/mixed.controller.ts');
   assert.deepEqual(result.files.get('src/mixed.controller.ts')?.imports, [
-    { from: './payment.model.generated.js', names: [] },
+    { from: '../.golem/models/src/payment.model.generated.js', names: [] },
     { from: '@exprtlabs/golem-ts-openapi/internal/nest-runtime', names: ['nestModelCodec', 'nestModelReturn'] },
     { from: '@exprtlabs/golem/internal/model-runtime', names: ['requireObjectCodec'] },
   ]);
@@ -700,10 +697,9 @@ test('nonModelInputs on the nest extension must be warn or error', async (t) => 
   await assert.rejects(resolveConfig(config), /nonModelInputs must be "warn" or "error"/);
 });
 
-const TRACE_MODEL = `import type { IModel } from '@exprtlabs/golem/model';
-import { TTraceBaseModel } from './trace.model.generated.js';
+const TRACE_MODEL = `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TTrace = IModel<{ 'x-trace': string; retry?: number }>;
-export class Trace extends TTraceBaseModel {}
+export class Trace extends model<TTrace>() {}
 `;
 
 function traceId(root: string, name: string): string {
@@ -734,7 +730,7 @@ test('a whole @Headers() parameter of a model, alias or class, is swapped for th
     `  @Get() klass(@__golem_nestModelHeaders("${traceId(root, 'Trace')}") headers: Trace): number { return 1; }`,
   ]);
   assert.deepEqual(result.files.get('src/trace.controller.ts')?.imports, [
-    { from: './trace.model.generated.js', names: [] },
+    { from: '../.golem/models/src/trace.model.generated.js', names: [] },
     { from: '@exprtlabs/golem-ts-openapi/internal/nest-runtime', names: ['nestModelHeaders'] },
   ]);
 });

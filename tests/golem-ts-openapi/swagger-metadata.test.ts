@@ -548,15 +548,14 @@ import { Order, Receipt } from './order.model.js';
 export class OrdersController { @Post() create(@Body() body: Order): Receipt { return body as never; } }
 `,
     files: {
-      'src/order.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+      'src/order.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import { ApiSchema } from '@nestjs/swagger';
-import { TLineBaseModel, TOrderBaseModel, TReceiptBaseModel } from './order.model.generated.js';
 export type TLine = IModel<{ sku: string }>;
 export type TOrder = IModel<{ lines: Line[] }>;
 export type TReceipt = IModel<{ total: number }>;
-@ApiSchema({ name: 'OrderLine' }) export class Line extends TLineBaseModel {}
-@ApiSchema({ name: 'PlacedOrder' }) export class Order extends TOrderBaseModel {}
-@ApiSchema({ name: 'OrderReceipt' }) export class Receipt extends TReceiptBaseModel {}
+@ApiSchema({ name: 'OrderLine' }) export class Line extends model<TLine>() {}
+@ApiSchema({ name: 'PlacedOrder' }) export class Order extends model<TOrder>() {}
+@ApiSchema({ name: 'OrderReceipt' }) export class Receipt extends model<TReceipt>() {}
 `,
     },
     links: 'workspace',
@@ -582,13 +581,12 @@ import { A, B } from './pair.model.js';
 export class PairController { @Post() create(@Body() body: A): B { return body as never; } }
 `,
     files: {
-      'src/pair.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+      'src/pair.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import { ApiSchema } from '@nestjs/swagger';
-import { TABaseModel, TBBaseModel } from './pair.model.generated.js';
 export type TA = IModel<{ a: string }>;
 export type TB = IModel<{ b: number }>;
-@ApiSchema({ name: 'Same' }) export class A extends TABaseModel {}
-@ApiSchema({ name: 'Same' }) export class B extends TBBaseModel {}
+@ApiSchema({ name: 'Same' }) export class A extends model<TA>() {}
+@ApiSchema({ name: 'Same' }) export class B extends model<TB>() {}
 `,
     },
     links: 'workspace',

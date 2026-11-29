@@ -102,7 +102,7 @@ function modelProject(t: TestContext): { root: string; config: string; addModel:
   fs.appendFileSync(config, 'model:\n');
   const addModel = (): string => {
     const other = path.join(root, 'src/other.model.ts');
-    fs.writeFileSync(other, "import type { IModel } from '@exprtlabs/golem/model';\nimport { TOtherBaseModel } from './other.model.generated.js';\nexport type TOther = IModel<{ count: number }>;\nexport class Other extends TOtherBaseModel {}\n");
+    fs.writeFileSync(other, "import { model, type IModel } from '@exprtlabs/golem/model';\nexport type TOther = IModel<{ count: number }>;\nexport class Other extends model<TOther>() {}\n");
     return other;
   };
   return { root, config, addModel };
@@ -114,7 +114,7 @@ test('an unrelated model change does not rerun the generator', async t => {
   const state = await runPipeline(config);
   await runPipeline(config, { previous: state, changedInputs: [addModel()] });
   assert.equal(fs.readFileSync(path.join(root, 'calls.txt'), 'utf8'), '1');
-  assert.equal(fs.existsSync(path.join(root, 'src/other.model.generated.ts')), true);
+  assert.equal(fs.existsSync(path.join(root, '.golem/models/src/other.model.generated.ts')), true);
 });
 
 test('an edited package.json that the registry read reruns every job', async t => {

@@ -92,7 +92,7 @@ test('a clean tree generates in one run, the run after it writes the same docume
   assert.equal(fs.existsSync(path.join(root, 'sdk')), false);
 
   await runPipeline(yaml);
-  for (const written of ['generated/openapi.json', 'sdk/index.ts', 'src/cart.model.generated.ts', 'src/status.model.generated.ts']) {
+  for (const written of ['generated/openapi.json', 'sdk/index.ts', '.golem/models/src/cart.model.generated.ts', '.golem/models/src/status.model.generated.ts']) {
     assert.equal(fs.existsSync(path.join(root, written)), true, `${written} is written`);
   }
   const first = read(root, 'generated/openapi.json');

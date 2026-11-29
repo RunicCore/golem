@@ -36,7 +36,7 @@ test('model companions compile with --noUnusedLocals for empty, scalar and neste
         assert.equal(base, 'models.validators.generated.ts');
         continue;
       }
-      assert.match(artifact.content, new RegExp(`function fillT${modelName}\\(`), `${modelName}: shared fill`);
+      assert.match(artifact.content, /registerModelBase\(/, `${modelName}: model base registration`);
     }
     // Execution does not depend on the profile, so the verifier runs once.
     if (mobx && validation) {
@@ -50,15 +50,10 @@ test('a model with fields named like runtime exports compiles with --noUnusedLoc
   // protects: SC-3 (T-288) a field name that equals a runtime export does not keep an unused import
   const { root, sourceRoot } = modelProject(t);
   writeModelSources(sourceRoot, {
-    'clash.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TClashBaseModel, type TClashFields } from './clash.model.generated.js';
+    'clash.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 
 export type TClash = IModel<{ parseJson: string; unknownDiscriminatorValue: number }>;
-export class Clash extends TClashBaseModel {
-  constructor(values: Partial<TClashFields> = {}) {
-    super(values);
-  }
-}
+export class Clash extends model<TClash>() {}
 `,
   });
   writeModelGolemYaml(root, { validation: false });
@@ -114,7 +109,7 @@ test('a field typed with an app class from its own file builds, parses and write
   const imodel = "import type { IModel } from '@exprtlabs/golem/model';\n";
   writeModelSources(sourceRoot, {
     'customer.model.ts': `${imodel}export type TCustomer = IModel<{ name: string }>;\n`,
-    'customer.ts': "import { TCustomerBaseModel } from './customer.model.generated.js';\nexport class Customer extends TCustomerBaseModel {}\n",
+    'customer.ts': "import { model } from '@exprtlabs/golem/model';\nimport type { TCustomer } from './customer.model.js';\nexport class Customer extends model<TCustomer>() {}\n",
     'order.model.ts': `${imodel}import type { Customer } from './customer.js';\nexport type TOrder = IModel<{ id: string; customer: Customer }>;\n`,
     'use.ts': "import { parse, stringify } from '@exprtlabs/golem/serde';\nimport type { TOrder } from './order.model.js';\nexport { Customer } from './customer.js';\nexport const order = parse<TOrder>('{\"id\":\"o1\",\"customer\":{\"name\":\"Ada\"}}');\nexport const text = stringify<TOrder>(order);\n",
   });
@@ -131,7 +126,7 @@ test('a class field that a projection reaches builds: a model that picks it from
   const imodel = "import type { IModel, IObject } from '@exprtlabs/golem/model';\n";
   writeModelSources(sourceRoot, {
     'customer.model.ts': `${imodel}export type TCustomer = IModel<{ name: string }>;\n`,
-    'customer.ts': "import { TCustomerBaseModel } from './customer.model.generated.js';\nexport class Customer extends TCustomerBaseModel {}\n",
+    'customer.ts': "import { model } from '@exprtlabs/golem/model';\nimport type { TCustomer } from './customer.model.js';\nexport class Customer extends model<TCustomer>() {}\n",
     'order.model.ts': `${imodel}import type { Customer } from './customer.js';\nexport type TOrder = IModel<{ id: string; customer: Customer }>;\n`,
     'invoice.model.ts': `${imodel}import type { TOrder } from './order.model.js';\nexport type TInvoice = IObject<{ order: Pick<TOrder, 'customer'> }>;\n`,
     'use.ts': "import { parse } from '@exprtlabs/golem/serde';\nimport type { TInvoice } from './invoice.model.js';\nexport { Customer } from './customer.js';\nexport const invoice = parse<TInvoice>('{\"order\":{\"customer\":{\"name\":\"Ada\"}}}');\n",
@@ -146,9 +141,9 @@ test('two models that name each other through their app classes build, and each 
   const imodel = "import type { IModel } from '@exprtlabs/golem/model';\n";
   writeModelSources(sourceRoot, {
     'customer.model.ts': `${imodel}import type { Order } from './order.js';\nexport type TCustomer = IModel<{ name: string; orders: Order[] }>;\n`,
-    'customer.ts': "import { TCustomerBaseModel } from './customer.model.generated.js';\nexport class Customer extends TCustomerBaseModel {}\n",
+    'customer.ts': "import { model } from '@exprtlabs/golem/model';\nimport type { TCustomer } from './customer.model.js';\nexport class Customer extends model<TCustomer>() {}\n",
     'order.model.ts': `${imodel}import type { Customer } from './customer.js';\nexport type TOrder = IModel<{ id: string; customer: Customer }>;\n`,
-    'order.ts': "import { TOrderBaseModel } from './order.model.generated.js';\nexport class Order extends TOrderBaseModel {}\n",
+    'order.ts': "import { model } from '@exprtlabs/golem/model';\nimport type { TOrder } from './order.model.js';\nexport class Order extends model<TOrder>() {}\n",
     'use.ts': "import { parse } from '@exprtlabs/golem/serde';\nimport type { TCustomer } from './customer.model.js';\nimport type { TOrder } from './order.model.js';\nexport { Customer } from './customer.js';\nexport { Order } from './order.js';\nexport const customer = parse<TCustomer>('{\"name\":\"Ada\",\"orders\":[{\"id\":\"o1\",\"customer\":{\"name\":\"Ada\",\"orders\":[]}}]}');\nexport const order = parse<TOrder>('{\"id\":\"o1\",\"customer\":{\"name\":\"Ada\",\"orders\":[]}}');\n",
   });
   const { loaded, classes: { Customer, Order } } = await buildAndImport(root, { validation: true }, ['Customer', 'Order']);
@@ -162,7 +157,7 @@ test('a field typed with a projection of an app class builds on the first run, k
   const imodel = "import type { IModel } from '@exprtlabs/golem/model';\n";
   writeModelSources(sourceRoot, {
     'customer.model.ts': `${imodel}export type TCustomer = IModel<{ name: string; age?: number }>;\n`,
-    'customer.ts': "import { TCustomerBaseModel } from './customer.model.generated.js';\nexport class Customer extends TCustomerBaseModel {}\n",
+    'customer.ts': "import { model } from '@exprtlabs/golem/model';\nimport type { TCustomer } from './customer.model.js';\nexport class Customer extends model<TCustomer>() {}\n",
     'order.model.ts': `${imodel}import type { Customer } from './customer.js';\nexport type TOrder = IModel<{ id: string; summary: Pick<Customer, 'name' | 'age'> }>;\n`,
     'use.ts': "import { parse, stringify } from '@exprtlabs/golem/serde';\nimport type { TOrder } from './order.model.js';\nexport { Customer } from './customer.js';\nexport const order = parse<TOrder>('{\"id\":\"o1\",\"summary\":{\"name\":\"Ada\"}}');\nexport const text = stringify<TOrder>(order);\n",
   });
@@ -174,7 +169,7 @@ test('a field typed with a projection of an app class builds on the first run, k
 });
 
 const IMODEL = "import type { IModel } from '@exprtlabs/golem/model';\n";
-const CUSTOMER_CLASS = "import { TCustomerBaseModel } from './customer.model.generated.js';\nexport class Customer extends TCustomerBaseModel {}\n";
+const CUSTOMER_CLASS = "import { model } from '@exprtlabs/golem/model';\nimport type { TCustomer } from './customer.model.js';\nexport class Customer extends model<TCustomer>() {}\n";
 
 /** A project of `TCustomer`, its class `Customer`, and `TOrder` whose `summary` is `projection`; `use.js` tells whether the built `TOrder` accepts a summary. */
 function orderProject(t: TestContext, options: { readonly projection: string; readonly before?: string; readonly customer?: string; readonly customerFile?: string; readonly customerClasses?: string; readonly imports?: string }) {

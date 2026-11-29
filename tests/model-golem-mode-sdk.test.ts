@@ -77,7 +77,7 @@ test('the models job writes the sdkCodecs table: a member per operation in the s
   // protects: T-699 the file sdkCodecsFile names exports sdkCodecs, one member per operation, with the SDK node codecs it names
   const { manifest, context } = golemModeProject(t, 'date');
   const result = generate({ ...context, profile: { validation: true } });
-  const file = result.artifacts.find(artifact => artifact.path === path.join(context.root, 'src/generated/models/src/sdk.sdk.generated.ts'));
+  const file = result.artifacts.find(artifact => artifact.path === path.join(context.root, '.golem/models/src/sdk.sdk.generated.ts'));
   const { graph, valueNodes } = sdkSchemaGraph(manifest, true);
   const requestNode = valueNodes.get(JSON.stringify(['createCharge', 'request', 'application/json'])) ?? '';
   assert.ok(graph.nodes.has(requestNode));

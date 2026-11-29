@@ -142,11 +142,9 @@ test('generated tag schemas retain distinct reference closures for duplicate loc
   writeModelGolemYaml(fixtureValue.root, { validation: true });
   await buildModelProject(fixtureValue.root);
   const { Parent: OneParent, Child: OneChild } = await loadModelClasses(path.join(fixtureValue.root, 'build/one/things.model.js'), ['Parent', 'Child']);
-  const { TParentBaseModel: OneParentBaseModel } = await loadModelClasses(path.join(fixtureValue.root, 'build/one/things.model.generated.js'), ['TParentBaseModel']);
   const { Parent: TwoParent, Child: TwoChild } = await loadModelClasses(path.join(fixtureValue.root, 'build/two/things.model.js'), ['Parent', 'Child']);
-  const { TParentBaseModel: TwoParentBaseModel } = await loadModelClasses(path.join(fixtureValue.root, 'build/two/things.model.generated.js'), ['TParentBaseModel']);
-  const oneCodecId = findGeneratedModelDefinitionForConstructor(OneParentBaseModel)?.codecId;
-  const twoCodecId = findGeneratedModelDefinitionForConstructor(TwoParentBaseModel)?.codecId;
+  const oneCodecId = findGeneratedModelDefinitionForConstructor(OneParent)?.codecId;
+  const twoCodecId = findGeneratedModelDefinitionForConstructor(TwoParent)?.codecId;
   assert.ok(oneCodecId, 'the "one" Parent model has a registered codec id');
   assert.ok(twoCodecId, 'the "two" Parent model has a registered codec id');
   const oneCodec = requireObjectCodec(oneCodecId);
@@ -267,11 +265,10 @@ test('converted model fields call their converter without a per-field closure', 
   const project = fixture(t);
   writeModelSources(project.sourceRoot, {
     'wallet.model.ts': [
-      "import type { IModel, IObject } from '@exprtlabs/golem/model';",
-      "import { TWalletBaseModel } from './wallet.model.generated.js';",
+      "import { model, type IModel, type IObject } from '@exprtlabs/golem/model';",
       'export type TMoney = IObject<{ amount: string; currency: string }>;',
       'export type TWallet = IModel<{ balance: TMoney; rebate: TMoney | null }>;',
-      'export class Wallet extends TWalletBaseModel {}',
+      'export class Wallet extends model<TWallet>() {}',
     ].join('\n'),
   });
   const spy = await buildAndSpy(project, ['convertModelField']);
@@ -299,11 +296,10 @@ test('converted model items inside an array call their converter without a per-i
   const project = fixture(t);
   writeModelSources(project.sourceRoot, {
     'wallet.model.ts': [
-      "import type { IModel, IObject } from '@exprtlabs/golem/model';",
-      "import { TWalletBaseModel } from './wallet.model.generated.js';",
+      "import { model, type IModel, type IObject } from '@exprtlabs/golem/model';",
       'export type TMoney = IObject<{ amount: string; currency: string }>;',
       'export type TWallet = IModel<{ history: TMoney[] }>;',
-      'export class Wallet extends TWalletBaseModel {}',
+      'export class Wallet extends model<TWallet>() {}',
     ].join('\n'),
   });
   const spy = await buildAndSpy(project, ['convertModelField', 'convertModelItems']);

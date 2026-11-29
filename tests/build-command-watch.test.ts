@@ -52,14 +52,14 @@ test('golem build --watch regenerates and rebuilds once after a model edit; any 
   subscribe(t, 'inputsChanged', (message: { readonly filenames: readonly string[] }) => { hinted.push(...message.filenames); });
   const finished = runBuild({ watch: true, config: path.join(root, 'golem.yaml'), signal: controller.signal, onGenerated: (jobs) => ran.push([...jobs].sort()) });
   const built = (name: string): string => { const file = path.join(root, 'build', name); return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''; };
-  const companion = path.join(root, 'src/money.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/money.model.generated.ts');
   await until(() => ran.length === 1 && built('use.js') !== '' && fs.existsSync(companion), 'the first build');
 
   hinted.length = 0;
   // The model source is what both jobs read: its edit regenerates the companion, and the build that follows sees it.
   const model = path.join(root, 'src/money.model.ts');
   fs.writeFileSync(model, fs.readFileSync(model, 'utf8').replace('note: string', 'note: string; extra?: string'));
-  await until(() => /extra/.test(built('money.model.generated.js')), 'the rebuild after a model edit');
+  await until(() => /extra/.test(built('__golem__/models/src/money.model.generated.js')), 'the rebuild after a model edit');
   assert.ok(hinted.includes(companion), 'the compiler session was told that the regenerated companion changed');
 
   // The models job's program reads the whole project, so `use.ts` is one of its inputs; the generator reads only the model.

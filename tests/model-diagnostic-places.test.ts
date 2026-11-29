@@ -71,7 +71,7 @@ test('golem watch names the TypeScript error of an unresolved model type at its 
   const errors: string[] = [];
   const stop = watchPipeline(path.join(root, 'golem.yaml'), error => { errors.push(String(error)); });
   try {
-    await until(() => fs.existsSync(path.join(root, 'src/item.model.generated.ts')), 'the first generation writes the model companion');
+    await until(() => fs.existsSync(path.join(root, '.golem/models/src/item.model.generated.ts')), 'the first generation writes the model companion');
     fs.writeFileSync(model, broken);
     await until(() => errors.length > 0, () => 'the edit is reported');
     assert.match(errors.join('\n'), /item\.model\.ts:5:9 .*TS\d+.*strin/);

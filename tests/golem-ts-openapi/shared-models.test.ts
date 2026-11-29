@@ -21,7 +21,6 @@ const sharedModel = (kind: 'IObject' | 'IModel'): string => `import type { ${kin
 import type { MinLength } from '@exprtlabs/golem/tags';
 export type TCustomer = ${kind}<{ name: string & MinLength<3> }>;
 `;
-const COMPANION = './generated/models/@acme/shared/customer.model.generated.js';
 
 /** An app whose controllers job and models job share `golem.yaml`, next to the shared folder `@acme/shared` that its tsconfig includes. */
 function appWithSharedModel(t: TestContext, shared: string, files: Readonly<Record<string, string>>, installed = false): { readonly app: string; readonly config: string } {
@@ -70,7 +69,7 @@ export class CustomersController {
 
 /** The controller source as the build rewrites it, found with the codec keys and companions of the app. */
 function rewrittenController(app: string): string {
-  const scanned = scanProject({ root: app, boundary: { root: app, directory: app, output: path.join(app, 'src/generated/models'), suffixes: ['.model.ts', '.models.ts'] }, configFile: path.join(app, 'tsconfig.json'), participants: NEST_PARTICIPANTS.error, codecKeysFile: path.join(app, '.golem/codec-keys.json') });
+  const scanned = scanProject({ root: app, boundary: { root: app, directory: app, output: path.join(app, '.golem/models'), suffixes: ['.model.ts', '.models.ts'] }, configFile: path.join(app, 'tsconfig.json'), participants: NEST_PARTICIPANTS.error, codecKeysFile: path.join(app, '.golem/codec-keys.json') });
   assert.deepEqual(scanned.diagnostics, []);
   return applyRewrites(readText(app, 'src/customers.controller.ts'), scanned.files.get('src/customers.controller.ts')!).code;
 }
@@ -200,7 +199,7 @@ for (const validation of [false, true]) {
 test('a controller that returns an app class extending the generated base of a shared IModel is matched to the model: the document and the return mark use it', async (t) => {
   // protects: T-195 the controllers analysis finds a shared companion in models.output, as the models job writes it
   const { app, config } = appWithSharedModel(t, sharedModel('IModel'), {
-    'src/customer.ts': `import { TCustomerBaseModel } from '${COMPANION}';\nexport class Customer extends TCustomerBaseModel {}\n`,
+    'src/customer.ts': `import { model } from '@exprtlabs/golem/model';\nimport type { TCustomer } from '../../shared/customer.model.js';\nexport class Customer extends model<TCustomer>() {}\n`,
     'src/customers.controller.ts': controller('Customer', './customer.js', true),
   });
 

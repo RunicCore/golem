@@ -16,14 +16,11 @@ import { modelCodec } from './support/model-codec.js';
 const isValidationError = (error: unknown): boolean => error instanceof LibError && error.kind === LibErrorKind.Validation;
 
 const sources = {
-  'card.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TCardBaseModel, TLinkBaseModel, type TCardFields } from './card.model.generated.js';
+  'card.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TCard = IModel<{ title: string; count?: number }>;
 export type TLink = IModel<{ name: string; child?: TLink }>;
-export class Card extends TCardBaseModel {
-  constructor(values: Partial<TCardFields> = {}) { super(values); }
-}
-export class Link extends TLinkBaseModel {}
+export class Card extends model<TCard>() {}
+export class Link extends model<TLink>() {}
 `,
 };
 
@@ -89,18 +86,16 @@ test('a validated stringify and toWireFormat, generated and through the model co
     'rules.ts': `export let calls = 0;
 export function positive(value: number): boolean { calls++; return value > 0; }
 `,
-    'money.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+    'money.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TValidation } from '@exprtlabs/golem/tags';
 import type { positive } from './rules.js';
-import { TMoneyBaseModel } from './money.model.generated.js';
 export type TMoney = IModel<{ amount: number & TValidation<typeof positive> }>;
-export class Money extends TMoneyBaseModel {}
+export class Money extends model<TMoney>() {}
 `,
-    'wallet.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+    'wallet.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TMoney } from './money.model.js';
-import { TWalletBaseModel } from './wallet.model.generated.js';
 export type TWallet = IModel<{ money: TMoney }>;
-export class Wallet extends TWalletBaseModel {}
+export class Wallet extends model<TWallet>() {}
 `,
   });
   writeModelGolemYaml(root, { validation: true });
@@ -108,7 +103,7 @@ export class Wallet extends TWalletBaseModel {}
   const calls = await loadCounter(path.join(root, 'build/rules.js'), 'calls');
   const { Money } = await loadModelClasses(path.join(root, 'build/money.model.js'), ['Money']);
   const { Wallet } = await loadModelClasses(path.join(root, 'build/wallet.model.js'), ['Wallet']);
-  const { stringifyTWallet, toWireFormatTWallet } = await loadFunctions(path.join(root, 'build/wallet.model.generated.js'), ['stringifyTWallet', 'toWireFormatTWallet']);
+  const { stringifyTWallet, toWireFormatTWallet } = await loadFunctions(path.join(root, 'build/__golem__/models/src/wallet.model.generated.js'), ['stringifyTWallet', 'toWireFormatTWallet']);
   const wallet = new Wallet({ money: new Money({ amount: 3 }) });
   const counted = (run: () => unknown): number => { const before = calls(); run(); return calls() - before; };
   assert.equal(counted(() => stringifyTWallet(wallet)), 1, 'stringify');

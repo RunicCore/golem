@@ -43,7 +43,7 @@ test('constraint schemas of one class under two TSerde codecs keep their own wir
   // protects: T-431 the tag-validator key told two serde codecs of one class apart
   const { root } = project(t, tsSource`bytes: Array<Bytes> & Contains<Bytes>; hex: Array<Hex> & Contains<Hex>`);
   await buildModelProject(root);
-  const codecs = await import(path.toNamespacedPath(path.join(root, 'build/a.model.generated.js'))) as { parseTA: (text: string) => unknown };
+  const codecs = await import(path.toNamespacedPath(path.join(root, 'build/__golem__/models/src/a.model.generated.js'))) as { parseTA: (text: string) => unknown };
   assert.doesNotThrow(() => codecs.parseTA('{"bytes":["AQID"],"hex":["0a0b"]}'));
   assert.throws(() => codecs.parseTA('{"bytes":["AQID"],"hex":["AQID"]}'), 'the hex list must not take the base64 text');
   assert.throws(() => codecs.parseTA('{"bytes":["***"],"hex":["0a0b"]}'), 'the base64 list must not take non-base64 text');

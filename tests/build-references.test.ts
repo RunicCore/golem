@@ -33,7 +33,7 @@ async function assertBuildsAsTsc(root: string): Promise<Map<string, string>> {
   const tsc = await command(root, process.execPath, [TSC, '-p', 'tsconfig.json'], { allowFailure: true });
   assert.equal(tsc.code, 0, tsc.stdout);
   const tscFiles = files(path.join(root, 'build'));
-  assert.deepEqual([...golemFiles.keys()].toSorted(), [...tscFiles.keys()].toSorted());
+  assert.deepEqual([...golemFiles.keys()].filter((file) => !file.startsWith('__golem__/')).toSorted(), [...tscFiles.keys()].toSorted());
   for (const file of ['use.d.ts', 'use.d.ts.map']) assert.equal(golemFiles.get(file), tscFiles.get(file), file);
   return golemFiles;
 }
