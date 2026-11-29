@@ -216,13 +216,17 @@ function packageNameOf(packageFolder: string): string {
 }
 
 /**
- * The generated companion of a model file. An own file's is beside it: `.generated` before its final extension. A shared file's
- * is in `model.output`: `<package name>/<path of the file in its package folder>`, a declaration file's `.d.ts`, `.d.cts` or `.d.mts` becomes `.ts`.
- * Two shared files can give one path: `assertDistinctCompanions` stops the job.
+ * The generated companion of a model file. All companions live inside `model.output` when a boundary is configured:
+ * own files mirror their path relative to `boundary.root`; shared files go under `<package name>/<path in package>`.
+ * Two files that map to one path are caught by `assertDistinctCompanions`.
  */
 export function companionFilename(boundary: ModelBoundary | undefined, modelFile: string): string {
-  if (boundary?.companions === undefined || isOwnModelFile(boundary, modelFile)) return generatedFilename(modelFile);
+  if (boundary?.companions === undefined) return generatedFilename(modelFile);
   const real = canonicalPath(modelFile);
+  if (isOwnModelFile(boundary, modelFile)) {
+    const rel = relative(boundary.root, real).replace(/\\/g, '/').replace(/\.d\.[cm]?ts$/, '.ts');
+    return generatedFilename(join(boundary.companions.output, rel));
+  }
   const packageFolder = packageFolderOf(real, boundary.companions.directory) ?? dirname(real);
   const inPackage = relative(packageFolder, real).replace(/\\/g, '/').replace(/\.d\.[cm]?ts$/, '.ts');
   return generatedFilename(join(boundary.companions.output, packageNameOf(packageFolder), inPackage));
@@ -504,8 +508,18 @@ export function createProgram(
   retained?: ts.ProgramSession,
   /** The tsconfig to open, from the golem.yaml; without it the one that `tsc` would find from `root` upward. */
   configFile?: string,
+  /** Output directories whose stale files should be shadowed with empty modules while generating. */
+  excludeOutputs?: readonly string[],
 ): ProgramInfo {
-  return withProject(root, sources, retained, onInput, configFile, (session, parsed) => openParsedProgram(session, root, parsed, uniqueFilenames([...sources, ...parsed.ambientFiles]), onInput));
+  return withProject(root, sources, retained, onInput, configFile, (session, parsed) => {
+    const overlays = excludeOutputs?.length
+      ? new Map(parsed.projectFiles
+        .map(canonicalFilename)
+        .filter((filename) => isUnderOutputs(excludeOutputs, filename))
+        .map((filename) => [filename, 'export {}\n'] as const))
+      : undefined;
+    return openParsedProgram(session, root, parsed, uniqueFilenames([...sources, ...parsed.ambientFiles]), onInput, overlays?.size ? overlays : undefined);
+  });
 }
 
 /**
@@ -520,110 +534,6 @@ export function createProjectProgram(
   configFile?: string,
 ): ProgramInfo {
   return withProject(root, [], retained, onInput, configFile, (session, parsed) => openParsedProgram(session, root, parsed, parsed.projectFiles, onInput));
-}
-
-/** Whether a generated companion is left over: its model source no longer exists. */
-export function isOrphanCompanion(companion: string, suffixes: readonly string[]): boolean {
-  const source = companion.replace(/\.generated(\.[cm]?ts)$/, '$1');
-  return source !== companion && suffixPattern(suffixes).test(basename(source)) && !existsSync(source);
-}
-
-/**
- * The names of the class models a model file declares: the exported aliases `type Name = IModel<...>`, where `IModel` is
- * the name the file imports it by (`import { IModel as Model }` too) or a member of a namespace import. The names come
- * from the top-level statements of the parsed file, so a declaration in a comment or a string gives none. A file where it
- * finds no name gets no stub: its own companion stays as it is on disk, and a companion in `model.output`, which golem
- * owns, reads as `export {}`.
- */
-export function classModelNames(file: ts.SourceFile): string[] {
-  const local = new Set<string>();
-  const namespaces = new Set<string>();
-  for (const statement of file.statements) {
-    if (!ts.isImportDeclaration(statement)) continue;
-    const bindings = statement.importClause?.namedBindings;
-    if (bindings === undefined) continue;
-    if (ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
-    else for (const member of bindings.elements) if ((member.propertyName ?? member.name).text === 'IModel') local.add(member.name.text);
-  }
-  const names = new Set<string>();
-  for (const statement of file.statements) {
-    // A generic model is refused by the analysis (RUNM1057), and a stub cannot extend it without its type arguments.
-    if (!ts.isTypeAliasDeclaration(statement) || statement.typeParameters !== undefined || !statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) continue;
-    const type = statement.type;
-    if (!ts.isTypeReferenceNode(type) || type.typeArguments === undefined) continue;
-    const reference = type.typeName;
-    if (ts.isIdentifier(reference) ? local.has(reference.text) : ts.isIdentifier(reference.left) && namespaces.has(reference.left.text) && reference.right.text === 'IModel') {
-      names.add(statement.name.text);
-    }
-  }
-  return [...names];
-}
-
-/**
- * A program whose generated base classes are stubs. A generated companion on disk is missing on the first run and stale
- * after a model change, so the program reads each class model's base from an overlay instead: an empty abstract class that
- * has the fields of the model (`IModel<F>` is `F`). The checker then resolves every use of an app class, and every utility
- * type over it, from the model as it is now. A companion that no model declares any more reads as `export {}`.
- * The stubs come from the model files of `modelFiles` and from every other model file the tsconfig lists, read before
- * the program opens, so one program serves a project whose models lie in more than one folder. A model file that only
- * the program reaches (outside the tsconfig, such as a shared package) gets its stub from a second program opened from
- * the same session. Every reached model file ends up stubbed either way, and a stub of a file the program does not
- * reach changes nothing.
- */
-export function createModelStubProgram(
-  sources: readonly string[],
-  root: string,
-  boundary: ModelBoundary,
-  modelFiles: readonly string[],
-  onInput?: InputObserver,
-  retained?: ts.ProgramSession,
-  /** The tsconfig to open, from the golem.yaml; without it the one that `tsc` would find from `root` upward. */
-  configFile?: string,
-): ProgramInfo {
-  return withProject(root, sources, retained, onInput, configFile, (session, parsed) => {
-    const stubbed = new Set<string>();
-    const stubsOf = (files: readonly string[]): Map<string, string> => {
-      const stubs = new Map<string, string>();
-      for (const file of files) {
-        const real = canonicalFilename(file);
-        if (stubbed.has(real) || !existsSync(file)) continue;
-        stubbed.add(real);
-        const names = classModelNames(session.parseSourceFile(file, readFileSync(file, 'utf8')));
-        if (names.length === 0) continue;
-        const companion = canonicalFilename(companionFilename(boundary, file));
-        stubs.set(companion, `import type { ${names.join(', ')} } from ${JSON.stringify(sourceImportPath(real, companion))};\n`
-          + names.map((name) => `export declare abstract class ${name}BaseModel {}\nexport interface ${name}BaseModel extends ${name} {}\n`).join(''));
-      }
-      return stubs;
-    };
-    const open = (stubs: ReadonlyMap<string, string>): ProgramInfo => {
-      const overlays = new Map(stubs);
-      for (const filename of parsed.projectFiles) {
-        const companion = canonicalFilename(filename);
-        const underOutput = boundary.companions !== undefined && isInsideDirectory(boundary.companions.output, companion);
-        if (isGeneratedCompanion(companion) && !overlays.has(companion) && (underOutput || isOrphanCompanion(companion, boundary.suffixes))) {
-          overlays.set(companion, 'export {}\n');
-        }
-      }
-      return openParsedProgram(session, root, parsed, uniqueFilenames([...sources, ...parsed.ambientFiles]), onInput, overlays);
-    };
-    const stubs = stubsOf([...modelFiles, ...byRealPath(includedModelSources(parsed.projectFiles, boundary.suffixes))]);
-    const info = open(stubs);
-    let next: ProgramInfo;
-    try {
-      const reached = stubsOf(byRealPath(includedModelSources(info.program.getSourceFiles()
-        .filter((file) => !info.program.isSourceFileDefaultLibrary(file))
-        .map((file) => file.fileName), boundary.suffixes)));
-      if (reached.size === 0) return info;
-      next = open(new Map([...stubs, ...reached]));
-    } catch (error) {
-      // The first program holds the session; a failed second pass would leave it held.
-      info.program[Symbol.dispose]();
-      throw error;
-    }
-    info.program[Symbol.dispose]();
-    return next;
-  });
 }
 
 export function createOverlayProgram(

@@ -110,7 +110,18 @@ export function companionOfSpecification(specification: ModelSpecification): str
   return specification.companionFile ?? generatedFilename(specification.sourceFile.fileName);
 }
 
-/** Identify a model class through its generated base import, including first generation. */
+/** The type argument `T` of a `model<T>()` call from `@exprtlabs/golem/model`, or undefined. */
+export function modelBaseCall(checker: ts.TypeChecker, expression: ts.Expression): ts.TypeNode | undefined {
+  let expr = expression;
+  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  if (!ts.isCallExpression(expr) || expr.typeArguments?.length !== 1 || expr.arguments.length !== 0) return undefined;
+  const symbol = resolvedSymbolAt(checker, expr.expression);
+  if (symbol?.getName() !== 'model') return undefined;
+  if (!(symbol.declarations ?? []).some(isGolemModelSource)) return undefined;
+  return expr.typeArguments[0];
+}
+
+/** Identify a model class through its `extends model<T>()` heritage or superclass chain. */
 export function modelSpecificationForClass(
   checker: ts.TypeChecker,
   type: ts.Type,
@@ -120,28 +131,20 @@ export function modelSpecificationForClass(
   const declaration = resolveSymbol(checker, type.getSymbol())?.declarations?.find(ts.isClassDeclaration);
   if (!declaration || seen.has(declaration)) return undefined;
   seen.add(declaration);
-  // The companions the jobs are about to write do not exist on the first run, so the compiler finds no module for an import of one; the
-  // lookup that counts them covers every import form (relative, `paths`, `#imports`). Built when the first import needs it.
-  let expected: ts.VirtualFiles | undefined;
-  const match = (filename: string, name: string | undefined): ModelSpecification | undefined => specifications.find(specification =>
-    canonicalFilename(companionOfSpecification(specification)) === canonicalFilename(filename)
-      && name === `${specification.name}BaseModel`);
   for (const heritage of declaration.heritageClauses ?? []) {
     if (heritage.token !== ts.SyntaxKind.ExtendsKeyword) continue;
     for (const base of heritage.types) {
-      const symbol = checker.getSymbolAtLocation(base.expression);
-      const resolved = resolveSymbol(checker, symbol);
-      for (const target of resolved?.declarations ?? []) {
-        const specification = match(target.getSourceFile().fileName, resolved?.name);
-        if (specification) return specification;
-      }
-      for (const alias of symbol?.declarations ?? []) {
-        if (!ts.isImportSpecifier(alias)) continue;
-        const statement = alias.parent.parent.parent;
-        if (!ts.isImportDeclaration(statement) || !ts.isStringLiteralLike(statement.moduleSpecifier)) continue;
-        const resolved = checker.resolveImport(statement.moduleSpecifier, expected ??= { files: new Set(specifications.map(specification => canonicalFilename(companionOfSpecification(specification)))), folders: [] })?.resolvedFileName;
-        const specification = resolved && match(resolved, (alias.propertyName ?? alias.name).text);
-        if (specification) return specification;
+      const typeArg = modelBaseCall(checker, base.expression);
+      if (typeArg !== undefined) {
+        const typeName = serdeTypeName(typeArg);
+        const resolved = typeName ? resolvedSymbolAt(checker, typeName) : undefined;
+        for (const target of resolved?.declarations ?? []) {
+          const specification = specifications.find((candidate) =>
+            canonicalFilename(candidate.sourceFile.fileName) === canonicalFilename(target.getSourceFile().fileName)
+              && candidate.name === resolved?.name);
+          if (specification) return specification;
+        }
+        continue;
       }
       const inherited = modelSpecificationForClass(checker, checker.getTypeAtLocation(base), specifications, seen);
       if (inherited) return inherited;

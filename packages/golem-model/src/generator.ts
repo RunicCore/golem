@@ -43,14 +43,13 @@ import {
   byRealPath,
   canonicalFilename,
   companionFilename,
-  createModelStubProgram,
   createOverlayProgram,
+  createProgram,
   discoverModelSources as discoverModelSourcesWith,
   formatDiagnostics,
   generatedFilename,
   ignoredSharedFileWarnings,
   includedModelSources,
-  isOrphanCompanion,
   programFilenames,
   isModelSource,
   isOwnModelFile,
@@ -84,6 +83,7 @@ interface NormalizedContext {
   readonly directory: string;
   readonly output: string;
   readonly sources: readonly string[] | undefined;
+  readonly extraSources: readonly string[];
   readonly suffixes: readonly string[];
   readonly tsconfig: string | undefined;
   readonly profile: ResolvedGolemProfile;
@@ -114,6 +114,14 @@ function validateContext(context: GolemModelContext): NormalizedContext {
       }
       return context.sources.map((filename) => assertAbsolute(filename, 'context.sources entry'));
     })();
+  const extraSources = context.extraSources === undefined
+    ? []
+    : (() => {
+      if (!Array.isArray(context.extraSources)) {
+        throw new TypeError('context.extraSources must be an array of absolute paths.');
+      }
+      return context.extraSources.map((filename) => assertAbsolute(filename, 'context.extraSources entry'));
+    })();
   const manifestInputs = context.manifestInputs === undefined
     ? []
     : (() => {
@@ -135,6 +143,7 @@ function validateContext(context: GolemModelContext): NormalizedContext {
     directory,
     output,
     sources,
+    extraSources,
     suffixes: context.suffixes ?? DEFAULT_MODEL_SUFFIXES,
     tsconfig: context.tsconfig === undefined ? undefined : assertAbsolute(context.tsconfig, 'context.tsconfig'),
     profile,
@@ -487,18 +496,16 @@ export function generate(context: GolemModelContext): GolemModelResult {
     if (listed) assertListedSourceIsOwn(boundary, source);
   }
 
-  // Phase one reads the job's model files and reports what they declare. The program it opens reads each generated base class
-  // as a stub with the fields of its model, so a class that is not generated yet, or is stale, still has its fields. The
-  // handwritten sources can still fail on a companion export other than the base: phase two's unsuppressed diagnostics are
-  // the write gate and preserve genuine handwritten-source failures.
-  const programInfo = createModelStubProgram(
-    discovered,
+  const extraOwnSources = normalized.extraSources.filter((source) => existsSync(source) && statSync(source).isFile() && isModelSource(source));
+  for (const source of extraOwnSources) normalized.onInput?.(source);
+  const initialSources = [...new Set([...discovered, ...extraOwnSources])].sort();
+  const programInfo = createProgram(
+    initialSources,
     normalized.root,
-    boundary,
-    discovered,
     normalized.onInput,
     retainedProgramSession(normalized.session, normalized.tsconfig === undefined ? normalized.root : dirname(normalized.tsconfig)),
     normalized.tsconfig,
+    [normalized.output],
   );
   using program = programInfo.program;
   // The program holds the files the tsconfig includes and the files they import. A model file is the job's own only when its
@@ -506,8 +513,8 @@ export function generate(context: GolemModelContext): GolemModelResult {
   // workspace package or an installed package holds it, is shared: its aliases are models of this app.
   const programModelFiles = byRealPath(includedModelSources(programFilenames(program), normalized.suffixes));
   const candidates = listed || programInfo.configPath === undefined
-    ? discovered
-    : [...new Set([...discovered, ...programModelFiles])].sort();
+    ? initialSources
+    : [...new Set([...initialSources, ...programModelFiles])].sort();
   const ownCandidates = candidates.filter((source) => isOwnModelFile(boundary, source));
   const nested = nestedJobsOfBlock(MODEL_BLOCK, boundary.root, canonicalPath(normalized.directory), ownCandidates, normalized.onInput);
   if (nested.length > 0) {
@@ -539,7 +546,8 @@ export function generate(context: GolemModelContext): GolemModelResult {
   // A discovered file with no IModel or IObject alias is not a model file: it is skipped, and so is its companion.
   // A file that `model.sources` names must have one.
   const withModels = new Set(specifications.map((specification) => canonicalFilename(specification.sourceFile.fileName)));
-  const ownSources = listed ? ownCandidates : ownCandidates.filter((source) => withModels.has(canonicalFilename(source)));
+  const listedSet = new Set((normalized.sources ?? []).map(canonicalFilename));
+  const ownSources = ownCandidates.filter((source) => withModels.has(canonicalFilename(source)) || listedSet.has(canonicalFilename(source)));
   // A shared model file of the program is a source of the job: this app writes its companion in model.output.
   const sharedSources = sharedCandidates.filter((source) => withModels.has(canonicalFilename(source)));
   const sources = [...ownSources, ...sharedSources];
@@ -684,11 +692,9 @@ export function generate(context: GolemModelContext): GolemModelResult {
 
   const ownedCompanions = new Set(sources.map((source) => canonicalFilename(companionOf(source))));
   const outputPrefix = `${canonicalFilename(normalized.output)}${sep}`;
-  // A companion is this job's to write or remove when its source is one of the job's, it lies in the job's output
-  // directory, or its model source no longer exists. Another job's companion is real input to this program.
+  // Every generated model file lives inside normalized.output.
   const ownsCompanion = (companion: string): boolean => ownedCompanions.has(companion)
-    || companion.startsWith(outputPrefix)
-    || isOrphanCompanion(companion, normalized.suffixes);
+    || companion.startsWith(outputPrefix);
   using prospective = createOverlayProgram(
     programInfo,
     sources,
@@ -697,7 +703,12 @@ export function generate(context: GolemModelContext): GolemModelResult {
     ownsCompanion,
   );
   // The write gate: an error in a model source or in what this job writes. Any other handwritten file is the compiler's to report.
-  const diagnostics = ownDiagnostics(ts.getPreEmitDiagnostics(prospective), artifacts.map((artifact) => artifact.path).concat(sources.map(companionOf)), sources);
+  // Generated files in model.output (default .golem/models) may live outside a user's tsconfig rootDir (for example "src"); golem build emits them under outDir/__golem__/models.
+  const isGeneratedRootDirNoise = (diagnostic: ts.Diagnostic): boolean => diagnostic.code === 6059
+    && ((diagnostic.fileName !== undefined && canonicalFilename(diagnostic.fileName).startsWith(outputPrefix))
+      || (diagnostic.text?.includes(normalized.output) ?? false));
+  const diagnostics = ownDiagnostics(ts.getPreEmitDiagnostics(prospective), artifacts.map((artifact) => artifact.path).concat(sources.map(companionOf)), sources)
+    .filter((diagnostic) => !isGeneratedRootDirNoise(diagnostic));
   if (diagnostics.length > 0) throw new Error(formatDiagnostics(diagnostics));
 
   return {

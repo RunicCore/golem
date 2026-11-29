@@ -6,9 +6,7 @@ import {
   assertGeneratorRoot,
   assertNoSyntaxErrors,
   canonicalFilename,
-  createModelStubProgram,
   createProgram,
-  discoverModelSources,
   isUnderOutputs,
   loadModelManifests,
   modelBoundary,
@@ -448,11 +446,8 @@ function openProgram(
   observe: InputObserver,
   session: ReturnType<typeof retainedProgramSession>,
 ): ProgramInfo {
-  // With the models job known, a generated base class is a stub of its model, as in that job's program: the generated file on
-  // disk is missing on the first run and stale until the models job rewrites it, which runs after this job.
-  return normalized.boundary
-    ? createModelStubProgram(sources, normalized.root, normalized.boundary, discoverModelSources(normalized.boundary.root, undefined, normalized.boundary.suffixes), observe, session, normalized.tsconfig)
-    : createProgram(sources, normalized.root, observe, session, normalized.tsconfig);
+  const exclude = normalized.boundary?.companions ? [normalized.boundary.companions.output] : undefined;
+  return createProgram(sources, normalized.root, observe, session, normalized.tsconfig, exclude);
 }
 
 function analyzeContracts(

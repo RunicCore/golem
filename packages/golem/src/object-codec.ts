@@ -15,10 +15,11 @@ import { nestingDepthError, readRootFields, resolveMaxDepth, textNestsDeeperThan
 import { withoutInstanceState } from './presence.js';
 import type { SchemaIssue } from './issue-messages.js';
 import type { GeneratedModelConstructor, ModelValidationContext, WireFormat } from './model.js';
+import { registerGeneratedModel, type GeneratedModelValidatorEnhancer } from './model-registry.js';
 import type { Validator } from './validation-runtime.js';
 
 import { MODEL_CODEC_IDS_KEY } from './schema-keywords.js';
-import { linkConstructorToCodec, registerObjectCodec } from './codec-registry.js';
+import { linkConstructorToCodec, registerObjectCodec, requireObjectCodec } from './codec-registry.js';
 
 export { findCodecIdForConstructor, getObjectCodec, registerObjectCodec, requireObjectCodec } from './codec-registry.js';
 
@@ -211,6 +212,67 @@ export function requireIModelClass(id: string): GeneratedModelConstructor {
     );
   }
   return ctor;
+}
+
+export interface ModelBaseDefinition {
+  readonly fields: readonly string[];
+  readonly init: (self: Record<string, unknown>, values: unknown) => void;
+  readonly decode: (constructor: GeneratedModelConstructor, json: unknown) => object;
+  readonly profile: { readonly validation: boolean | 'sanity' };
+  readonly enhanceValidator?: GeneratedModelValidatorEnhancer;
+  readonly additionalProperties?: boolean;
+}
+
+const modelBases = new Map<string, GeneratedModelConstructor>();
+
+export function registerModelBase(id: string, definition: ModelBaseDefinition): GeneratedModelConstructor {
+  class GolemModelBase {
+    constructor(values: unknown = {}) {
+      definition.init(this as unknown as Record<string, unknown>, values);
+    }
+    static parse(text: string, options?: DecodeOptions): unknown {
+      return requireObjectCodec(id).parse(text, { construct: this as unknown as GeneratedModelConstructor, ...options });
+    }
+    static fromWireFormat(wire: unknown, options?: DecodeOptions): unknown {
+      return requireObjectCodec(id).fromWireFormat(wire, { construct: this as unknown as GeneratedModelConstructor, ...options });
+    }
+    static stringify(value: unknown, options?: EncodeOptions & AllowGetterOptions): string {
+      return requireObjectCodec(id).stringify(value, options);
+    }
+    static toWireFormat(value: unknown, options?: EncodeOptions & AllowGetterOptions): unknown {
+      return requireObjectCodec(id).toWireFormat(value, options);
+    }
+    static validate(value: unknown, options?: ValidateOptions & AllowGetterOptions): boolean {
+      return requireObjectCodec(id).validate(value, options);
+    }
+    static assert(value: unknown, options?: ValidateOptions & AllowGetterOptions): unknown {
+      return requireObjectCodec(id).assert(value, options);
+    }
+  }
+  registerGeneratedModel(GolemModelBase, {
+    fields: definition.fields as readonly never[],
+    conversion: {
+      decode: (value, ctor) => definition.decode(ctor ?? GolemModelBase, value),
+    },
+    codecId: id,
+    profile: definition.profile,
+    ...(definition.enhanceValidator === undefined ? {} : { enhanceValidator: definition.enhanceValidator }),
+    ...(definition.additionalProperties === undefined ? {} : { additionalProperties: definition.additionalProperties }),
+  });
+  registerIModelClass(id, GolemModelBase);
+  modelBases.set(id, GolemModelBase);
+  return GolemModelBase;
+}
+
+export function modelBase(id: string): GeneratedModelConstructor {
+  const base = modelBases.get(id);
+  if (!base) {
+    throw new LibError(
+      LibErrorKind.ValidationUnavailable,
+      `IModel base ${JSON.stringify(id)} is not registered.`,
+    );
+  }
+  return base;
 }
 
 export function parseJson(text: string): unknown {

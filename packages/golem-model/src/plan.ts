@@ -6,8 +6,8 @@ import type { Code } from '@exprtlabs/golem/internal/emitter';
 import type { SchemaGraph, SchemaNode } from '@exprtlabs/golem/internal/schema-graph';
 import { canonicalPath, checkedSuffixes, CODECS_HOST, displayPath, isInsideDirectory, isRecord, MODEL_BOUNDARY } from '@exprtlabs/golem/internal/plan-support';
 
-/** Default directory for shared model files, relative to the models job root. */
-export const DEFAULT_MODEL_OUTPUT = 'src/generated/models';
+/** Default directory for generated model files, relative to the models job root. */
+export const DEFAULT_MODEL_OUTPUT = '.golem/models';
 
 export function defaultModelOutput(root: string): string {
   return path.join(root, DEFAULT_MODEL_OUTPUT);
@@ -21,6 +21,8 @@ export interface ModelContext {
   readonly suffixes?: readonly string[];
   readonly output?: string;
   readonly sources?: readonly string[];
+  /** Additional discovery candidates (such as explicit controller sources from `ts-openapi`) that may declare inline DTOs. */
+  readonly extraSources?: readonly string[];
   /** The tsconfig the job's program opens from, absolute: the one the golem.yaml names. Omitted means the nearest `tsconfig.json` from `root` upward. */
   readonly tsconfig?: string;
   readonly profile: GolemProfile;
@@ -81,14 +83,6 @@ function blockOf(value: unknown): Record<string, unknown> {
   return value;
 }
 
-/** The folders the job owns, the narrowest first: a path with more segments lies inside, or apart from, the paths with fewer. */
-function narrowToWide(folders: readonly string[]): readonly string[] {
-  const unique = [...new Set(folders)];
-  return unique.map((folder, index) => ({ folder, index, depth: folder.split(path.sep).length }))
-    .sort((left, right) => right.depth - left.depth || left.index - right.index)
-    .map(({ folder }) => folder);
-}
-
 export const plan: GolemPlanEntry<ModelOptions> = {
   declare({ directory, tsconfig, profile, exact, block, onInput }: PlanContext): readonly PlannedJob<ModelOptions>[] {
     const value = blockOf(block);
@@ -123,8 +117,9 @@ export const plan: GolemPlanEntry<ModelOptions> = {
       id: 'model',
       // The model folder is the job's own: nothing else writes in it, and the app imports its files.
       outputs: [{ path: output, kind: 'folder', importedByApp: true }],
-      // A companion lies beside its source, anything else below the root.
-      ownedRoots: narrowToWide([...(sources ?? []).map(source => path.dirname(source)), root]),
+      // Every generated model file lives under model.output; the job never writes outside it.
+      ownedRoots: [output],
+      scanRoots: [root],
       // A source may be a file that an earlier job writes, so the job reads it after that job. A source in the job's own output is its own to write.
       inputFiles: (sources ?? []).filter(source => !isInsideDirectory(output, source)),
       inputFolders: [],
@@ -140,10 +135,34 @@ export const plan: GolemPlanEntry<ModelOptions> = {
     return [{ facts, options, provided: { [MODEL_BOUNDARY]: modelBoundary, [CODECS_HOST]: codecsHost } }];
   },
 
-  /** The job writes the codecs file of each golem SDK, so it reads the SDK folders of the jobs that need the codecs host. That orders it after them. */
+  /** Collect SDK outputs from CODECS_HOST consumers and controller DTO suffixes/sources from MODEL_BOUNDARY consumers. */
   link(job, { consumers }) {
     const sdkOutputs = [...new Set((consumers[CODECS_HOST] ?? []).flatMap(consumer => consumer.outputs.filter(output => output.kind === 'folder').map(output => output.path)))].sort();
-    if (!sdkOutputs.length) return job;
-    return { facts: { ...job.facts, inputFolders: sdkOutputs }, options: { ...job.options, sdkOutputs } };
+    const boundaryConsumers = consumers[MODEL_BOUNDARY] ?? [];
+    const consumerSuffixes = boundaryConsumers.flatMap(consumer => (consumer.watch ?? []).flatMap(entry => entry.suffixes));
+    const consumerSources = [...new Set(boundaryConsumers.flatMap(consumer => consumer.inputFiles).filter(file => isInsideDirectory(job.options.root, file)))].sort();
+    const baseSuffixes = job.options.suffixes ?? DEFAULT_MODEL_SUFFIXES;
+    const mergedSuffixes = [...new Set([...baseSuffixes, ...consumerSuffixes])];
+    const suffixesChanged = mergedSuffixes.length !== baseSuffixes.length;
+    if (!sdkOutputs.length && !suffixesChanged && !consumerSources.length) return job;
+    const watch = job.options.sources ? [] : [{ suffixes: mergedSuffixes }];
+    const existingBoundary = job.provided?.[MODEL_BOUNDARY];
+    const updatedBoundary: ModelBoundaryValue | undefined = existingBoundary
+      ? { ...existingBoundary, suffixes: mergedSuffixes }
+      : undefined;
+    return {
+      facts: {
+        ...job.facts,
+        ...(sdkOutputs.length ? { inputFolders: sdkOutputs } : {}),
+        watch,
+      },
+      options: {
+        ...job.options,
+        ...(sdkOutputs.length ? { sdkOutputs } : {}),
+        ...(suffixesChanged ? { suffixes: mergedSuffixes } : {}),
+        ...(consumerSources.length ? { extraSources: consumerSources } : {}),
+      },
+      ...(updatedBoundary ? { provided: { ...job.provided, [MODEL_BOUNDARY]: updatedBoundary } } : {}),
+    };
   },
 };

@@ -187,16 +187,26 @@ export async function resolveConfig(filename = 'golem.yaml', onInput?: InputObse
   const provided = new Map(pass1.map(job => [job.facts.id, job] as const));
   const contracts: Record<string, unknown> = {};
   for (const [contract, id] of Object.entries(providers)) contracts[contract] = provided.get(id)?.provided?.[contract];
+  // Link providers before consumers so contract values refined in `link` reach consumers and `config.contracts`.
+  const allPlanned = [...entries.entries()].flatMap(([block, { registration, entry, planned }]) =>
+    planned.map((job) => ({ block, registration, entry, job })));
+  const linkOrder = [
+    ...allPlanned.filter(({ job }) => job.facts.provides.length > 0),
+    ...allPlanned.filter(({ job }) => job.facts.provides.length === 0),
+  ];
   const jobs: GolemJob[] = [];
-  for (const [block, { registration, entry, planned }] of entries) {
-    for (const job of planned) {
-      const received = [...job.facts.needs, ...(job.facts.wants ?? []).filter(contract => providers[contract] !== undefined)];
-      const needed = Object.fromEntries(received.map(contract => [contract, contracts[contract]]));
-      const consumers = Object.fromEntries(job.facts.provides.map(contract => [contract, pass1.filter(other => other !== job && [...other.facts.needs, ...(other.facts.wants ?? [])].includes(contract)).map((other): JobFacts => other.facts)]));
-      const linked: JobPlanParts = entry.link ? entry.link(job, { needed, consumers }) : job;
-      if (linked.facts.id !== job.facts.id) throw new Error(`The plan entry of ${registration.name} changed the id of job ${job.facts.id} in the second pass.`);
-      jobs.push({ id: linked.facts.id, package: registration.name, block, facts: linked.facts, options: linked.options });
+  for (const { block, registration, entry, job } of linkOrder) {
+    const received = [...job.facts.needs, ...(job.facts.wants ?? []).filter(contract => providers[contract] !== undefined)];
+    const needed = Object.fromEntries(received.map(contract => [contract, contracts[contract]]));
+    const consumers = Object.fromEntries(job.facts.provides.map(contract => [contract, pass1.filter(other => other !== job && [...other.facts.needs, ...(other.facts.wants ?? [])].includes(contract)).map((other): JobFacts => other.facts)]));
+    const linked: JobPlanParts = entry.link ? entry.link(job, { needed, consumers }) : job;
+    if (linked.facts.id !== job.facts.id) throw new Error(`The plan entry of ${registration.name} changed the id of job ${job.facts.id} in the second pass.`);
+    if (linked.provided) {
+      for (const contract of linked.facts.provides) {
+        if (linked.provided[contract] !== undefined) contracts[contract] = linked.provided[contract];
+      }
     }
+    jobs.push({ id: linked.facts.id, package: registration.name, block, facts: linked.facts, options: linked.options });
   }
 
   const jobPlan = resolveJobPlan(jobs.map(job => job.facts), { configFile, tsconfigDirectory: path.dirname(tsconfig) });
@@ -224,7 +234,8 @@ export function validateConfigInputs(config: GolemConfig): void {
   for (const [index, job] of config.jobs.entries()) {
     const earlier = config.jobs.slice(0, index);
     // A root or an input that an earlier job writes is absent on a clean clone until that job runs. Rule 1 keeps a producer before its reader.
-    for (const root of [...job.facts.ownedRoots, ...(job.facts.scanRoots ?? [])]) if (!writtenInside(earlier, root)) existing(root, 'directory', `Job ${job.id}: root`);
+    for (const root of job.facts.ownedRoots) if (!writtenInside(earlier, root) && !writtenInside([job], root)) existing(root, 'directory', `Job ${job.id}: root`);
+    for (const root of job.facts.scanRoots ?? []) if (!writtenInside(earlier, root)) existing(root, 'directory', `Job ${job.id}: root`);
     for (const input of job.facts.inputFiles) if (!writtenBefore(earlier, input)) existing(input, 'file', `Job ${job.id}: input file`);
     for (const output of job.facts.outputs) {
       if (fs.existsSync(output.path) && fs.statSync(output.path).isDirectory() !== (output.kind === 'folder')) throw new Error(`Job ${job.id}: output must be a ${output.kind}: ${displayPath(output.path)}`);
