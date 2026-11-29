@@ -218,6 +218,13 @@ class ScanningProject {
     this.configFile = config.configFile;
     this.generatedWatchFiles = config.contracts.ModelBoundary === undefined ? [] : [codecKeysPath(config.directory)];
     this.session = new compiler.ts.ProgramSession({ cwd: this.root });
+    try {
+      // Refuse a solution tsconfig up front even when the pre-filter skips the first file.
+      assertNotSolutionTsconfig(this.config.tsconfig, this.session.parseConfigFile(this.config.tsconfig), 'yaml');
+    } catch (error) {
+      this.session[Symbol.dispose]();
+      throw error;
+    }
   }
 
   /** The files the generation record lists, as absolute paths. */

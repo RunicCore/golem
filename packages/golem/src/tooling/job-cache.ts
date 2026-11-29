@@ -386,6 +386,8 @@ export class JobInputs {
 
   read(filename: string): void {
     const resolved = path.resolve(filename);
+    // `.golem` holds golem's own state and centralized generated models, never user inputs.
+    if (isInsideDirectory(path.join(this.root, '.golem'), resolved)) return;
     if (!this.digests.has(resolved)) this.digests.set(resolved, inputDigest(resolved, this.excluded, this.root));
   }
 
@@ -395,9 +397,10 @@ export class JobInputs {
    * the job read it: a write, or a restored modification time, sets that time to now), gets `untracked`, so the next run runs the job again. `own` are the job's own outputs, which are not inputs.
    */
   finish(config: GolemConfig, watchInputs: readonly string[], own: ReadonlySet<string>): Record<string, string> {
+    const golemDir = path.join(this.root, '.golem');
     for (const input of watchInputs) {
       const resolved = path.resolve(input);
-      if (own.has(resolved) || this.digests.has(resolved)) continue;
+      if (own.has(resolved) || this.digests.has(resolved) || isInsideDirectory(golemDir, resolved)) continue;
       if (this.isUntracked(resolved)) this.digests.set(resolved, UNTRACKED);
       else this.read(resolved);
     }
