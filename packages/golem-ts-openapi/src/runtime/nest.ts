@@ -322,6 +322,7 @@ function convertInput(
   codec: ModelInput,
   construct: GeneratedModelConstructor | undefined,
   array: boolean,
+  isQuery: boolean,
   wire: unknown,
   decode: (wire: unknown) => unknown,
   field: string | undefined,
@@ -336,13 +337,14 @@ function convertInput(
       throw prefixedError(error, field === undefined ? [] : [field]);
     }
   }
-  if (!Array.isArray(wire)) {
+  if (!Array.isArray(wire) && (!isQuery || wire === undefined)) {
     throw new LibError(LibErrorKind.Validation, 'Model validation failed.', [{
       code: 'type', expected: ['array'], message: 'Expected array', path: field === undefined ? [] : [field],
       source: IssueSource.Serde, representation: IssueRepresentation.Wire,
     }]);
   }
-  return wire.map((item, index) => {
+  const items = Array.isArray(wire) ? wire : [wire];
+  return items.map((item, index) => {
     try {
       return codec.fromWireFormat(decode(item), options);
     } catch (error) {
@@ -444,21 +446,22 @@ export class NestModelInterceptor implements NestInterceptor {
             }
             continue;
           }
-          const decode = paramtype === NEST_BODY ? NO_DECODE : queryWireDecoder(codec);
+          const isQuery = paramtype === NEST_QUERY;
+          const decode = isQuery ? queryWireDecoder(codec) : NO_DECODE;
           // @Body() and @Query() read these values when next.handle() runs.
           if (field === undefined) {
-            const value = convertInput(codec, construct, array, paramtype === NEST_BODY ? req.body : req.query, decode, undefined, this.maxDepth, this.validate);
-            if (paramtype === NEST_BODY) req.body = value;
-            else replaceQuery(req, value);
+            const value = convertInput(codec, construct, array, isQuery, isQuery ? req.query : req.body, decode, undefined, this.maxDepth, this.validate);
+            if (isQuery) replaceQuery(req, value);
+            else req.body = value;
             wholeSources |= source;
           } else {
-            const record = recordOrUndefined(paramtype === NEST_BODY ? req.body : req.query);
-            const value = convertInput(codec, construct, array, record && Object.hasOwn(record, field) ? record[field] : undefined, decode, field, this.maxDepth, this.validate);
+            const record = recordOrUndefined(isQuery ? req.query : req.body);
+            const value = convertInput(codec, construct, array, isQuery, record && Object.hasOwn(record, field) ? record[field] : undefined, decode, field, this.maxDepth, this.validate);
             // Copy so the incoming object is not mutated; define so a field named __proto__ stays data.
             const copy = { ...record };
             Object.defineProperty(copy, field, { value, writable: true, enumerable: true, configurable: true });
-            if (paramtype === NEST_BODY) req.body = copy;
-            else replaceQuery(req, copy);
+            if (isQuery) replaceQuery(req, copy);
+            else req.body = copy;
             fieldSources |= source;
           }
           (converted ??= new Map()).set(convertedKey, { codec, construct, array });

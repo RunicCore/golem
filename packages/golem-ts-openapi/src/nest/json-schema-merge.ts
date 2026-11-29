@@ -1,6 +1,6 @@
 import { stableJson } from '@exprtlabs/golem/generator-api';
 import { isRecord } from '@exprtlabs/golem/internal/generator-support';
-import { schemaReference } from '@exprtlabs/golem/internal/schema';
+import { KNOWN_FORMATS, schemaReference } from '@exprtlabs/golem/internal/schema';
 import * as ts from '@exprtlabs/golem/internal/ts';
 import {
   GolemDiagnosticSeverity,
@@ -69,17 +69,8 @@ const STRUCTURAL_KEYS = new Set([
   'nullable',
 ]);
 
-/** Formats with a defined validation assertion in the portable schema
- * contract. Unknown format names remain JSON Schema annotations. */
-const ASSERTION_FORMATS = new Set([
-  'date', 'date-time', 'duration', 'email', 'hostname', 'idn-email', 'idn-hostname',
-  'ipv4', 'ipv6', 'json-pointer', 'regex', 'relative-json-pointer', 'time',
-  'uri', 'uri-reference', 'uri-template', 'uuid', 'password', 'byte', 'binary',
-  'int32', 'int64', 'float', 'double', 'url',
-]);
-
 export function isAssertionFormat(value: unknown): value is string {
-  return typeof value === 'string' && ASSERTION_FORMATS.has(value);
+  return typeof value === 'string' && KNOWN_FORMATS.has(value);
 }
 
 export function throwSchemaDiagnostic(

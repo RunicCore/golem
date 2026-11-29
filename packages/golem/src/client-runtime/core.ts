@@ -395,8 +395,14 @@ export class ClientRuntime {
   /** `server` is the first server of an operation whose own `servers` replace the document's; `baseUrl` still wins over it. */
   public url(route: string, query: readonly string[], server?: ServerObject): string {
     const suffix = query.length ? `?${query.join('&')}` : '';
-    const baseUrl = this.options.baseUrl === undefined && server ? fillServerUrl(this.client, server, 0, {}).replace(/\/$/, '') : this.baseUrl;
-    return `${baseUrl}${route}${suffix}`;
+    if (this.options.baseUrl === undefined && server) {
+      const vars = server.variables;
+      const opVars = vars && this.options.serverVariables
+        ? Object.fromEntries(Object.entries(this.options.serverVariables).filter(([key]) => Object.hasOwn(vars, key)))
+        : {};
+      return `${fillServerUrl(this.client, server, 0, opVars).replace(/\/$/, '')}${route}${suffix}`;
+    }
+    return `${this.baseUrl}${route}${suffix}`;
   }
 
   private matchesStatus(status: number, expected: string): boolean {
@@ -614,8 +620,13 @@ export class ClientRuntime {
         );
       }
       else if (mediaType.includes('json')) {
-        const text = await response.text();
-        body = !text ? undefined : JSON.parse(text);
+        if (response.status === 204 || response.status === 205 || response.status === 304) {
+          await response.body?.cancel().catch(() => undefined);
+          body = undefined;
+        } else {
+          const text = await response.text();
+          body = JSON.parse(text);
+        }
       }
       else if (/^(application\/octet-stream|application\/pdf|application\/zip|application\/x-zip-compressed|application\/gzip|image\/|audio\/|video\/|font\/)/i.test(mediaType)) {
         body = await response.blob();

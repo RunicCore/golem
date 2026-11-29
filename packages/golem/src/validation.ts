@@ -1,6 +1,6 @@
 import { findGeneratedModelDefinition, findGeneratedModelDefinitionForConstructor } from './model-registry.js';
 import { escapeJsonPointerToken } from './json-pointer.js';
-import { presentValue } from './presence.js';
+import { instanceFields, isStateKey, presentValue } from './presence.js';
 import type { generatedModelFieldsBrand, GeneratedModelConstructor, ModelField, ModelValidationContext } from './model.js';
 import type { ModelTypeDescriptor, RegisteredGeneratedModelDefinition } from './model-registry.js';
 export type { Evaluation, JsonValue, SchemaIssue, SchemaIssueDetail, Validator } from './validation-runtime.js';
@@ -329,7 +329,9 @@ function evaluateInstanceRules(root: object, mode: ValidationMode, generated: re
       const visitFields = (container: object, fields: readonly (string | number)[], index: number): ValidationStep<void> => {
         for (let fieldIndex = index; fieldIndex < fields.length; fieldIndex++) {
           const field = fields[fieldIndex];
-          const child = visit(Reflect.get(container, field), [...path, field], owners);
+          const childValue = presentValue(container, String(field));
+          if (childValue === undefined) continue;
+          const child = visit(childValue, [...path, field], owners);
           if (isNativeValidationPromise(child)) return child.then(() => visitFields(container, fields, fieldIndex + 1));
         }
       };
@@ -359,8 +361,9 @@ function evaluateInstanceRules(root: object, mode: ValidationMode, generated: re
           issues.push(issue);
           if (mode === 'first') return;
         }
+        const declared = instanceFields(value);
         const fields = definition.additionalProperties
-          ? [...new Set([...definition.fields, ...Object.keys(value)])]
+          ? [...new Set([...definition.fields, ...Object.keys(value).filter(key => !isStateKey(declared, key))])]
           : definition.fields;
         return visitFields(value, fields, 0);
       };

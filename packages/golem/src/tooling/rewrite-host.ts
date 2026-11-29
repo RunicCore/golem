@@ -17,7 +17,7 @@ import { requestTypeScriptRoot } from './typescript-selection.js';
 import { loadRewriteParticipants } from './rewrite-participant.js';
 import type { LoadedParticipant } from './rewrite-participant.js';
 import type { FileScanResult, RewriteScanner } from './rewrite-scan.js';
-import { composeSourceMaps, decodeMappings } from './source-map.js';
+import { composeSourceMaps, decodeMappings, lineOf, lineStarts } from './source-map.js';
 import type { SourceMapV3 } from './source-map.js';
 import type * as ts from './typescript-ns.js';
 
@@ -104,8 +104,8 @@ function isCommonJsOnlyForm(compiler: typeof ts, node: ts.Node): boolean {
 }
 
 /** The 1-based line of `position` in `text`; with `map`, the line of the original file that the line maps to, or undefined when it maps to none. */
-function lineAt(text: string, position: number, map: SourceMapV3 | undefined): number | undefined {
-  const line = text.slice(0, position).split('\n').length - 1;
+export function lineAt(text: string, position: number, map: SourceMapV3 | undefined): number | undefined {
+  const { line } = lineOf(lineStarts(text), position);
   if (map === undefined) return line + 1;
   const original = decodeMappings(map.mappings)[line]?.[0]?.[2];
   return original === undefined ? undefined : original + 1;

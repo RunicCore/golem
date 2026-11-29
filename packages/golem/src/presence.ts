@@ -1,3 +1,4 @@
+import { defineModelProperty } from './conversion.js';
 import { conversionError } from './conversion-error.js';
 import { LibErrorKind } from './errors.js';
 import { MODEL_FIELDS_KEY } from './schema-keywords.js';
@@ -61,16 +62,26 @@ function withoutInstanceStateAt(value: object, ancestors: Set<object>): object {
   const declared = instanceFields(value);
   if (declared === undefined && (ArrayBuffer.isView(value) || typeof Reflect.get(value, 'toJSON') === 'function')) return value;
   ancestors.add(value);
-  let copy: Record<string, unknown> | undefined = declared === undefined
-    ? undefined
-    : Object.fromEntries(Object.keys(value).filter(key => !isStateKey(declared, key)).map(key => [key, Reflect.get(value, key)]));
-  for (const [key, child] of Object.entries(copy ?? value)) {
+  const keys = Object.keys(value);
+  const hasStateKey = declared !== undefined && keys.some(key => isStateKey(declared, key));
+  let copy: Record<string, unknown> | undefined = hasStateKey ? copyOwnWithoutState(value, declared) : undefined;
+  const source = copy ?? value;
+  for (const key of Object.keys(source)) {
+    const child: unknown = Reflect.get(source, key);
     if (child === null || typeof child !== 'object') continue;
     const written = withoutInstanceStateAt(child, ancestors);
     if (written === child) continue;
-    copy ??= { ...value };
-    copy[key] = written;
+    copy ??= copyOwnWithoutState(value, declared);
+    defineModelProperty(copy, key, written);
   }
   ancestors.delete(value);
   return copy ?? value;
+}
+
+function copyOwnWithoutState(value: object, declared: readonly string[] | undefined): Record<string, unknown> {
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    if (!isStateKey(declared, key)) defineModelProperty(copy, key, Reflect.get(value, key));
+  }
+  return copy;
 }

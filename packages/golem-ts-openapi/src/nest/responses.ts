@@ -283,8 +283,8 @@ function applySwaggerResponses(
         `Unknown Nest Swagger response decorator @${name}; use @ApiResponse or a named helper exported by the installed @nestjs/swagger.`,
       );
     }
-    if (!overrideExistingFlag(context, decorator) && result.size > 0) continue;
     const incoming = parseSwaggerResponse(context, method, decorator, runtimeStatus, scope);
+    if (!overrideExistingFlag(context, decorator) && result.has(incoming.status)) continue;
     const existing = result.get(incoming.status);
     result.set(incoming.status, existing ? mergeResponseEntry(existing, incoming) : incoming);
   }

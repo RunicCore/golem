@@ -140,7 +140,11 @@ export function addQueryParameter(
   if (style === 'deepObject') {
     const append = (prefix: string, item: unknown): void => {
       if (item === undefined || item === null) return;
-      if (typeof item === 'object' && !Array.isArray(item)) {
+      if (Array.isArray(item)) {
+        item.forEach((entry, index) => append(`${prefix}[${index}]`, entry));
+        return;
+      }
+      if (typeof item === 'object') {
         for (const [key, child] of entries(item)) append(`${prefix}[${encode(key)}]`, child);
         return;
       }
@@ -173,7 +177,7 @@ export function addQueryParameter(
     return;
   }
   // An empty object has no entries to send, as an undefined value has none (RFC 6570).
-  if (typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype && !Object.keys(value).length) return;
+  if (typeof value === 'object' && !(value instanceof Date) && !(value instanceof RegExp) && !ArrayBuffer.isView(value)) return;
   scalarText(name, value);
   appendQuery(runtime, query, name, value, allowReserved);
 }

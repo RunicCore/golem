@@ -149,9 +149,15 @@ const numberFormats: Readonly<Record<string, (value: number) => boolean>> = {
   double: value => Number.isFinite(value),
 };
 
+/** Every format name that `checkFormat` recognizes. */
+export const KNOWN_FORMATS: ReadonlySet<string> = new Set([
+  ...Object.keys(stringFormats),
+  ...Object.keys(numberFormats),
+]);
+
 /** True when `checkFormat` checks `format`; the validator compiler reports any other name. */
 export function isKnownFormat(format: string): boolean {
-  return Object.hasOwn(stringFormats, format) || Object.hasOwn(numberFormats, format);
+  return KNOWN_FORMATS.has(format);
 }
 
 /** True when `value` fits `format`, or when the format does not apply to its type or is not known. */

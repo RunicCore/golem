@@ -32,6 +32,8 @@ interface FieldShape {
   prefix?: FieldShape[];
   /** The `items` of each array branch read so far, with the first position it covers: a position that a later branch lists takes them too. */
   rests?: { readonly from: number; readonly items: unknown; readonly scope: Scope }[];
+  /** Nested object properties for `deepObject` query parameters. */
+  properties?: Map<string, FieldShape>;
 }
 
 const SCALARS: readonly QueryScalar[] = ['string', 'number', 'integer', 'boolean'];
@@ -94,6 +96,18 @@ function collectShape(schema: unknown, shape: FieldShape, scope: Scope): void {
     collectShape(record.items, shape.item, scope);
     collectPositions(shape, listed, record.items, scope);
   }
+  const properties = recordOrUndefined(record.properties);
+  if (properties) {
+    const nested = shape.properties ??= new Map();
+    for (const [name, property] of Object.entries(properties)) {
+      let child = nested.get(name);
+      if (!child) {
+        child = newShape();
+        nested.set(name, child);
+      }
+      collectShape(property, child, scope);
+    }
+  }
   for (const keyword of ['allOf', 'anyOf', 'oneOf'] as const) {
     const branches = record[keyword];
     if (Array.isArray(branches)) for (const branch of branches) collectShape(branch, shape, scope);
@@ -143,9 +157,12 @@ function decodesScalar(shape: FieldShape): boolean {
 /** Whether the field can decode to a value different from its string. */
 function decodesField(shape: FieldShape): boolean {
   if (decodesScalar(shape)) return true;
-  if (!shape.item) return false;
+  if (shape.properties && [...shape.properties.values()].some(decodesField)) return true;
+  if (!shape.item && !shape.prefix) return false;
   // A single string becomes a one-item array unless the field also admits a string.
-  return !shape.types.has('string') || decodesScalar(shape.item) || (shape.prefix?.some(decodesScalar) ?? false);
+  return !shape.types.has('string')
+    || (shape.item !== undefined && decodesField(shape.item))
+    || (shape.prefix?.some(decodesField) ?? false);
 }
 
 function tableShape(shape: FieldShape): QueryFieldShape {
@@ -154,11 +171,18 @@ function tableShape(shape: FieldShape): QueryFieldShape {
   const literals = types.includes('string')
     ? []
     : [...new Set(shape.literals)].filter((value): value is string | number | boolean => ['string', 'number', 'boolean'].includes(typeof value));
+  const decodedProperties = shape.properties
+    ? [...shape.properties].filter(([, child]) => decodesField(child))
+    : [];
+  const properties = decodedProperties.length === 0
+    ? undefined
+    : Object.fromEntries(decodedProperties.sort(([left], [right]) => compareText(left, right)).map(([name, child]) => [name, tableShape(child)]));
   return {
     types,
     ...(literals.length > 0 ? { literals } : {}),
     ...(shape.item ? { item: tableShape(shape.item) } : {}),
     ...(shape.prefix ? { prefix: shape.prefix.map(tableShape) } : {}),
+    ...(properties ? { properties } : {}),
   };
 }
 
@@ -169,7 +193,7 @@ function tableShape(shape: FieldShape): QueryFieldShape {
  */
 export function queryFieldTable(wireSchema: JsonSchema, resolve: QueryReferenceResolver): QueryFieldTable | undefined {
   const fields = new Map<string, FieldShape>();
-  collectFields(wireSchema, fields, { resolve, root: wireSchema, reading: new Set() });
+  collectFields(wireSchema, fields, { resolve, root: wireSchema, reading: new Set([wireSchema]) });
   const decoded = [...fields].filter(([, shape]) => decodesField(shape));
   return decoded.length === 0
     ? undefined
