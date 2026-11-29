@@ -18,7 +18,7 @@ The page has two tabs.
 A column is one setup of Golem. Each setup turns JSON text into a value and back.
 
 - **Golem (IObject)** uses an [`IObject` declaration](/guide/models#iobject-or-imodel). It gives plain objects, checks every rule, rejects unknown properties and converts [`TSerde` fields](/guide/serialization#change-the-json-form).
-- **Golem (IModel)** uses an [`IModel` declaration](/guide/models#iobject-or-imodel). It gives instances of the generated class, with validation off.
+- **Golem (IModel)** uses an [`IModel` declaration](/guide/models#iobject-or-imodel). It gives instances of the model class, with validation off.
 - **Golem (IModel, validated)** uses the same declaration with Golem's own generated [validators](/reference/config#validation-profiles) on.
 
 </template>

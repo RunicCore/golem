@@ -1,16 +1,16 @@
 # Build tools
 
-Choose and set up the build tool that rewrites `parse<T>` and five other calls.
+Choose and set up the build tool that rewrites `model<T>()`, `parse<T>()` and the other serde calls.
 
 ## Why a build tool is needed
 
-`parse<T>`, `stringify<T>`, `toWireFormat<T>`, `fromWireFormat<T>`, `validate<T>` and `assertValue<T>` take a type argument. TypeScript erases that argument at run time. A build tool compiles or loads your TypeScript. It reads each of these calls with your project's TypeScript and replaces the call with a call to the generated code. `tsc` does not rewrite these calls.
+`model<T>()`, `parse<T>`, `stringify<T>`, `toWireFormat<T>`, `fromWireFormat<T>`, `validate<T>` and `assertValue<T>` take a type argument. TypeScript erases that argument at run time. A build tool compiles or loads your TypeScript. It reads each of these calls with your project's TypeScript and replaces `model<T>()` with `modelBase(...)` plus a side-effect import of the generated codec file, and replaces each serde call with generated code. `tsc` does not rewrite these calls.
 
-A call that no build tool rewrote throws a `LibError` of kind `ValidationUnavailable` (`validation_unavailable`). The message starts with the name of the call, as in `parse<T> was not rewritten to a generated function`. It then lists the build tools that rewrite the call.
+A call that no build tool rewrote throws a `LibError` of kind `ValidationUnavailable` (`validation_unavailable`). The message starts with the name of the call, as in `model<T> was not rewritten...` or `parse<T> was not rewritten to a generated function`. It then lists the build tools that rewrite the call.
 
 A call that no build tool can rewrite fails the build with its file, its line and what to run. `golem check` reports the same calls.
 
-Generated classes and `validateInstance` work without a build tool.
+`validateInstance` works without a build tool once the model class has been built.
 
 ## Supported build tools
 
@@ -21,7 +21,7 @@ Generated classes and `validateInstance` work without a build tool.
 | [esbuild plugin](#esbuild) | esbuild bundles your app | `golem()` in `plugins` |
 | [Node loader](#node-loader) | Node runs your TypeScript files | `--import` flag |
 
-Every build tool works with TypeScript 6 and 7 and produces the same rewrite.
+Every build tool runs on TypeScript 7.1+ and produces the same rewrite.
 
 The plugins and the loader open your project from `golem.yaml`:
 
@@ -62,7 +62,8 @@ The build needs a `golem.yaml` and a tsconfig with `outDir`. Use the [project se
 - It writes an output file only when the file changes. A build with nothing changed writes no file.
 - A source map points at your original sources, not at the rewritten text. This holds for `sourceMap`, `inlineSourceMap`, `sourceRoot`, `mapRoot` and `inlineSources`.
 - `--listFiles` prints the files of the program. `--generateTrace`, `--extendedDiagnostics`, `--explainFiles`, `--traceResolution` and `--diagnostics` stop the build with a message, also when the tsconfig sets them. Run `tsc -p <tsconfig> --noEmit` with the option instead.
-- `outFile` stops the build. TypeScript 7 removed it (TS5102) and TypeScript 6 deprecates it (TS5101), so one build cannot write the same files on both. Emit one file for each source, then bundle with [esbuild](#esbuild) or [Vite](#vite) and the golem plugin.
+- `outFile` stops the build because TypeScript 7 removed it (TS5102). Emit one file for each source, then bundle with [esbuild](#esbuild) or [Vite](#vite) and the golem plugin.
+- When `model.output` lies outside `rootDir` (such as the default `.golem/models` with `rootDir: "src"`), `golem build` emits the compiled generated model modules under `<outDir>/__golem__/models/` and rewrites imports automatically.
 - Do not run `tsc -p` without `--noEmit` on the same project. It writes JavaScript with no rewrite into the same `outDir`.
 
 ### Project references
@@ -139,7 +140,7 @@ export default [await golem({ parser: 'text' })];
 
 ## Editor setup (generate or watch)
 
-A build tool rewrites calls. It does not give your editor the generated files. Run `npx golem generate` once, or keep `npx golem watch` running ([Generate and watch](/guide/watch)). The editor then sees `TTaskBaseModel` and the other generated names.
+Your model classes extend `model<T>()` with zero imports from generated files, so your editor type-checks clean clones immediately. Run `npx golem generate` once, or keep `npx golem watch` running ([Generate and watch](/guide/watch)), whenever you use generated SDK types or want the Vite plugin, esbuild plugin or Node loader to read `.golem/models/`.
 
 ## Build in CI
 

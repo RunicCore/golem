@@ -403,7 +403,7 @@ An error prints its code, location when known, and message, then stops generatio
 
 - The fields type of an `IModel` or `IObject` cannot be resolved, such as `IModel<Missing>` with a broken import.
 - A `Pick` names a member that its source type does not declare.
-- A model is defined by a mapped type over its own class, such as `IModel<{ [K in keyof Customer]: Customer[K] }>` where `Customer` extends the generated base of that model. The base is generated from the model, so the type has no members.
+- A model is defined by a mapped type over its own class, such as `IModel<{ [K in keyof Customer]: Customer[K] }>` where `Customer` extends `model<TCustomer>()`. The base depends on the model itself, so the type has no members.
 
 **Fix:**
 
@@ -462,10 +462,10 @@ The type that keeps the plain name is the one read first: the model source files
 
 **Codec, predicate or class declared in a model file.** A `TSerde` or `TValidation` function, or the class of a `TSerde` field, is declared in a `*.model.ts` or `*.models.ts` file. The two files import each other:
 
-- Generated code imports the function, or the class for its instance check.
-- The model file imports its `*.model.generated.ts` file.
+- Generated code in `.golem/models/` imports the function, or the class for its instance check.
+- The build rewrite adds a side-effect import of that generated file to the model file.
 
-When the generated file loads first, the model class extends a base class that isn't initialized yet and start-up fails.
+When the generated file loads first, the model class isn't initialized yet and start-up fails.
 
 **Fix:**
 
@@ -520,7 +520,7 @@ When the generated file of the model is missing, the message adds that file and 
 
 ### RUNM1071
 
-**Nest parameter type has no codec.** A `@Body()`, `@Query()` or whole `@Headers()` parameter's type is a model (an `IModel` or `IObject` alias, or a class that extends a generated base class), but golem finds no single generated model for it.
+**Nest parameter type has no codec.** A `@Body()`, `@Query()` or whole `@Headers()` parameter's type is a model (an `IModel` or `IObject` alias, or a class that extends `model<T>()`), but golem finds no single generated model for it.
 
 The message shows the decorator and the type, such as `@Body() type Payment has no unique codec id; run golem generate`. Two causes are possible:
 
@@ -558,7 +558,7 @@ Golem reads a model from a model file only. A shared folder or an installed pack
 **Golem ignores a file in a shared package.** A shared package declares models and holds no `golem.yaml` and no generated file. This code reports a shared model file that declares a model and has one of these:
 
 - A `golem.yaml` in its package folder, or in a folder between the file and its package folder.
-- A generated file beside it: `customer.model.generated.ts`, `.generated.js` or `.generated.d.ts`.
+- A generated file beside it: `*.generated.ts`, `.generated.js` or `.generated.d.ts`.
 
 Golem does not read the `golem.yaml` and does not use the generated file. The app uses its own generated file in `model.output`. This is a warning: generation continues.
 
@@ -626,7 +626,7 @@ The code also covers a `parse` or `fromWireFormat` call of a model class with a 
 
 **Body or query parameter that `NestModelInterceptor` rejects.** Two kinds of fault have this code. The first is a `@Body()` or `@Query()` parameter whose type is no model. The second is a combination of the `@Body()` and `@Query()` parameters of one handler that the interceptor cannot convert.
 
-**A type that is not a model.** A `@Body()` or `@Query()` parameter has a type that is no `IModel` or `IObject` and no class that extends a generated model class. The parameter can be whole or one field, such as `@Body('name')` or `@Query('page')`.
+**A type that is not a model.** A `@Body()` or `@Query()` parameter has a type that is no `IModel` or `IObject` and no class that extends `model<T>()`. The parameter can be whole or one field, such as `@Body('name')` or `@Query('page')`.
 
 The type can be:
 

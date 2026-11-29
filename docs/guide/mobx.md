@@ -45,7 +45,7 @@ Call `asGenObservable(this, annotations)` once in your constructor, after `super
 - Extra annotations are optional: `asGenObservable(this, { label: computed, toggle: action })`.
 - Annotate writable state with `observable`, derived getters with `computed` and state-changing methods with `action`.
 - Use `observable.ref`, `observable.shallow`, `observable.struct`, or `false` when a field should not be deeply observable.
-- An empty `class Payment extends TPaymentBaseModel {}` is not observable until its constructor calls `asGenObservable(this)`. This holds for a model over an [SDK type](/guide/models-and-client) too.
+- An empty `class Payment extends model<TPayment>() {}` is not observable until its constructor calls `asGenObservable(this)`. This holds for a model over an [SDK type](/guide/models-and-client) too.
 
 ## Observe a model
 

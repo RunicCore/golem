@@ -45,9 +45,9 @@ The `createPayment` operation of the Payments API takes `money` as a `TMoney`, n
 
 ## Declare the model
 
-Write the declaration at the top of this page before the first generation. The SDK import is type-only, so it can point at the `sdk/` directory that the SDK job is about to create.
+Write the declaration and the `PaymentEditor` class (extending `model<TPaymentEditor>()`) at the top of this page with zero imports from generated model files. The SDK import is type-only, so it can point at the `sdk/` directory that the SDK job is about to create.
 
-Run `npx golem generate`. It writes `sdk/` and `src/payment-editor.model.generated.ts`. Then add your `PaymentEditor` class, as at the top of this page. Regeneration leaves it alone.
+Run `npx golem generate`. It writes `sdk/` and the generated model files inside `.golem/models/`, leaving `src/` clean. Regeneration leaves your `PaymentEditor` class untouched.
 
 ## Load and edit
 

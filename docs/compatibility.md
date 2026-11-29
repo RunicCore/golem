@@ -7,12 +7,12 @@ Check which versions Golem supports and which APIs stay stable.
 | Requirement | Version |
 | --- | --- |
 | Node.js | `>=22.15.0` |
-| TypeScript | `>=6.0.0 <7` or `>=7.1.0-0 <8` (7.1.0-beta and newer) |
+| TypeScript | `>=7.1.0-0 <8` (7.1.0-beta and newer) |
 | NestJS | `^11.0.0` (`@nestjs/common`) |
 | OpenAPI input documents | 3.1, 3.2 |
 | OpenAPI output (`openapiVersion`) | `3.2.0` (default) or `3.1.2` |
 
-Generation, `golem build` and the `parse<T>` rewrite write the same files on TypeScript 6 and on TypeScript 7. Every build tool is supported ([Build tools](/guide/build)).
+Every build tool is supported on TypeScript 7.1+ ([Build tools](/guide/build)).
 
 OpenAPI feature support depends on the document version and generation profile ([OpenAPI support](/reference/openapi-support)).
 
@@ -38,16 +38,16 @@ A process loads one TypeScript. A build tool fails when it opens a second projec
 A `typescript` version outside the range in the table fails at load:
 
 ```text
-golem supports TypeScript 6.0+ and 7.1+; found <version> at <path>.
+golem supports TypeScript 7.1+; found <version> at <path>.
 ```
 
-With TypeScript 7, the project and Golem must resolve one install. When they differ, loading fails:
+The project and Golem must resolve one TypeScript 7 install. When they differ, loading fails:
 
 ```text
 golem loads TypeScript 7 (<version>) from <path> but the project uses <version> at <path>; install one TypeScript 7 for both.
 ```
 
-When neither the project nor Golem has `typescript`, a command that needs the compiler fails with `golem needs TypeScript 6.0+ or 7.1+ installed in <directory>.`
+When neither the project nor Golem has `typescript`, a command that needs the compiler fails with `golem needs TypeScript 7.1+ installed in <directory>.`
 
 ## Defaults
 

@@ -38,17 +38,17 @@ An alias in a file that does not end in a model suffix is not a model ([RUNM1074
 
 ## Where each app writes
 
-Each app generates the shared models in its own `model.output`, and golem writes nothing into the shared folder. The generated file is at:
+Each app generates the shared models in its own `model.output` (default `.golem/models`), and golem writes nothing into the shared folder. The generated file is at:
 
 ```text
-<models.output>/<package name>/<path of the file in the package>.generated.ts
+<model.output>/<package name>/<path of the file in the package>.generated.ts
 ```
 
-The package name is the `name` in the nearest `package.json` that has one, going up from the file to the nearest folder that also holds the app. A `package.json` without a `name` only sets the module format and is passed over. When none has a `name`, the package name is the name of the first folder below that common folder: in the example, `shared`, below `examples/shared-folder`. With a `package.json` named `@acme/shared`, the file `shared/customer.model.ts` gives `src/generated/models/@acme/shared/customer.model.generated.ts` in `apps/web`. With no named `package.json`, as in the example, it gives `src/generated/models/shared/customer.model.generated.ts`.
+The package name is the `name` in the nearest `package.json` that has one, going up from the file to the nearest folder that also holds the app. A `package.json` without a `name` only sets the module format and is passed over. When none has a `name`, the package name is the name of the first folder below that common folder: in the example, `shared`, below `examples/shared-folder`. With a `package.json` named `@acme/shared`, the file `shared/customer.model.ts` gives `.golem/models/@acme/shared/customer.model.generated.ts` in `apps/web`. With no named `package.json`, as in the example, it gives `.golem/models/shared/customer.model.generated.ts`.
 
 ## Extend in each app
 
-Your code imports the generated base class from the file in its own `model.output`. The class that extends it stays in the app, and each app can add its own methods:
+Your code extends `model<TCustomer>()` from `@exprtlabs/golem/model` with zero imports from generated files. The class stays in the app, and each app can add its own methods:
 
 <<< ../../examples/shared-folder/apps/web/src/customer.ts#web-class
 

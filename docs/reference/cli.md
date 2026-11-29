@@ -85,7 +85,7 @@ openapi:sdk: unchanged · model: 2 files updated · 412 ms
 
 ## Build
 
-`golem build` rewrites the generic serde calls (`parse<T>()`, `stringify<T>()` and the others) while it compiles. It generates the code that `golem.yaml` configures first, so a checkout with no generated files builds in one command. A bundler or Node can apply the same rewrite when it loads your TypeScript ([Build tools](/guide/build)).
+`golem build` rewrites `model<T>()` and the generic serde calls (`parse<T>()`, `stringify<T>()` and the others) while it compiles. It generates the code that `golem.yaml` configures first, so a checkout with no generated files builds in one command. A bundler or Node can apply the same rewrite when it loads your TypeScript ([Build tools](/guide/build)).
 
 ```sh
 npx golem build
@@ -167,7 +167,7 @@ The build sets some arguments itself. Passing one stops the build with `golem bu
 | `--listEmittedFiles` | Golem writes the outputs itself and prints no list of them | List the files in `outDir` after the build |
 | `--baseUrl` | Golem reads the `baseUrl` and `paths` of the tsconfig to give each import the path Node loads | Set it in `tsconfig.json` |
 | `--composite` | The emit program is not a composite build, and the check program must report what it reports | Set it in `tsconfig.json` |
-| `--outFile` | TypeScript 7 removed `outFile` and TypeScript 6 deprecates it, so one build cannot write the same files on both | Emit one file for each source, then bundle with [esbuild](/guide/build#esbuild) or [Vite](/guide/build#vite) and the golem plugin |
+| `--outFile` | TypeScript 7 removed `outFile` (TS5102) | Emit one file for each source, then bundle with [esbuild](/guide/build#esbuild) or [Vite](/guide/build#vite) and the golem plugin |
 | `--declarationDir` | The check program writes the declarations from your sources into the directory of the tsconfig | Set it in `tsconfig.json` |
 
 The build refuses two more kinds of option. It refuses them before it generates anything, whether the tsconfig sets them or a flag does:
@@ -197,7 +197,7 @@ The compiler decides where each output goes. The build writes every file at the 
 
 The layout starts at `rootDir`. Without a `rootDir`, it starts at the folder of the tsconfig. Set `rootDir` in the tsconfig, or pass `--rootDir <folder>`. The build forwards the argument to the compiler, as `tsc` takes it.
 
-The build stops before it writes when an output would land outside its folder. This happens when a source lies outside the `rootDir`, or outside the project folder when you set no `rootDir`. The message is `golem build would write <file> outside <folder>, because a source of <tsconfig> is outside its rootDir or, with no rootDir, outside the project folder.` Set `rootDir` to a folder that holds every source.
+The build stops before it writes when an output would land outside its folder. This happens when a source lies outside the `rootDir`, or outside the project folder when you set no `rootDir`. The message is `golem build would write <file> outside <folder>, because a source of <tsconfig> is outside its rootDir or, with no rootDir, outside the project folder.` Set `rootDir` to a folder that holds every source. When `model.output` lies outside `rootDir` (such as the default `.golem/models` with `rootDir: "src"`), `golem build` emits the compiled generated model modules under `<outDir>/__golem__/models/` and rewrites imports automatically.
 
 ### What the tsconfig needs
 
@@ -205,9 +205,7 @@ The build stops before it writes when an output would land outside its folder. T
 - The tsconfig includes at least one file. A solution tsconfig that only lists `references` stops the build. `-b` and `--build` stop it too. The message names each referenced project with its command, `golem build --config <project folder>/golem.yaml`. Run that command for each project, in dependency order.
 - A tsconfig with `references` and files builds as `tsc -p` builds it: the compiler reads the declaration files of the referenced projects. Each referenced project sets `composite: true` and is built first. A project that is not built stops the build with the compiler error and the line `<tsconfig> has not been built: <file> has no declaration output. Build it first with golem build --config <project folder>/golem.yaml.` The build writes no file.
 - Every source file the tsconfig includes builds, inside the directory of the tsconfig or outside it, such as `../shared/*.ts`. The output under `outDir` has the layout that `tsc` emits. As with `tsc`, a `rootDir` must contain every included file. A tsconfig that includes `../shared` sets `rootDir` to a common parent such as `..`.
-- The tsconfig emits one file for each source. `outFile` stops the build with `golem build does not support outFile (<tsconfig>): TypeScript 7 removed it (TS5102) and TypeScript 6 deprecates it (TS5101), so one build cannot write the same files on both. Emit one file for each source, then bundle with esbuild or Vite and the golem plugin.`
-  - TypeScript 6 writes one joined file for `outFile`. TypeScript 7 ignores it and writes one file for each source. Golem rewrites and maps each file alone, so a joined file does not fit.
-  - To get one file, emit one file for each source, then bundle with [esbuild](/guide/build#esbuild) or [Vite](/guide/build#vite) and the golem plugin.
+- The tsconfig emits one file for each source. `outFile` stops the build because TypeScript 7 removed it (TS5102). To get one file, emit one file for each source, then bundle with [esbuild](/guide/build#esbuild) or [Vite](/guide/build#vite) and the golem plugin.
 - `rootDirs` works as it does for `tsc`: the compiler resolves a relative import through the virtual folders. The layout of `outDir` does not change. When the plain relative path does not reach the target, the emitted files do not sit side by side. The build then keeps the specifier as you wrote it, as `tsc` does. A declaration file target also stays as written.
 - Set `sourceMap` or `inlineSourceMap` for source maps. A map points at your original sources: a rewritten call maps back to its line and column in your file. `sourceRoot`, `mapRoot` and `inlineSources` work as they do for `tsc`. The build keeps the `sourceRoot`, the `sources` and the `sourceMappingURL` that the compiler wrote, and `inlineSources` embeds your original text. An inline map that the build cannot read stops the build with the file name, and the build writes no file.
 - `extends` may name a file anywhere. `paths` and `baseUrl` targets under the directory work as they do for `tsc`.

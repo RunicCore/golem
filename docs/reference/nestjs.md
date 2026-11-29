@@ -26,7 +26,7 @@ A route that the generator cannot fold stops generation with an error that names
 
 ## Model schemas
 
-An `IModel` or `IObject` contract is authoritative in both request and response directions. Swagger metadata can add documentation. A structural override must agree with the TypeScript contract and its validation constraints, or generation stops.
+An `IModel` or `IObject` contract is authoritative in both request and response directions. When `ts-openapi` (`docs` or `extensions.nest`) is configured beside `model`, Golem automatically discovers inline `IObject` and `IModel` declarations in controller files (`*.controller.ts` or configured controller `sources`/`suffixes`) and emits their codecs into `.golem/models/`, so you do not need to add `.controller.ts` to `model.suffixes`. Swagger metadata can add documentation. A structural override must agree with the TypeScript contract and its validation constraints, or generation stops.
 
 Supported validation tags become OpenAPI keywords, and the client generator reads the same keywords back into model and request validation. The document can come from any OpenAPI producer.
 
@@ -97,8 +97,8 @@ A model's component name comes from the types it was declared with:
 
 | Declaration | Component |
 | --- | --- |
-| `class Payment extends TPaymentBaseModel {}` for `type TPayment = IModel<…>` | `Payment`, the class name |
-| Two or more classes extending `TPaymentBaseModel` | `TPayment`, the exact alias |
+| `class Payment extends model<TPayment>() {}` for `type TPayment = IModel<…>` | `Payment`, the class name |
+| Two or more classes extending `model<TPayment>()` | `TPayment`, the exact alias |
 | `type TMerchant = IModel<…>` with no class | `TMerchant`, the exact alias |
 | `type TPaymentInput = IObject<…>` | `TPaymentInput`, the exact alias |
 

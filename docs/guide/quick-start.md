@@ -1,6 +1,6 @@
 # Quick start
 
-Install Golem, declare a model, generate its class, add a method, and run it.
+Install Golem, declare a model, extend `model<T>()`, add a method, and run it.
 
 ## Install
 
@@ -41,31 +41,21 @@ The generator reads `src/**/*.model.ts` and `src/**/*.models.ts`. [`model.suffix
 
 Declare an `IObject` instead to keep plain objects ([IObject or IModel](/guide/models#iobject-or-imodel)).
 
-## Generate the base
-
-Add `golem.yaml` at the project root and run the generator. Your editor needs the generated code now. `golem build` generates it again later.
-
-<<< ../../examples/models/golem.yaml
-
-`model: {}` turns on the [models job](/reference/config#model-block) with its defaults.
-
-```sh
-npx golem generate
-```
-
-```
-Generated configured outputs.
-```
-
-You get `src/task.model.generated.ts` beside the declaration, with the generated class `TTaskBaseModel` and the `TTaskFields` type. Shared files go to `model.output` (default `src/generated/models/`). You choose whether to commit the generated files ([commit or ignore them](/reference/generated-files#gitignore)).
-
 ## Add methods
 
-Import `TTaskBaseModel` from the generated file and extend it in `src/task.model.ts`, below the declaration:
+Extend `model<TTask>()` in `src/task.model.ts`, below the declaration, with no imports from generated files:
 
 <<< ../../examples/models/src/task.model.ts#task-class
 
-To add a field later, change `TTask` and generate again. Only `task.model.generated.ts` is replaced. `toggle()` stays.
+Your code type-checks immediately without running generation first. To add a field later, change `TTask`: `toggle()` stays untouched.
+
+## Configure Golem
+
+Add `golem.yaml` at the project root:
+
+<<< ../../examples/models/golem.yaml
+
+`model: {}` turns on the [models job](/reference/config#model-block) with its defaults. Run `npx golem generate` whenever you want to inspect or pre-generate files into `.golem/models/` (the default `model.output`); `golem build` generates automatically before compiling. No `*.generated.ts` files are written beside `src/` ([ignore or commit generated files](/reference/generated-files#gitignore)).
 
 ## Use the model
 
@@ -73,7 +63,7 @@ Create `src/main.ts`:
 
 <<< ../../examples/models/src/main.ts#use-task
 
-`toWireFormat<Task>(task)` returns the JSON form of the task as an object. TypeScript erases the `<Task>` argument at run time, so a build tool must replace the call with generated code ([Build tools](/guide/build)). `@exprtlabs/golem/serde` also exports `parse` and `stringify`. `parse<Task>(text)` builds a `Task`. `parse<TTask>(text)` returns a plain object. `stringify` returns JSON text.
+`toWireFormat<Task>(task)` returns the JSON form of the task as an object. TypeScript erases the `<Task>` argument at run time, so a build tool rewrites `model<T>()` and the serde calls to generated code ([Build tools](/guide/build)). Every class extending `model<T>()` also exposes static convenience methods: `Task.parse`, `Task.fromWireFormat`, `Task.stringify`, `Task.toWireFormat`, `Task.validate` and `Task.assert`. Standalone generic calls (`parse<Task>()`, `stringify<Task>()`, `fromWireFormat<Task>()`, `toWireFormat<Task>()`, `validate<Task>()`, `assertValue<Task>()`) continue to work too.
 
 ## Run it
 
@@ -96,11 +86,11 @@ Your `main.ts` holds only the code above, so this is all it prints. The full exa
 | Tool | Version |
 | --- | --- |
 | Node.js | `22.15` or newer |
-| `typescript` | `>=6.0.0 <7` or `>=7.1.0-0 <8` |
+| `typescript` | `>=7.1.0-0 <8` |
 
 The Node loader needs `--experimental-strip-types` before Node.js 22.18 ([Node versions](/guide/build#node-versions)).
 
-Golem uses the `typescript` installed in your project. Generation writes the same files on TypeScript 6.0+ and 7.1+.
+Golem uses the `typescript` 7.1+ package installed in your project.
 
 ## Packages for each generator
 
@@ -136,13 +126,13 @@ The `@exprtlabs/*` package subpaths are ESM-only. Import them from ESM applicati
 
 | Package | Peer dependencies |
 | --- | --- |
-| `@exprtlabs/golem-model` | `typescript` `>=6.0.0 <7` or `>=7.1.0-0 <8` |
-| `@exprtlabs/golem-ts-openapi` | `@exprtlabs/golem`, and `@exprtlabs/golem-model`, `typescript` `>=6.0.0 <7` or `>=7.1.0-0 <8`, `@nestjs/common` `^11.0.0` and `rxjs` `^7.8.0` (all four optional; the last two for `NestModelInterceptor`) |
-| `@exprtlabs/golem-openapi-ts` | `@exprtlabs/golem`, and `@exprtlabs/golem-model`, `typescript` `>=6.0.0 <7` or `>=7.1.0-0 <8` and `mobx` `^6.13.0` (all three optional; `mobx` for the MobX extension) |
+| `@exprtlabs/golem-model` | `typescript` `>=7.1.0-0 <8` |
+| `@exprtlabs/golem-ts-openapi` | `@exprtlabs/golem`, and `@exprtlabs/golem-model`, `typescript` `>=7.1.0-0 <8`, `@nestjs/common` `^11.0.0` and `rxjs` `^7.8.0` (all four optional; the last two for `NestModelInterceptor`) |
+| `@exprtlabs/golem-openapi-ts` | `@exprtlabs/golem`, and `@exprtlabs/golem-model`, `typescript` `>=7.1.0-0 <8` and `mobx` `^6.13.0` (all three optional; `mobx` for the MobX extension) |
 
 `@exprtlabs/golem` has only optional peer dependencies:
 
-- `typescript` `>=6.0.0 <7` or `>=7.1.0-0 <8`, for `golem build`, the plugins and the loader
+- `typescript` `>=7.1.0-0 <8`, for `golem build`, the plugins and the loader
 - `vite` `>=5`, for the Vite plugin
 - `esbuild` `^0.25.12`, for the esbuild plugin
 - `eslint` `^9.0.0 || ^10.0.0`, for the ESLint rule

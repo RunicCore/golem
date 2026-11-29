@@ -62,7 +62,7 @@ onBeforeUnmount(() => {
       <span class="link across" :class="{ on: step >= 1 }" aria-hidden="true" />
       <div class="hud panel schema" :class="{ on: step >= 1 }">
         <div class="fname">Generated check</div>
-        <pre><code><span class="ln step" :class="{ on: step >= 1 }">typeof v.title === "string" &amp;&amp; <mark>codePointLength(v.title) &gt;= 1</mark></span><span class="ln step" :class="{ on: step >= 1 }">typeof v.due === "string" &amp;&amp; <mark>isDateTime(v.due)</mark></span><span class="ln step note" :class="{ on: step >= 2 }">→ models.validators.generated.ts</span></code></pre>
+        <pre><code><span class="ln step" :class="{ on: step >= 1 }">typeof v.title === "string" &amp;&amp; <mark>codePointLength(v.title) &gt;= 1</mark></span><span class="ln step" :class="{ on: step >= 1 }">typeof v.due === "string" &amp;&amp; <mark>isDateTime(v.due)</mark></span><span class="ln step note" :class="{ on: step >= 2 }">→ .golem/models/models.validators.generated.ts</span></code></pre>
       </div>
       <span class="link down" :class="{ on: step >= 3 }" aria-hidden="true" />
       <div class="hud panel call" :class="{ on: step >= 3 }">
