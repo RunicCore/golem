@@ -6,12 +6,10 @@ import { assertGolemLoadsTypeScript } from './typescript-version.js';
 import type * as Golem from './typescript-types.js';
 
 const selected = selectedTypeScript();
-if (selected.major === 7) assertGolemLoadsTypeScript(selected);
-// The single boundary between TypeScript's own types and golem's: both backend modules are cast here to the
+assertGolemLoadsTypeScript(selected);
+// The single boundary between TypeScript's own types and golem's: the backend module is cast here to the
 // golem-owned shape in typescript-types.ts, so no published declaration names a TypeScript package.
-const backend = (selected.major === 7
-  ? await import('./typescript-ts7.js')
-  : await import('./typescript-ts6.js')) as unknown as Golem.TypeScriptBackend;
+const backend = await import('./typescript-ts7.js') as unknown as Golem.TypeScriptBackend;
 
 export const typescriptVersion = selected.version;
 export const {
@@ -173,9 +171,8 @@ interface Located {
 
 /**
  * The line `tsc --pretty` prints after the diagnostics, and nothing when no diagnostic is an error: `Found 3 errors in 2 files.` and
- * a table of the errors in each file. `tsc` prints no summary in its plain form. The text is the one both compilers print (English).
- * A file prints relative to the host's current directory, followed by the line of its first error. `tsc` 7 ends the table with an
- * empty line that `tsc` 6 leaves out; each lane follows its own `tsc`.
+ * a table of the errors in each file. `tsc` prints no summary in its plain form. The text is the one `tsc` prints (English).
+ * A file prints relative to the host's current directory, followed by the line of its first error.
  */
 export function formatErrorSummary(diagnostics: readonly Golem.Diagnostic[], host: { getCurrentDirectory(): string; getNewLine(): string }): string {
   const errors = diagnostics.filter((diagnostic) => diagnostic.category === ERROR_CATEGORY);
@@ -197,7 +194,7 @@ export function formatErrorSummary(diagnostics: readonly Golem.Diagnostic[], hos
   else if (byFile.size === 1) headline = `Found ${errors.length} errors in the same file, starting at: ${reference(first)}`;
   else headline = `Found ${errors.length} errors in ${byFile.size} files.`;
   const table = byFile.size > 1
-    ? ['Errors  Files', ...[...byFile.values()].map(([head, ...rest]) => `${String(rest.length + 1).padStart(6)}  ${reference(head)}`)].join('\n') + `\n${selected.major === 7 ? newLine : ''}`
+    ? ['Errors  Files', ...[...byFile.values()].map(([head, ...rest]) => `${String(rest.length + 1).padStart(6)}  ${reference(head)}`)].join('\n') + `\n${newLine}`
     : '';
   return `${newLine}${headline}${newLine}${newLine}${table}`;
 }

@@ -1,4 +1,3 @@
-// lane: typescript6 parse with flags, tsc-form diagnostics, in-memory emit and option overrides of the compiler seam
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';

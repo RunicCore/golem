@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Runs one golem test tier inside the test-runner container.
 set -euo pipefail
-tier="${1:?usage: golem-test <prepare|focused|full|full-ts6|acceptance|docs|examples|examples-check> [args]}"
+tier="${1:?usage: golem-test <prepare|focused|full|acceptance|docs|examples|examples-check> [args]}"
 
-# Full, Full TS6 and Acceptance keep a run record: `recorded` is 1 for them. Each run name is its own key and its own record, so a cut
-# run of one never resumes another. Full and Full TS6 are the two halves of a sprint-end run and each has its own ceiling.
+# Full and Acceptance keep a run record: `recorded` is 1 for them. Each run name is its own key and its own record, so a cut
+# run of one never resumes another.
 # Acceptance is three runs of one command, `acceptance`, `acceptance-rest` and `acceptance-unit` (scripts/test-tier.ts, `steps`), each with its own
 # ceiling, key, record and resume, so the gate does not have to fit one ceiling. Every other tier is one run named like the tier.
 recorded=0
-case "$tier" in full|full-ts6|acceptance) recorded=1 ;; esac
+case "$tier" in full|acceptance) recorded=1 ;; esac
 case "$tier" in acceptance) runs=(acceptance acceptance-rest acceptance-unit) ;; *) runs=("$tier") ;; esac
 
 # Every tier takes --lock-wait: the seconds to wait for /cache/run.lock when another run holds it (default 300: the focused ceiling of
@@ -176,12 +176,6 @@ if [ "$tier" = examples ]; then
   exit 0
 fi
 npm run build:tests
-# TypeScript 6 lane: its tests point GOLEM_TYPESCRIPT_ROOT at a project whose `typescript` is 6.x.
-# It is installed once per spec into the cache volume. `prepare` fills the npm cache; other tiers install offline from it.
-typescript6_root=/cache/typescript6
-scripts/test-runner/install-typescript6.sh "$typescript6_root" || {
-  echo "npm install of TypeScript 6 failed. Run: npm run test:prepare" >&2; exit 2; }
-export GOLEM_TYPESCRIPT6_ROOT="$typescript6_root"
 # npm ci ran before packages/*/dist existed, so workspace bins (golem) were not linked; link them now, without lifecycle scripts.
 npm rebuild --ignore-scripts --no-audit --no-fund
 # Run-level ceiling (F1: no run exceeds 10 min). It is the one hang catcher: a test step passes no
@@ -189,7 +183,7 @@ npm rebuild --ignore-scripts --no-audit --no-fund
 # stuck await is ended here, and the files that started and did not finish are named below. A focused call that the recorded
 # seconds of its files put near the ceiling runs as several runs, each under it (see the end of this file).
 case "$tier" in
-  focused) ceiling=180 ;; full|full-ts6) ceiling=450 ;; acceptance) ceiling=600 ;; docs|examples-check) ceiling=300 ;; prepare) ceiling=300 ;;
+  focused) ceiling=180 ;; full) ceiling=450 ;; acceptance) ceiling=600 ;; docs|examples-check) ceiling=300 ;; prepare) ceiling=300 ;;
   *) ceiling=60 ;;
 esac
 # Full, Full TS6 and Acceptance wait for a quiet host: a load above the limit at the start leaves the run slower than its ceiling

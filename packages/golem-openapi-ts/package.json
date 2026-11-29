@@ -95,7 +95,7 @@
     "@exprtlabs/golem": "1.1.0-rc.1",
     "@exprtlabs/golem-model": "1.1.0-rc.1",
     "mobx": "^6.13.0",
-    "typescript": ">=6.0.0 <7 || >=7.1.0-0 <8"
+    "typescript": ">=7.1.0-0 <8"
   },
   "peerDependenciesMeta": {
     "@exprtlabs/golem-model": {

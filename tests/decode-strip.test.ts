@@ -1,4 +1,3 @@
-// lane: typescript6 The generated strip plans and the code that calls them compile with the TypeScript 6 shim
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';

@@ -80,7 +80,7 @@
     "@exprtlabs/golem-model": "1.1.0-rc.1",
     "@nestjs/common": "^11.0.0",
     "rxjs": "^7.8.0",
-    "typescript": ">=6.0.0 <7 || >=7.1.0-0 <8"
+    "typescript": ">=7.1.0-0 <8"
   },
   "peerDependenciesMeta": {
     "@exprtlabs/golem-model": {

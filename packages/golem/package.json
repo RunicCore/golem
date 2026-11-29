@@ -211,7 +211,7 @@
   "peerDependencies": {
     "esbuild": "^0.25.12",
     "eslint": "^9.0.0 || ^10.0.0",
-    "typescript": ">=6.0.0 <7 || >=7.1.0-0 <8",
+    "typescript": ">=7.1.0-0 <8",
     "vite": ">=5"
   },
   "peerDependenciesMeta": {

@@ -1,4 +1,3 @@
-// lane: typescript6 Checker guards: the controllers job reads the checker's declarations and unresolved imports in this process
 import { copyFixtureFile, fileFixtureScope, onceShared, readFixture } from './fixture-project.js';
 import { createControllerFixture } from './fixture-templates/controllers/project.js';
 import assert from 'node:assert/strict';

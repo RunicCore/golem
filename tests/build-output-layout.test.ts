@@ -1,4 +1,3 @@
-// lane: typescript6 the output-to-source pairing of the TypeScript 6 emit, which sets the layout of the declarations and the files a deleted source takes away
 // golem build takes the layout of its outputs from the compiler: each output names its source, and the build computes no layout of its own.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

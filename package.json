@@ -20,7 +20,6 @@
     "bench:release": "npm run build && npm run build:scripts && node .build/scripts/benchmark/release-check.js",
     "test": "bash scripts/test-runner/run.sh focused",
     "test:full": "bash scripts/test-runner/run.sh full",
-    "test:full:ts6": "bash scripts/test-runner/run.sh full-ts6",
     "test:acceptance": "bash scripts/test-runner/run.sh acceptance",
     "test:examples": "bash scripts/test-runner/run.sh examples-check",
     "test:prepare": "bash scripts/test-runner/run.sh prepare",
@@ -105,8 +104,7 @@
           "scripts/verify-package.ts",
           "tests/**/*.{test,acceptance,site-test}.ts",
           "docs/.vitepress/config.ts",
-          "docs/.vitepress/theme/index.ts",
-          "tests/support/identity-generate.ts"
+          "docs/.vitepress/theme/index.ts"
         ],
         "project": [
           "scripts/**/*.ts",

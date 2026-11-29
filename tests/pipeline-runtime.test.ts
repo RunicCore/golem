@@ -1,4 +1,3 @@
-// lane: typescript6 ProgramSession resolution updates in the pipeline runtime
 import { copyFixtureFile, createFixtureProject, linkGolemPackages, linkProjectPackages, writeGeneratedArtifacts } from './fixture-project.js';
 import { createModelProject } from './model-project.js';
 import assert from 'node:assert/strict';

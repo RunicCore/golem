@@ -1,4 +1,3 @@
-// lane: typescript6 isExpressionStatement and getTrailingCommentRanges of the classic API: the directive prologue is read from statements
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';

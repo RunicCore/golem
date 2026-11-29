@@ -7,14 +7,14 @@ export class UnsupportedTypeScriptError extends Error {}
 /** No TypeScript resolves at all, as opposed to one golem does not support: only commands that need a compiler treat it as an error. */
 export class TypeScriptNotInstalledError extends UnsupportedTypeScriptError {}
 
-export function resolveTypeScript(root: string, golemUrl = import.meta.url): { readonly version: string; readonly major: 6 | 7; readonly packageDir: string } {
+export function resolveTypeScript(root: string, golemUrl = import.meta.url): { readonly version: string; readonly major: 7; readonly packageDir: string } {
   const manifest = resolveManifest(root, golemUrl);
   const { version } = JSON.parse(readFileSync(manifest, 'utf8')) as { version: string };
   const [major, minor] = version.split('.').map(Number);
   const packageDir = path.dirname(manifest);
-  if (major !== 6 && !(major === 7 && minor >= 1)) {
+  if (major !== 7 || minor < 1) {
     // TypeScript 7.0 serves the compiler API under typescript/unstable/*, which golem does not load.
-    throw new UnsupportedTypeScriptError(`golem supports TypeScript 6.0+ and 7.1+; found ${version} at ${displayPath(packageDir)}.`);
+    throw new UnsupportedTypeScriptError(`golem supports TypeScript 7.1+; found ${version} at ${displayPath(packageDir)}.`);
   }
   return { version, major, packageDir };
 }
@@ -26,7 +26,7 @@ function resolveManifest(root: string, golemUrl: string): string {
     try {
       return createRequire(golemUrl).resolve('typescript/package.json');
     } catch (error) {
-      throw new TypeScriptNotInstalledError(`golem needs TypeScript 6.0+ or 7.1+ installed in ${displayPath(root)}.`, { cause: error });
+      throw new TypeScriptNotInstalledError(`golem needs TypeScript 7.1+ installed in ${displayPath(root)}.`, { cause: error });
     }
   }
 }

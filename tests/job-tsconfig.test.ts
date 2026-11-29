@@ -1,4 +1,3 @@
-// lane: typescript6 the program that each job opens from the tsconfig golem.yaml names, and the bundler plugin that refuses a solution tsconfig
 // Every job reads the tsconfig that golem.yaml names; a tsconfig nearer to a job root is not read.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

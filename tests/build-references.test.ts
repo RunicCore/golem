@@ -1,4 +1,3 @@
-// lane: typescript6 the project references of the TypeScript 6 program, which reads a referenced project as its declaration output; the TypeScript 7.1 lane reads it through a module resolver
 // golem build builds a tsconfig that has `references` as `tsc -p` builds it. The solution tsconfig and -b stay refused, with the command for each project.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
