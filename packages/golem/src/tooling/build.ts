@@ -127,7 +127,6 @@ const TSC_COMMANDS = ['showConfig', 'listFilesOnly', 'version', 'help', 'init'] 
 function assertSupported(configFile: string, parsed: ts.ParsedProject, named: 'yaml' | 'project'): void {
   const { options } = parsed;
   assertNotSolutionTsconfig(configFile, parsed, named);
-  if (parsed.fileNames.length === 0) throw new Error(`${displayPath(configFile)} includes no files.`);
   if (stringOption(options, 'outDir') === undefined) throw new Error(`golem build requires compilerOptions.outDir in ${displayPath(configFile)}: it emits the rewritten sources there.`);
   if (stringOption(options, 'outFile') !== undefined) {
     throw new Error(`golem build does not support outFile (${displayPath(configFile)}): TypeScript 7 removed it (TS5102). Emit one file for each source, then bundle with esbuild or Vite and the golem plugin.`);
@@ -622,6 +621,7 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
   run.pipeline = generated;
   run.onGenerated?.(generated.ran);
   const parsed = parseOptions();
+  if (parsed.fileNames.length === 0) throw new Error(`${displayPath(configFile)} includes no files.`);
   const project = readProject(configFile, parsed);
   const referenced = readReferences(session, parsed.projectReferences, observe);
   // The sources are inputs from here on: a failed check ends the build before any later step reads them.

@@ -169,11 +169,11 @@ test('a variant made of several object parts gets no field from the Discriminato
   // protects: T-602 the tag key is type-only, so it is no field of the variants (it had a checker-specific name, so output differed between TypeScript 6 and 7)
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-declared-parts-', name: 'declared-parts' });
   writeModelSources(sourceRoot, {
-    'parts.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+    'parts.model.ts': `import type { IObject } from '@exprtlabs/golem/model';
 import type { Discriminator } from '@exprtlabs/golem/tags';
 type Geo = { lat: number };
 type Scale = { scale: 1 | 2 };
-export type TPlace = IModel<{ spot: ((Geo & Scale & { shape: 'point' }) | (Scale & { shape: 'name' })) & ${TAG_SHAPE} }>;
+export type TPlace = IObject<{ spot: ((Geo & Scale & { shape: 'point' }) | (Scale & { shape: 'name' })) & ${TAG_SHAPE} }>;
 `,
   });
   const artifacts = generate({ root, profile: { validation: true } }).artifacts;

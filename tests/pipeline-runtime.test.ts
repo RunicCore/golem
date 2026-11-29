@@ -253,7 +253,7 @@ test('initial model watch failures retain missing manifests and declarations in 
 
       await until(
         () => fs.existsSync(fixture.companion)
-          && fs.readFileSync(fixture.companion, 'utf8').includes('currency: string'),
+          && fs.readFileSync(fixture.companion, 'utf8').includes('registerModelBase'),
         `${order}: model companion after external inputs are complete`,
       );
       const recoveredErrorCount = errors.length;

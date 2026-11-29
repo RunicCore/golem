@@ -42,7 +42,7 @@ test('union members are emitted in canonical order whichever order the checker c
     const artifact = generate({ root: project.root, profile: { validation: true } }).artifacts
       .find(candidate => candidate.path.endsWith('models.validators.generated.ts'));
     assert.ok(artifact, `models.validators.generated.ts must be generated for ${name}`);
-    return artifact.content.replace(/\bT[AB]_[0-9a-f]{8}\b/g, 'T_HASH').replace(/\bT[AB](?![a-z])/g, 'T');
+    return artifact.content.replace(/T[AB]_[0-9a-f]{8}\b/g, 'T_HASH').replace(/\bT[AB](?![a-z])/g, 'T');
   };
   const fromA = validatorText('a');
   assert.match(fromA, /\bpriority\b/);

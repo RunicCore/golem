@@ -1310,9 +1310,11 @@ function writerLocals(ctx: EmitCtx): number {
  */
 function variantClassName(variant: ModelTypeDescriptor, ctx: EmitCtx, direction: VariantPick['direction']): Code | undefined {
   if (variant.kind !== 'reference') return undefined;
-  if (shouldConstructNested(variant, ctx)) return ctx.nestedConstruct?.(ctx.graph.nodeFor(variant)?.codecId ?? variant.name, variant.className);
+  const node = ctx.graph.nodeFor(variant);
+  const base = node ? (ctx.nestedBase?.(node.codecId) ?? ctx.nestedBase?.(node.name)) : ctx.nestedBase?.(variant.name);
+  if (shouldConstructNested(variant, ctx)) return base ?? ctx.nestedConstruct?.(node?.codecId ?? variant.name, variant.className);
   // A model of this module that a writer receives as an instance is told by its generated base class; a decoder and a wire write see plain data and have none.
-  return direction === 'encode' && !ctx.wireIdentity && !variant.projection ? ctx.nestedBase?.(ctx.graph.nodeFor(variant)?.name ?? variant.name) : undefined;
+  return direction === 'encode' && !ctx.wireIdentity && !variant.projection ? base : undefined;
 }
 
 /**

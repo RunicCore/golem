@@ -42,7 +42,7 @@ test('a golem-mode call converts its request and its response, Temporal values i
   assert.deepEqual([String(body.at), String(body.day), String(body.spent)], ['2025-01-02T03:04:05Z', '2025-01-02', 'PT5M']);
   // The models job owns the file the SDK imports: it is recorded for that job.
   const outputs = fs.readFileSync(path.join(project.root, '.golem/outputs.json'), 'utf8');
-  assert.match(outputs, /src\/generated\/models\/sdk\/charges\.sdk\.generated\.ts/);
+  assert.match(outputs, /\.golem\/models\/sdk\/charges\.sdk\.generated\.ts/);
 });
 
 test('a golem-mode call reads the duration text that Temporal writes: fractional seconds, hours with seconds, years with days', async () => {

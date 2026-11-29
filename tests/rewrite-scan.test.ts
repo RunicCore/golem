@@ -405,7 +405,7 @@ test('a file that gets a rewrite may not use a name that starts with the added i
   // The `other` Payment has a codec id of its own; the shared fixture names only the one in src/.
   const keysFile = path.join(root, CODEC_KEYS);
   const table: { version: number; keys: Record<string, string> } = JSON.parse(fs.readFileSync(keysFile, 'utf8'));
-  fs.writeFileSync(keysFile, JSON.stringify({ ...table, keys: { ...table.keys, 'src/other/payment.model.ts#Payment': 'TPayment_66666666' } }));
+  fs.writeFileSync(keysFile, JSON.stringify({ ...table, keys: { ...table.keys, 'src/other/payment.model.ts#Payment': 'TPayment_66666666', 'src/other/payment.model.ts#TPayment': 'TPayment_66666666' } }));
   const { diagnostics } = scan(root);
   const reserved = readFixture('rewrite/reserved-name.ts');
   const clash = readFixture('rewrite/class-clash.ts');

@@ -515,7 +515,7 @@ export function createProgram(
     const overlays = excludeOutputs?.length
       ? new Map(parsed.projectFiles
         .map(canonicalFilename)
-        .filter((filename) => isUnderOutputs(excludeOutputs, filename))
+        .filter((filename) => isGeneratedCompanion(filename) && isUnderOutputs(excludeOutputs, filename))
         .map((filename) => [filename, 'export {}\n'] as const))
       : undefined;
     return openParsedProgram(session, root, parsed, uniqueFilenames([...sources, ...parsed.ambientFiles]), onInput, overlays?.size ? overlays : undefined);

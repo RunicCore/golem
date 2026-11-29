@@ -105,7 +105,7 @@ test('a model that golem-model generates lists the query fields of its named and
 });
 
 // protects: T-640 a golem-model @Query() field typed by an SDK alias or an SDK model needs the SDK's wire schema at build time
-test('a model that golem-model generates lists the query fields of an SDK alias and ignores an SDK object', async (t) => {
+test('a model that golem-model generates lists the query fields of an SDK alias and an SDK object', async (t) => {
   const sdkDocument = {
     openapi: '3.1.0',
     info: { title: 'QuerySdkFields', version: '1' },
@@ -126,7 +126,7 @@ test('a model that golem-model generates lists the query fields of an SDK alias 
     '',
   ].join('\n'));
   await runPipeline(path.join(root, 'golem.yaml'));
-  assert.deepEqual(await filterQueryFields(root), { lv: { types: [], literals: [1, 2, 3] } });
+  assert.deepEqual(await filterQueryFields(root), { lv: { types: [], literals: [1, 2, 3] }, r: { types: [], properties: { min: { types: ['number'] } } } });
 });
 
 // protects: T-640 a field that only the SDK base declares as a number arrived at the handler as a string

@@ -38,7 +38,7 @@ async function load(t: TestContext, files: Readonly<Record<string, string>>) {
   writeGeneratedArtifacts(Object.entries(files).map(([name, content]) => ({ path: path.join(sourceRoot, name), content })));
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
-  for (const name of Object.keys(files)) await importGeneratedModule(root, name, path.join('build', name.replace(/\.ts$/, '.generated.js')));
+  for (const name of Object.keys(files)) await importGeneratedModule(root, name, path.join('build/__golem__/models/src', name.replace(/\.ts$/, '.generated.js')));
   return root;
 }
 

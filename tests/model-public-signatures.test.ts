@@ -35,7 +35,8 @@ test('reformatting model and codec sources leaves every generated file unchanged
   for (const [file, content] of before) assert.equal(after.get(file), content, file);
 });
 
-const CONSUMER = `import { assert, fromWireFormat, parse, stringify, toWireFormat, validate, type WireFormat } from '@exprtlabs/golem/serde';
+const CONSUMER = `import { assertValue, fromWireFormat, parse, stringify, toWireFormat, type WireFormat } from '@exprtlabs/golem/serde';
+import { validate } from '@exprtlabs/golem/validation';
 import type { TTask } from './task.model.js';
 
 const task: TTask = { title: 'a', priority: 1 };
@@ -43,7 +44,7 @@ export const text: string = stringify<TTask>(task, { validate: false });
 export const wire: WireFormat<TTask> = toWireFormat<TTask>(task);
 export const decoded: TTask = fromWireFormat<TTask>(wire);
 export const parsed: TTask = parse<TTask>(text);
-export function narrowed(value: unknown): TTask { return validate<TTask>(value) ? value : assert<TTask>(value); }
+export function narrowed(value: unknown): TTask { return validate<TTask>(value) ? value : assertValue<TTask>(value); }
 // @ts-expect-error a title that is no string is no task
 stringify<TTask>({ title: 1, priority: 1 });
 `;

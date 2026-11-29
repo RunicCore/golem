@@ -272,17 +272,6 @@ function collectRawRefs(value: unknown, refs: Set<string>, seen: Set<object> = n
   for (const child of Object.values(record)) collectRawRefs(child, refs, seen);
 }
 
-/** True when a raw JSON Schema tree contains `unevaluatedProperties`, `unevaluatedItems`, or `discriminator`. */
-function hasContextualKeywords(value: unknown, seen: Set<object> = new Set()): boolean {
-  if (typeof value !== 'object' || value === null || seen.has(value)) return false;
-  seen.add(value);
-  if (Array.isArray(value)) return value.some(item => hasContextualKeywords(item, seen));
-  const record = value as Record<string, unknown>;
-  if (Object.hasOwn(record, 'unevaluatedProperties') || Object.hasOwn(record, 'unevaluatedItems') || Object.hasOwn(record, 'discriminator')) {
-    return true;
-  }
-  return Object.values(record).some(child => hasContextualKeywords(child, seen));
-}
 
 function remapSchema(
   schema: IrSchema,
@@ -517,34 +506,29 @@ export function lowerDescriptors(
       : rewritten);
   }
 
-  // If any fallback root has contextual keywords (`unevaluated*` or `discriminator`) and `$ref`s a direct root,
-  // promote that direct root into `fallbackRoots` so `lower()` sees its full schema/evaluation.
+  // Promote every direct root transitively referenced by `fallbackRoots` into `fallbackRoots` so `lower()` sees its full schema/evaluation.
   const fallbackRefs = new Set<string>();
-  let fallbackHasContextual = false;
   for (const schema of fallbackRoots.values()) {
     collectRawRefs(schema, fallbackRefs);
-    if (!fallbackHasContextual && hasContextualKeywords(schema)) fallbackHasContextual = true;
   }
-  if (fallbackHasContextual) {
-    const queue = [...fallbackRefs];
-    for (let i = 0; i < queue.length; i++) {
-      const ref = queue[i];
-      const direct = directRoots.get(ref);
-      if (!direct) continue;
-      directRoots.delete(ref);
-      const raw = direct.plane === 'wire' ? direct.entry.node.jsonSchema : (direct.entry.node.modelJsonSchema ?? direct.entry.node.jsonSchema);
-      const rewritten = rewriteFallbackSchema(raw, direct.entry.graph, direct.plane === 'wire');
-      const cleaned = isRecord(rewritten) && rewritten.$id === ref
-        ? Object.fromEntries(Object.entries(rewritten).filter(([k]) => k !== '$id'))
-        : rewritten;
-      fallbackRoots.set(ref, cleaned);
-      const nestedRefs = new Set<string>();
-      collectRawRefs(cleaned, nestedRefs);
-      for (const nextRef of nestedRefs) {
-        if (!fallbackRefs.has(nextRef)) {
-          fallbackRefs.add(nextRef);
-          queue.push(nextRef);
-        }
+  const queue = [...fallbackRefs];
+  for (let i = 0; i < queue.length; i++) {
+    const ref = queue[i];
+    const direct = directRoots.get(ref);
+    if (!direct) continue;
+    directRoots.delete(ref);
+    const raw = direct.plane === 'wire' ? direct.entry.node.jsonSchema : (direct.entry.node.modelJsonSchema ?? direct.entry.node.jsonSchema);
+    const rewritten = rewriteFallbackSchema(raw, direct.entry.graph, direct.plane === 'wire');
+    const cleaned = isRecord(rewritten) && rewritten.$id === ref
+      ? Object.fromEntries(Object.entries(rewritten).filter(([k]) => k !== '$id'))
+      : rewritten;
+    fallbackRoots.set(ref, cleaned);
+    const nestedRefs = new Set<string>();
+    collectRawRefs(cleaned, nestedRefs);
+    for (const nextRef of nestedRefs) {
+      if (!fallbackRefs.has(nextRef)) {
+        fallbackRefs.add(nextRef);
+        queue.push(nextRef);
       }
     }
   }
@@ -592,18 +576,10 @@ export function lowerDescriptors(
     rootFnIds.set(id, allocFunction(id));
   }
 
-  // Run `lower()` on fallback/extra roots (if any), providing stub resources for any referenced direct roots.
+  // Run `lower()` on fallback/extra roots (if any).
   const fallbackRootFnIds = new Map<string, number>();
   if (fallbackRoots.size > 0 || (input.extraResources?.size ?? 0) > 0) {
     const resources = new Map<string, unknown>(input.extraResources ?? []);
-    const stubMarkerToDirectId = new Map<string, number>();
-    for (const ref of fallbackRefs) {
-      const directFnId = rootFnIds.get(ref);
-      if (directFnId !== undefined && !fallbackRoots.has(ref) && !resources.has(ref)) {
-        resources.set(ref, { $id: ref });
-        stubMarkerToDirectId.set(ref, directFnId);
-      }
-    }
     const lowered = lower(
       {
         roots: fallbackRoots,
@@ -623,20 +599,13 @@ export function lowerDescriptors(
     const mapImport = (index: number): number => importMap[index] ?? index;
     const fnMap = new Map<number, number>();
     for (const fn of lowered.module.functions) {
-      // If this function was created for one of our direct-root stubs, remap it directly to the direct function!
-      const stubTarget = fn.name !== undefined ? stubMarkerToDirectId.get(fn.name) : undefined;
-      if (stubTarget !== undefined && fn.body.kind === 'always') {
-        fnMap.set(fn.id, stubTarget);
-      } else {
-        const newId = allocFunction(fn.name);
-        fnMap.set(fn.id, newId);
-      }
+      const newId = allocFunction(fn.name);
+      fnMap.set(fn.id, newId);
     }
     const mapFn = (id: number): number => fnMap.get(id) ?? id;
     for (const fn of lowered.module.functions) {
       const targetId = fnMap.get(fn.id);
       if (targetId === undefined) continue;
-      if (fn.name !== undefined && stubMarkerToDirectId.has(fn.name) && fn.body.kind === 'always') continue;
       functions[targetId].body = remapSchema(fn.body, mapFn, mapImport);
       functions[targetId].collects = fn.collects;
       functions[targetId].receives = fn.receives;

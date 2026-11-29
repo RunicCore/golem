@@ -999,6 +999,11 @@ function objectHelperExportName(kind: 'decode' | 'init', codecId: string): strin
   return `__golem${kind[0].toUpperCase()}${kind.slice(1)}_${codecId.replace(/[^A-Za-z0-9_$]/g, '_')}`;
 }
 
+/** Export name of a class model's registered base constructor, keyed by codec id. */
+function modelBaseExportName(codecId: string): string {
+  return `__golemBase_${codecId.replace(/[^A-Za-z0-9_$]/g, '_')}`;
+}
+
 /**
  * Everything the file takes from other modules, as parts: the code holds the part of each name it uses, and the import
  * statements hold exactly those names, in the order each source declares them.
@@ -1013,6 +1018,8 @@ interface FileImports {
   /** By `classImportKey`. */
   readonly classValues: ReadonlyMap<string, Code>;
   readonly siblingTypes: ReadonlyMap<string, Readonly<Record<'Fields' | 'JSON' | 'Init' | 'decode' | 'init', Code>>>;
+  /** Registered base constructors of sibling class models, keyed by codec id. */
+  readonly siblingBases: ReadonlyMap<string, Code>;
   /** The imported source functions of a serde pair, by binding id. */
   readonly serde: ReadonlyMap<string, { readonly serialize: Code; readonly deserialize: Code }>;
 }
@@ -1098,6 +1105,15 @@ function buildFileImports(
     });
     sources.push(source);
   }
+  const siblingBases = new Map<string, Code>();
+  for (const item of graph.siblings) {
+    if (!item.emitClass) continue;
+    const node = siblingNodeOf(schemaGraph, item.name);
+    if (!node) continue;
+    const source = new ImportSource(sourceImportPath(companionOfSpecification(item), output));
+    siblingBases.set(node.codecId, source.name(modelBaseExportName(node.codecId)));
+    sources.push(source);
+  }
   const serde = new Map<string, { readonly serialize: Code; readonly deserialize: Code }>();
   // The functions of one module are one import statement.
   const bindingSources = new Map<string, ImportSource>();
@@ -1125,6 +1141,7 @@ function buildFileImports(
     sources,
     classValues,
     siblingTypes,
+    siblingBases,
     serde,
   };
 }
@@ -1267,11 +1284,11 @@ function unknownModel(id: string): never {
   throw new Error(`Internal error: no model "${id}" for the generated file.`);
 }
 
-function resolveClassModel(codecId: string): FromJsonModelResolver {
+function resolveClassModel(codecId: string, baseClass?: Code): FromJsonModelResolver {
   const lookup = code`${rt.serde.requireIModelClass}(${literal(codecId)})`;
   const ctor = code`(${lookup} as unknown as new (values?: unknown) => object)`;
   return {
-    className: lookup,
+    className: baseClass ?? lookup,
     decode: (value) => code`${rt.conversion.decodeGeneratedModelTrusted}(${lookup}, ${value})`,
     fromInit: (value) => code`new ${ctor}(${value})`,
   };
@@ -1315,12 +1332,12 @@ function modelResolvers(context: EmitContext, helpers: ReadonlyMap<string, Proje
     if (context.fileLocalNames.has(id)) {
       const codecId = context.schemaGraph.nodeFor(descriptorOf(context.graph.definitions, id), id)?.codecId;
       if (!codecId) return unknownModel(id);
-      return resolveClassModel(codecId);
+      return resolveClassModel(codecId, identifier(modelBaseExportName(codecId)));
     }
     if (context.classModelNames.has(id)) {
       const node = siblingNodeOf(context.schemaGraph, id);
       if (!node) return unknownModel(id);
-      return resolveClassModel(node.codecId);
+      return resolveClassModel(node.codecId, context.imports.siblingBases.get(node.codecId));
     }
     return unknownModel(id);
   };
@@ -1422,8 +1439,10 @@ interface ModelFieldEmission {
  * subclass prototype, or an `Object.prototype` member such as `__proto__`) goes through `defineModelProperty`, so no inherited setter runs and
  * the field is an own data property. Any other name is assigned at its own site, which V8 keeps monomorphic and much faster than the shared helper.
  */
-const constructorWrite = (name: Code, value: Code): Code =>
-  code`${name} in self ? ${rt.conversion.defineModelProperty}(self, ${name}, ${value}) : self[${name}] = ${value};`;
+const constructorWrite = (fieldName: string, name: Code, value: Code): Code =>
+  fieldName in Object.prototype
+    ? code`${rt.conversion.defineModelProperty}(self, ${name}, ${value});`
+    : code`${name} in self ? ${rt.conversion.defineModelProperty}(self, ${name}, ${value}) : self[${name}] = ${value};`;
 
 /** The name of the module-level function that converts one root field of a model. */
 const rootHelperName = (model: string) => (index: number): string => `__convert_${model}_${index}_decode`;
@@ -1478,8 +1497,8 @@ function buildFieldEmissions(context: EmitContext, resolvers: ModelResolvers): M
       }
       initCaptures.push([field.getName(), input]);
       init.push(sameCode(fromInit, input)
-        ? code`    if (${input} !== undefined) ${constructorWrite(name, input)}`
-        : code`    if (${input} !== undefined) { const ${initialized} = ${fromInit}; ${constructorWrite(name, initialized)} }`);
+        ? code`    if (${input} !== undefined) ${constructorWrite(field.getName(), name, input)}`
+        : code`    if (${input} !== undefined) { const ${initialized} = ${fromInit}; ${constructorWrite(field.getName(), name, initialized)} }`);
     }
     if (decodeCaptures.length > 0) decode.unshift(code`  ${presentKeysCode(identifier('result'), decodeCaptures, { declare: (local) => code`${local}: unknown` })}`);
     if (initCaptures.length > 0) {
@@ -1627,7 +1646,7 @@ function emitClassModel(context: EmitContext, emission: ModelFieldEmission): Pie
   return [
     ...helpers.flatMap((each) => [each, BLANK]),
     ...decodeHelper,
-    code`${rt.serde.registerModelBase}(${codecId}, {`,
+    code`export const ${identifier(modelBaseExportName(node.codecId))} = ${rt.serde.registerModelBase}(${codecId}, {`,
     code`  fields: [${join(fieldNames.map((name) => literal(name)), code`, `)}],`,
     code`  init: (${initFields.length ? code`self, values` : code`_self, _values`}) => {`,
     ...initFields,
@@ -1737,6 +1756,15 @@ function emitCodecSection(context: EmitContext): CodecSection {
       ...(context.codecData ? { codecData: context.codecData } : {}),
       serde: serdeResolver(context),
       nestedConstruct,
+      nestedBase: (name: string): Code | undefined => {
+        const node = [...schemaGraph.nodes.values()].find((item) => item.codecId === name || item.name === name);
+        if (!node) return undefined;
+        const short = sourceName(node);
+        if (context.fileLocalNames.has(short) && !context.objectOnlyNames.has(short)) {
+          return identifier(modelBaseExportName(node.codecId));
+        }
+        return context.imports.siblingBases.get(node.codecId);
+      },
       modelClassName: (node) => localNames.has(sourceName(node)) ? sourceName(node) : undefined,
       siblingWireName: (codecId) => siblingWires.get(codecId) ?? identifier(wireStringifyExportName(codecId)),
       wireType: (node) => hasProjectionTypes(node) ? modelType(context, sourceName(node), 'JSON') : undefined,

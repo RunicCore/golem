@@ -376,8 +376,9 @@ test('an edit of a source and a new source in the model output folder each start
   const { runs, errors, context, stop } = startGenerationWatch(config);
   try {
     await until(() => runs() === 1, () => `initial generation ${context()}`);
+    const companion = path.join(root, 'src/src/cart.model.generated.ts');
     fs.writeFileSync(source, fs.readFileSync(source, 'utf8').replace('note: string', 'note: string; sentinel?: boolean'));
-    await until(() => fs.readFileSync(path.join(root, 'src/src/cart.model.generated.ts'), 'utf8').includes('sentinel'), () => `the edit is generated ${context()}`);
+    await until(() => fs.existsSync(companion) && fs.readFileSync(companion, 'utf8').includes('sentinel'), () => `the edit is generated ${context()}`);
     fs.writeFileSync(path.join(root, 'src/pet.model.ts'), "import type { IModel } from '@exprtlabs/golem/model';\n\nexport type TPet = IModel<{ name: string }>;\n");
     await until(() => fs.existsSync(path.join(root, 'src/src/pet.model.generated.ts')), () => `the new source is generated ${context()}`);
   } finally {
