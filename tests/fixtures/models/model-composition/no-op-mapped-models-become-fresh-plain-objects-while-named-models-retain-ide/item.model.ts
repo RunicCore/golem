@@ -1,6 +1,5 @@
 
-import type { IModel } from '@exprtlabs/golem/model';
-import { TPlaceBaseModel, TContainerBaseModel } from './item.model.generated.js';
+import { model, type IModel } from '@exprtlabs/golem/model';
 export type TPlace = IModel<{ borough: string }>;
 type Noop<T> = { [K in keyof T]: T[K] };
 export type TContainer = IModel<{
@@ -8,5 +7,5 @@ export type TContainer = IModel<{
   intact: TPlace;
   plain: { borough: string };
 }>;
-export class Place extends TPlaceBaseModel {}
-export class Container extends TContainerBaseModel {}
+export class Place extends model<TPlace>() {}
+export class Container extends model<TContainer>() {}

@@ -1,6 +1,5 @@
-import type { IModel, IObject } from '@exprtlabs/golem/model';
+import { model, type IModel, type IObject } from '@exprtlabs/golem/model';
 import type { MinLength, Discriminator } from '@exprtlabs/golem/tags';
-import { TAddressBaseModel, TCustomerBaseModel, TNodeBaseModel } from './customer.model.generated.js';
 
 export type TAddress = IModel<{ id: string; city: string & MinLength<2>; country?: string }>;
 export type TEmail = IObject<{ kind: 'email'; address: string }>;
@@ -19,6 +18,6 @@ export type TCustomer = IModel<{
 }>;
 export type TNode = IModel<{ label: string; children: TNode[] }>;
 
-export class Address extends TAddressBaseModel {}
-export class Customer extends TCustomerBaseModel {}
-export class Node extends TNodeBaseModel {}
+export class Address extends model<TAddress>() {}
+export class Customer extends model<TCustomer>() {}
+export class Node extends model<TNode>() {}

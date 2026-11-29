@@ -1,4 +1,3 @@
-import type { IModel } from '@exprtlabs/golem/model';
-import { TChildBaseModel } from './child.model.generated.js';
+import { model, type IModel } from '@exprtlabs/golem/model';
 export type TChild = IModel<{ name: string }>;
-export class Child extends TChildBaseModel {}
+export class Child extends model<TChild>() {}

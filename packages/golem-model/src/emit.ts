@@ -1540,18 +1540,43 @@ function emitSerdeFunctions(context: EmitContext): Piece[] {
 function emitProjectionTypes(context: EmitContext, projections: Projections): Piece[] {
   const lines: Piece[] = [];
   const { definitions } = context.graph;
+  const initTypes = new Map<string, Code>();
   for (const [name, functions] of projections.helpers) {
     const descriptor = definitions[name];
     const representative = functions.representative;
     const own = representative === name;
-    const exported = context.objectOnlyNames.has(name) ? code`export ` : code``;
+    initTypes.set(name, own ? typeOf(context, descriptor, 'init') : identifier(`${representative}Init`));
+  }
+  // Only exported object-only models publish `*Init` types; emit internal `*Init` aliases only when an exported `*Init` reaches them.
+  const neededInits = new Set<string>(context.objectOnlyNames);
+  let growing = true;
+  while (growing) {
+    growing = false;
+    for (const active of [...neededInits]) {
+      const body = initTypes.get(active);
+      if (!body) continue;
+      const rendered = render(body);
+      for (const candidate of projections.helpers.keys()) {
+        if (!neededInits.has(candidate) && rendered.includes(`${candidate}Init`)) {
+          neededInits.add(candidate);
+          growing = true;
+        }
+      }
+    }
+  }
+  for (const [name, functions] of projections.helpers) {
+    const descriptor = definitions[name];
+    const representative = functions.representative;
+    const own = representative === name;
+    const isExported = context.objectOnlyNames.has(name);
+    const exported = isExported ? code`export ` : code``;
     const typeName = (suffix: 'Fields' | 'JSON' | 'Init'): Code => identifier(`${name}${suffix}`);
     const typeFor = (mode: 'model' | 'wire' | 'init', suffix: 'Fields' | 'JSON' | 'Init'): Code =>
       own ? typeOf(context, descriptor, mode) : identifier(`${representative}${suffix}`);
     lines.push(
       code`${exported}type ${typeName('Fields')} = ${typeFor('model', 'Fields')};`,
       code`${exported}type ${typeName('JSON')} = ${typeFor('wire', 'JSON')};`,
-      code`${exported}type ${typeName('Init')} = ${typeFor('init', 'Init')};`,
+      ...(neededInits.has(name) ? [code`${exported}type ${typeName('Init')} = ${typeFor('init', 'Init')};`] : []),
       ...(own && !context.identityProjections.has(name) ? [functions.decode, functions.init] : []),
       BLANK,
     );

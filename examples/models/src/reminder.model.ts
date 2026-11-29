@@ -1,11 +1,10 @@
 // #region date-field
-import type { IModel } from '@exprtlabs/golem/model';
-import { TReminderBaseModel } from './reminder.model.generated.js';
+import { model, type IModel } from '@exprtlabs/golem/model';
 
 export type TReminder = IModel<{
   title: string;
   remindAt: Date;
 }>;
 
-export class Reminder extends TReminderBaseModel {}
+export class Reminder extends model<TReminder>() {}
 // #endregion date-field

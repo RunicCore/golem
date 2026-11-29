@@ -1,5 +1,4 @@
-import type { IModel } from '@exprtlabs/golem/model';
-import { TTupleBaseModel } from './tuple.model.generated.js';
+import { model, type IModel } from '@exprtlabs/golem/model';
 
 export type TTuple = IModel<{
   required: [string, number];
@@ -9,4 +8,4 @@ export type TTuple = IModel<{
   labeled: readonly [head: string, ...middle: number[], tail: boolean];
 }, { validation: false }>;
 
-export class Tuple extends TTupleBaseModel {}
+export class Tuple extends model<TTuple>() {}

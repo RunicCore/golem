@@ -1,12 +1,11 @@
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type { MinProperties } from '@exprtlabs/golem/tags';
 import { getValidator, validateInstance } from '@exprtlabs/golem/validation';
 import { toWireFormat } from '@exprtlabs/golem/serde';
-import { TTagChildBaseModel, TTagRootBaseModel } from './tag-message.model.generated.js';
 export type TTagChild = IModel<{ value: number } & MinProperties<2>>;
 export type TTagRoot = IModel<{ child: TTagChild }>;
-export class TagChild extends TTagChildBaseModel {}
-export class TagRoot extends TTagRootBaseModel {}
+export class TagChild extends model<TTagChild>() {}
+export class TagRoot extends model<TTagRoot>() {}
 export async function exercise() {
   const child = new TagChild({ value: 1 });
   const root = new TagRoot({ child });

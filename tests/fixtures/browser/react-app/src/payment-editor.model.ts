@@ -1,14 +1,14 @@
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 import { asGenObservable } from '@exprtlabs/golem-openapi-ts/mobx';
 import { getValidator } from '@exprtlabs/golem/validation';
 import { action, computed, observable } from 'mobx';
 import type { Money } from '../sdk/index.js';
-import { TPaymentEditorBaseModel, type TPaymentEditorInit } from './payment-editor.model.generated.js';
 
 export type TPaymentEditor = IModel<{ money: Money; note: string }>;
-export type { TPaymentEditorFields, TPaymentEditorInit } from './payment-editor.model.generated.js';
+export type TPaymentEditorFields = TPaymentEditor;
+export type TPaymentEditorInit = Partial<ModelInit<TPaymentEditor>>;
 
-export class PaymentEditor extends TPaymentEditorBaseModel {
+export class PaymentEditor extends model<TPaymentEditor>() {
   public edits = 0;
 
   public constructor(values: TPaymentEditorInit = {}) {

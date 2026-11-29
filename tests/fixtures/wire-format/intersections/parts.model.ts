@@ -1,6 +1,5 @@
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Discriminator, Maximum, MinLength, Minimum, Pattern } from '@exprtlabs/golem/tags';
-import { TAllBaseModel, TPlaceBaseModel } from './parts.model.generated.js';
 
 export type TIdentified = IModel<{ id: string & MinLength<1> & Pattern<'^[a-z]+$'>; kind: 'person' | 'robot' }>;
 export type TNamed = IModel<{ name: string; aliases: string[] }>;
@@ -18,5 +17,5 @@ export type TPlace = IModel<{
 }>;
 export type TAll = IModel<TIdentified & TNamed & TTimed>;
 
-export class Place extends TPlaceBaseModel {}
-export class All extends TAllBaseModel {}
+export class Place extends model<TPlace>() {}
+export class All extends model<TAll>() {}

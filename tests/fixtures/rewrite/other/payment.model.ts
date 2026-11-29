@@ -1,3 +1,3 @@
-import { TPaymentBaseModel } from './payment.model.generated.js';
+import { model } from '@exprtlabs/golem/model';
 
-export class Payment extends TPaymentBaseModel {}
+export class Payment extends model<TPayment>() {}

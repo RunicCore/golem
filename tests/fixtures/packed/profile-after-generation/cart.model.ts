@@ -1,13 +1,11 @@
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 import type { Money as WireMoney } from '../sdk/index.js';
 
 export type TCart = IModel<{ money: WireMoney; note: string }>;
 
-import { TCartBaseModel } from './cart.model.generated.js';
-import type { TCartFields } from './cart.model.generated.js';
 
-export class Cart extends TCartBaseModel {
-  constructor(values: Partial<TCartFields> = {}) {
+export class Cart extends model<TCart>() {
+  constructor(values: Partial<ModelInit<TCart>> = {}) {
     super(values);
   }
 }

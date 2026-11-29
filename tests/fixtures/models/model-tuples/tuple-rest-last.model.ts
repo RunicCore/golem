@@ -1,5 +1,4 @@
-import type { IModel } from '@exprtlabs/golem/model';
-import { TTupleRestLastBaseModel, type TTupleRestLastFields } from './tuple-rest-last.model.generated.js';
+import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 export type TTupleRestLast = IModel<{
   required: [string, number];
   maybe: [string, number?];
@@ -9,6 +8,6 @@ export type TTupleRestLast = IModel<{
   when?: string | Date[];
   pair?: string | [Date];
 }>;
-export class TupleRestLast extends TTupleRestLastBaseModel {
-  constructor(values: Partial<TTupleRestLastFields> = {}) { super(values); }
+export class TupleRestLast extends model<TTupleRestLast>() {
+  constructor(values: Partial<ModelInit<TTupleRestLast>> = {}) { super(values); }
 }

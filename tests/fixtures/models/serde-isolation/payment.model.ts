@@ -1,5 +1,4 @@
-import type { IModel, IObject } from '@exprtlabs/golem/model';
-import { TPaymentBaseModel } from './payment.model.generated.js';
+import { model, type IModel, type IObject } from '@exprtlabs/golem/model';
 
 export type TMerchant = IObject<{ id: string; name: string }>;
 export type TMoney = IObject<{ amount: string; currency: string }>;
@@ -12,4 +11,4 @@ export type TPayment = IModel<{
   note: string;
   charge?: TCharge;
 }, { exact: true }>;
-export class Payment extends TPaymentBaseModel {}
+export class Payment extends model<TPayment>() {}

@@ -1,5 +1,4 @@
-import type { IModel } from '@exprtlabs/golem/model';
-import { TSnapshotBaseModel } from './snapshot.model.generated.js';
+import { model, type IModel } from '@exprtlabs/golem/model';
 
 type OptionalTuple<T> = readonly [value?: T];
 
@@ -12,4 +11,4 @@ export type TSnapshot = IModel<{
   readonly trailing: readonly [head: string, ...middle: number[], tail: boolean];
 }, { validation: false }>;
 
-export class Snapshot extends TSnapshotBaseModel {}
+export class Snapshot extends model<TSnapshot>() {}

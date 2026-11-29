@@ -1,11 +1,10 @@
-import type { IModel, IObject } from '@exprtlabs/golem/model';
+import { model, type IModel, type IObject, type ModelInit } from '@exprtlabs/golem/model';
 import type { MinLength, TSerde, TValidation, Discriminator } from '@exprtlabs/golem/tags';
 import type { Money } from './sdk/index.js';
 import { extraMoney, notBlank, positive, encodeHex, decodeHex } from './rules.js';
-import { TCheckoutBaseModel, TLineItemBaseModel, type TCheckoutFields, type TLineItemFields } from './checkout.model.generated.js';
 export type TJsonLineItem = IObject<{ sku: string & MinLength<3>; quantity: number; price: number }>;
 export type TLineItem = IModel<{ sku: string & MinLength<3>; quantity: number; price: number }>;
-export class LineItem extends TLineItemBaseModel { constructor(values: Partial<TLineItemFields> = {}) { super(values); } }
+export class LineItem extends model<TLineItem>() { constructor(values: Partial<ModelInit<TLineItem>> = {}) { super(values); } }
 export type TJsonCheckout = IObject<{
   money: Money & TValidation<typeof extraMoney>;
   note: string & TValidation<typeof notBlank>;
@@ -34,4 +33,4 @@ export type TCheckout = IModel<{
   bag?: { lane: string };
   memo?: string;
 }>;
-export class Checkout extends TCheckoutBaseModel { constructor(values: Partial<TCheckoutFields> = {}) { super(values); } }
+export class Checkout extends model<TCheckout>() { constructor(values: Partial<ModelInit<TCheckout>> = {}) { super(values); } }

@@ -1,8 +1,9 @@
 // #region web-class
-import { TCustomerBaseModel } from './generated/models/shared/customer.model.generated.js';
+import { model } from '@exprtlabs/golem/model';
+import type { TCustomer } from '../../../shared/customer.model.js';
 
-// The web app extends the base class that its own models.output holds.
-export class Customer extends TCustomerBaseModel {
+// The web app extends the shared model without importing any generated file.
+export class Customer extends model<TCustomer>() {
   public label(): string {
     return `${this.name}, ${this.address.city}`;
   }

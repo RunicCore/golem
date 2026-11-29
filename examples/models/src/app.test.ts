@@ -2,14 +2,13 @@ import 'temporal-polyfill/global';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LibError } from '@exprtlabs/golem/errors';
-import { fromWireFormat, parse, stringify, toWireFormat } from '@exprtlabs/golem/serde';
+import { fromWireFormat, parse, stringify, toWireFormat, type WireFormat } from '@exprtlabs/golem/serde';
 import { validateInstance } from '@exprtlabs/golem/validation';
 import { createTask, toValidTaskJSON } from './task-app.js';
 import { Task } from './task.model.js';
 import { Order } from './order.model.js';
 import { readOrder, writeOrder } from './order-json.js';
 import type { TTask } from './task.model.js';
-import type { TTaskJSON } from './task.model.generated.js';
 import { readTask, readTaskData } from './read-json.js';
 import { Thread } from './comment.model.js';
 import type { TComment } from './comment.model.js';
@@ -57,7 +56,7 @@ test('priority is a number in the model and a word in JSON', () => {
 });
 
 test('an unknown priority word fails conversion', () => {
-  const wire = { title: 'Plan the release', done: false, priority: 'urgent' } as unknown as TTaskJSON;
+  const wire = { title: 'Plan the release', done: false, priority: 'urgent' } as unknown as WireFormat<TTask>;
   assert.throws(() => fromWireFormat<Task>(wire), (error: unknown) => error instanceof LibError);
 });
 

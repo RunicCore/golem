@@ -1,4 +1,4 @@
-import type { IModel, IObject } from '@exprtlabs/golem/model';
+import { model, type IModel, type IObject } from '@exprtlabs/golem/model';
 import type { Integer, MaxLength, Minimum, MinLength, Pattern } from '@exprtlabs/golem/tags';
 import type { PaymentStatus } from './payment-status.js';
 
@@ -21,6 +21,5 @@ export type TPaymentFilter = IObject<{
   status?: PaymentStatus | PaymentStatus[];
 }, { exact: true }>;
 
-import { TPaymentBaseModel } from './payment.model.generated.js';
 
-export class Payment extends TPaymentBaseModel {}
+export class Payment extends model<TPayment>() {}

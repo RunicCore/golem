@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { requireObjectCodec } from '@exprtlabs/golem/internal/model-runtime';
+import { fromWireFormat } from '@exprtlabs/golem/serde';
 import { getValidator } from '@exprtlabs/golem/validation';
 import {
   Address,
@@ -28,8 +29,10 @@ import type {
   TJsonReuseContact,
   TJsonTaggedAccess,
 } from './features.iobject.model.js';
-import './features.iobject.model.generated.js';
 import './sdk/index.js';
+
+const _loadIObjectCodecs = (): void => { void fromWireFormat<TJsonReuseContact>({}); };
+void _loadIObjectCodecs;
 
 const validation = process.argv[2] === 'validating';
 

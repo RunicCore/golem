@@ -25,7 +25,7 @@ The guides walk through them: [Define models](../docs/guide/models.md),
 
 ## Install and run
 
-Every example depends on `1.1.0-rc.1` of `@exprtlabs/golem*`. Run them from this repository checkout: run `npm install` once at
+Every example depends on `1.2.0` of `@exprtlabs/golem*`. Run them from this repository checkout: run `npm install` once at
 the repository root, then in the example directory:
 
 ```sh
@@ -41,7 +41,7 @@ npm test           # offline; golem build generates first
   provider on 3001 and the editor at `http://127.0.0.1:5173`. `API_PORT` sets
   the API port.
 
-Files under `sdk/`, the `*.model.generated.ts` files, `src/generated/` and `.golem/` are generated output, and each example's `.gitignore` lists them.
+Files under `sdk/` and `.golem/` are generated output, and each example's `.gitignore` lists them.
 Edit the authored contract or handwritten source, then run `npm run generate`.
 The [Quick start](../docs/guide/quick-start.md) page lists the packages and profiles,
 and shows how to add them to an existing application.

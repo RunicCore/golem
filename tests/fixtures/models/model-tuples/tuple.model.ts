@@ -1,5 +1,4 @@
-import type { IModel } from '@exprtlabs/golem/model';
-import { TTupleBaseModel, type TTupleFields } from './tuple.model.generated.js';
+import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 export type TTuple = IModel<{
   required: [string, number];
   maybe: [string, number?];
@@ -10,6 +9,6 @@ export type TTuple = IModel<{
   pair?: string | [Date];
 // A JSON Schema cannot validate `rest` and `dated` in order (RUNM1021), so this model keeps its shape with validation off.
 }, { validation: false }>;
-export class Tuple extends TTupleBaseModel {
-  constructor(values: Partial<TTupleFields> = {}) { super(values); }
+export class Tuple extends model<TTuple>() {
+  constructor(values: Partial<ModelInit<TTuple>> = {}) { super(values); }
 }

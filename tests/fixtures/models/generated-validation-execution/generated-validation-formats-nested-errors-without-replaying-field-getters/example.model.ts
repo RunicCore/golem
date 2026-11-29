@@ -1,10 +1,9 @@
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import { validateInstance, getValidator } from '@exprtlabs/golem/validation';
-import { TChildBaseModel, TRootBaseModel } from './getter-replay.model.generated.js';
 export type TChild = IModel<{ value: number }>;
 export type TRoot = IModel<{ child: TChild }>;
-export class Child extends TChildBaseModel {}
-export class Root extends TRootBaseModel {}
+export class Child extends model<TChild>() {}
+export class Root extends model<TRoot>() {}
 export async function exercise() {
   const child = new Child({ value: 1 });
   const root = new Root({ child });

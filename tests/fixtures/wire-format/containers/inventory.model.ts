@@ -1,6 +1,5 @@
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Discriminator } from '@exprtlabs/golem/tags';
-import { TInventoryBaseModel } from './inventory.model.generated.js';
 
 export type TInventory = IModel<{
   names: string[];
@@ -13,4 +12,4 @@ export type TInventory = IModel<{
   memo?: string;
 }, { allowAny: true }>;
 
-export class Inventory extends TInventoryBaseModel {}
+export class Inventory extends model<TInventory>() {}

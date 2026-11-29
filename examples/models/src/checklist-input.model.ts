@@ -1,13 +1,12 @@
 // #region nested-field-errors
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type { MinLength } from '@exprtlabs/golem/tags';
 import { getValidator, validateInstance } from '@exprtlabs/golem/validation';
-import { TChecklistInputBaseModel } from './checklist-input.model.generated.js';
 
 export type TChecklistInput = IModel<{
   items: Array<{ label: string & MinLength<3> }>;
 }>;
-export class ChecklistInput extends TChecklistInputBaseModel {}
+export class ChecklistInput extends model<TChecklistInput>() {}
 
 export async function checkChecklistInput() {
   const checklist = new ChecklistInput({ items: [{ label: 'x' }] });

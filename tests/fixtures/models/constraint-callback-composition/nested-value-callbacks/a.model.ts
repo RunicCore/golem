@@ -1,5 +1,4 @@
-import type { IModel } from '@exprtlabs/golem/model';
-import { TABaseModel, type TAFields } from './a.model.generated.js';
+import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 import type { Contains, IfThenElse, Not, OneOf, TValidation } from '@exprtlabs/golem/tags';
 import { nestedPositive, nonEmpty, positive } from './predicates.js';
 
@@ -11,6 +10,6 @@ export type TA = IModel<{
   conditional?: { kind?: string; value?: number } & IfThenElse<{ kind: 'number' }, { value: number & TValidation<typeof positive> }, { kind: 'text' }>;
 }, { allowAny: true }>;
 
-export class A extends TABaseModel {
-  constructor(values: Partial<TAFields> = {}) { super(values); }
+export class A extends model<TA>() {
+  constructor(values: Partial<ModelInit<TA>> = {}) { super(values); }
 }
