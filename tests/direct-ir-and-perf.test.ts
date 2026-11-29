@@ -349,3 +349,58 @@ test('7. Benchmark stability guard: MAX_CONTROL_SPREAD is 0.10 and parseRunArgum
   assert.deepEqual(parseRunArguments(['--force']), { force: true });
   assert.deepEqual(parseRunArguments([]), {});
 });
+
+test('8. Direct IR delegates array/object constraints on union and reference descriptors to lower.ts', async () => {
+  const unionArrayDescriptor: ModelTypeDescriptor = {
+    kind: 'union',
+    variants: [
+      { kind: 'array', item: { kind: 'string' } },
+      { kind: 'array', item: { kind: 'number' } },
+    ],
+    constraints: [{ kind: 'minItems', value: 1 }],
+  };
+  const baseDescriptor: ModelTypeDescriptor = {
+    kind: 'object',
+    properties: { a: { kind: 'string' } },
+    required: [],
+    additionalProperties: true,
+  };
+  const minPropsModelDescriptor: ModelTypeDescriptor = {
+    kind: 'object',
+    properties: {
+      x: {
+        kind: 'reference',
+        name: 'TBase',
+        constraints: [{ kind: 'minProperties', value: 1 }],
+      },
+    },
+    required: ['x'],
+    additionalProperties: false,
+  };
+
+  const graph = createSchemaGraph({
+    UnionArray: unionArrayDescriptor,
+    TBase: baseDescriptor,
+    MinPropsModel: minPropsModelDescriptor,
+  });
+  graph.seal();
+
+  const compiled = compileDescriptors(
+    { graphs: [graph], defaultValidation: true },
+    { unknownFormats: 'error', language: 'ts', fastPath: 'all', specifiers: { values: { 'validation-runtime': runtimeModule } } },
+  );
+  assert.deepEqual(compiled.diagnostics.filter(d => d.severity === GolemDiagnosticSeverity.Error), []);
+
+  const fns = await loadCompiledValidators(compiled.source, compiled.exports);
+  const unionArrayNode = graph.nodeFor(unionArrayDescriptor, 'UnionArray');
+  const minPropsNode = graph.nodeFor(minPropsModelDescriptor, 'MinPropsModel');
+  assert.ok(unionArrayNode);
+  assert.ok(minPropsNode);
+
+  assert.ok(fns[unionArrayNode.codecId]([], true).length > 0, 'expected [] to be rejected by MinItems<1>');
+  assert.deepEqual(fns[unionArrayNode.codecId](['a'], true), []);
+  assert.deepEqual(fns[unionArrayNode.codecId]([1], true), []);
+
+  assert.ok(fns[minPropsNode.codecId]({ x: {} }, true).length > 0, 'expected { x: {} } to be rejected by MinProperties<1>');
+  assert.deepEqual(fns[minPropsNode.codecId]({ x: { a: 'x' } }, true), []);
+});

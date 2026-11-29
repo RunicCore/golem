@@ -294,7 +294,7 @@ function emitRemappedModelOutput(
   const transpileOptions: ts.CompilerOptions = {
     ...Object.fromEntries(kept),
     ...EMIT_OPTIONS,
-    module: ts.ModuleKind.ESNext,
+    module: compilerOptions.module === ts.ModuleKind.CommonJS ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext,
     sourceMap: true,
     inlineSourceMap: false,
     inlineSources: false,

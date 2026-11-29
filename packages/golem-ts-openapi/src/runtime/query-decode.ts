@@ -51,7 +51,10 @@ function decodeQueryItems(values: readonly unknown[], shape: QueryFieldShape): u
       const decoded = decodeQueryScalar(entry, item);
       return decoded === NOT_DECODED ? entry : decoded;
     }
-    if (item.properties && typeof entry === 'object' && entry !== null && !Array.isArray(entry)) {
+    if (Array.isArray(entry)) {
+      return decodeQueryField(entry, item);
+    }
+    if (item.properties && typeof entry === 'object' && entry !== null) {
       return decodeQueryField(entry, item);
     }
     return entry;

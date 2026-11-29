@@ -131,7 +131,7 @@ export interface CodecRuntimeOptions {
   /** The name a class model's rejection of a non-object input carries (`<Name> expected an object.`); a node with no name keeps its text. */
   readonly modelClassName?: (node: SchemaNode) => string | undefined;
   /** The class an instance of the model `name` is tested against in a union, when the module binds it. */
-  readonly nestedBase?: (name: string) => Code | undefined;
+  readonly nestedBase?: (name: string, className?: string) => Code | undefined;
   readonly nestedImportedSerde?: (id: string) => NestedImportedSerde | undefined;
   /** The name of the wire stringify that the companion of a sibling codec exports; without it, `wireStringifyExportName`. */
   readonly siblingWireName?: (codecId: string) => Code;
@@ -1311,7 +1311,7 @@ function writerLocals(ctx: EmitCtx): number {
 function variantClassName(variant: ModelTypeDescriptor, ctx: EmitCtx, direction: VariantPick['direction']): Code | undefined {
   if (variant.kind !== 'reference') return undefined;
   const node = ctx.graph.nodeFor(variant);
-  const base = node ? (ctx.nestedBase?.(node.codecId) ?? ctx.nestedBase?.(node.name)) : ctx.nestedBase?.(variant.name);
+  const base = node ? (ctx.nestedBase?.(node.codecId, variant.className) ?? ctx.nestedBase?.(node.name, variant.className)) : ctx.nestedBase?.(variant.name, variant.className);
   if (shouldConstructNested(variant, ctx)) return base ?? ctx.nestedConstruct?.(node?.codecId ?? variant.name, variant.className);
   // A model of this module that a writer receives as an instance is told by its generated base class; a decoder and a wire write see plain data and have none.
   return direction === 'encode' && !ctx.wireIdentity && !variant.projection ? base : undefined;

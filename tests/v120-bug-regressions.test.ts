@@ -430,3 +430,10 @@ test('Bug 10: validateInstance avoids prototype leakage on absent optional field
   parent.optionalChild = box;
   assert.deepEqual(await validateInstance(parent), []);
 });
+
+test('Bug 1 (nested arrays): decodeQueryField decodes nested arrays recursively', () => {
+  assert.deepEqual(
+    decodeQueryField([['1', '2']], { types: [], item: { types: [], item: { types: ['number'] } } }),
+    [[1, 2]],
+  );
+});

@@ -196,6 +196,18 @@ function canLowerDirectly(
       if (wire !== undefined) return canLowerDirectly(wire, 'wire', seen);
     }
     if (!constraintsAreDirect(descriptor.constraints)) return false;
+    if (descriptor.constraints !== undefined) {
+      for (const c of descriptor.constraints) {
+        if ((c.kind === 'minItems' || c.kind === 'maxItems' || c.kind === 'uniqueItems')
+          && descriptor.kind !== 'array' && descriptor.kind !== 'tuple') {
+          return false;
+        }
+        if ((c.kind === 'minProperties' || c.kind === 'maxProperties' || c.kind === 'dependentRequired')
+          && descriptor.kind !== 'object') {
+          return false;
+        }
+      }
+    }
     switch (descriptor.kind) {
       case 'any':
       case 'unknown':
@@ -506,9 +518,12 @@ export function lowerDescriptors(
       : rewritten);
   }
 
-  // Promote every direct root transitively referenced by `fallbackRoots` into `fallbackRoots` so `lower()` sees its full schema/evaluation.
+  // Promote every direct root transitively referenced by `fallbackRoots` or `extraResources` into `fallbackRoots` so `lower()` sees its full schema/evaluation.
   const fallbackRefs = new Set<string>();
   for (const schema of fallbackRoots.values()) {
+    collectRawRefs(schema, fallbackRefs);
+  }
+  for (const schema of input.extraResources?.values() ?? []) {
     collectRawRefs(schema, fallbackRefs);
   }
   const queue = [...fallbackRefs];
@@ -690,6 +705,7 @@ export function lowerDescriptors(
                 name: descriptor.typeName,
                 path: descriptor.classRef.path,
                 from: importIndex(entry),
+                ...(valid !== undefined && isRuntimeFunction(valid) ? { valid } : {}),
               });
             }
           }
@@ -937,7 +953,10 @@ export function lowerDescriptors(
           case 'exclusiveMinimum': exclusiveMinimum = c.value; break;
           case 'maximum': maximum = c.value; break;
           case 'exclusiveMaximum': exclusiveMaximum = c.value; break;
-          case 'multipleOf': if (c.value > 0) multipleOf = c.value; break;
+          case 'multipleOf':
+            if (Number.isFinite(c.value) && c.value > 0) multipleOf = c.value;
+            else report(VALIDATE_UNSUPPORTED_KEYWORD, GolemDiagnosticSeverity.Error, resource, 'the value of multipleOf is not valid: expected a finite number above 0');
+            break;
           case 'format': format = c.value; break;
           case 'enum': enumValues = c.values; break;
           case 'integer':

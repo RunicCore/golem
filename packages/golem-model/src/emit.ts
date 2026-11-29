@@ -1756,10 +1756,13 @@ function emitCodecSection(context: EmitContext): CodecSection {
       ...(context.codecData ? { codecData: context.codecData } : {}),
       serde: serdeResolver(context),
       nestedConstruct,
-      nestedBase: (name: string): Code | undefined => {
+      nestedBase: (name: string, className?: string): Code | undefined => {
         const node = [...schemaGraph.nodes.values()].find((item) => item.codecId === name || item.name === name);
         if (!node) return undefined;
         const short = sourceName(node);
+        if (className !== undefined && context.linkedByName.get(short)?.includes(className) && (context.linkedByName.get(short)?.length ?? 0) > 1) {
+          return undefined;
+        }
         if (context.fileLocalNames.has(short) && !context.objectOnlyNames.has(short)) {
           return identifier(modelBaseExportName(node.codecId));
         }

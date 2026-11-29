@@ -59,7 +59,7 @@ function portable(root: string, filename: string): string {
 
 // Codec keys
 
-const codecKeysCache = new Map<string, { readonly mtimeMs: number; readonly size: number; readonly keys: Readonly<Record<string, string>> }>();
+const codecKeysCache = new Map<string, { readonly ino: number; readonly ctimeMs: number; readonly mtimeMs: number; readonly size: number; readonly keys: Readonly<Record<string, string>> }>();
 
 /** The `<source>#<name>` keys of a project's `.golem/codec-keys.json`, absent when `golem generate` has not written it. */
 function readCodecKeysFile(filename: string): Readonly<Record<string, string>> {
@@ -74,7 +74,7 @@ function readCodecKeysFile(filename: string): Readonly<Record<string, string>> {
     throw error;
   }
   const cached = codecKeysCache.get(filename);
-  if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+  if (cached !== undefined && cached.ino === stat.ino && cached.ctimeMs === stat.ctimeMs && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
     return cached.keys;
   }
   let text: string;
@@ -99,7 +99,7 @@ function readCodecKeysFile(filename: string): Readonly<Record<string, string>> {
     throw new Error(`${displayPath(filename)} is not a golem codec key file; run golem generate.`);
   }
   const validated = keys as Readonly<Record<string, string>>;
-  codecKeysCache.set(filename, { mtimeMs: stat.mtimeMs, size: stat.size, keys: validated });
+  codecKeysCache.set(filename, { ino: stat.ino, ctimeMs: stat.ctimeMs, mtimeMs: stat.mtimeMs, size: stat.size, keys: validated });
   return validated;
 }
 
