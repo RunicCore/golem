@@ -260,9 +260,9 @@ function echoOperation(factory: unknown, name: string): Operation {
   }) as Operation;
 }
 
-/** The one validators module of an SDK: its models and its operations share it. */
+/** The split validator modules of an SDK under `validators/`. */
 function sdkValidatorArtifacts(artifacts: readonly { readonly path: string; readonly content: string }[]): readonly { readonly path: string; readonly content: string }[] {
-  return artifacts.filter((artifact) => path.basename(artifact.path) === 'validators.generated.ts');
+  return artifacts.filter((artifact) => artifact.path.includes(`${path.sep}validators${path.sep}`) && artifact.path.endsWith('.generated.ts'));
 }
 
 test('a direct operation entrypoint loads only its generated closure', async t => {
@@ -301,9 +301,10 @@ test('a direct operation entrypoint loads only its generated closure', async t =
   const operationInputs = Object.keys(operationBundle.metafile.inputs).map(value => value.replaceAll('\\', '/'));
   const operationInputSet = operationInputs.join('\n');
   assert.ok(operationInputs.some(value => value.endsWith('/operations/echoTree.js')));
-  assert.ok(operationInputs.some(value => value.endsWith('/validators.generated.js')));
+  assert.ok(operationInputs.some(value => value.endsWith('/validators/echoTree.generated.js')));
   assert.doesNotMatch(operationInputSet, /\/src\/dist\/(?:client|models|schemas)\.js(?:\s|$)/);
   assert.doesNotMatch(operationInputSet, /\/operations\/getOther\.js(?:\s|$)/);
+  assert.doesNotMatch(operationInputSet, /\/validators\/getOther\.generated\.js(?:\s|$)/);
 });
 
 test('directional resource aliases never shadow another exact resource ID in generated operations', async t => {
@@ -361,7 +362,7 @@ test('10 and 100 operations share one validators module and the generated source
     const operationArtifacts = result.artifacts.filter(artifact => artifact.path.includes(`${path.sep}operations${path.sep}`)
       && artifact.path.endsWith('.ts'));
     assert.equal(operationArtifacts.length, count);
-    assert.equal(sdkValidatorArtifacts(result.artifacts).length, 1, 'one validators module');
+    assert.equal(sdkValidatorArtifacts(result.artifacts).length, count + 1, 'one shared plus one per-operation validators module');
     // Only the size of the emitted source shows that it grows in proportion to the operations.
     sizes.push(result.artifacts.reduce((total, artifact) => total + Buffer.byteLength(artifact.content), 0));
   }
@@ -443,7 +444,7 @@ test('the SDK validators module exports one named function per root and no recor
   const result = writeGeneratedSdk(writeSdk, contextDocument('alpha'), { output: source, name: 'Context', profile: { validation: true } });
   assert.equal(sdkValidatorArtifacts(result.artifacts).length, 1);
   compileGeneratedSdk(source, [], STRICT_OPTIONS);
-  const module = requireRecord(await import(pathToFileURL(path.join(source, 'dist/validators.generated.js')).href), 'validators module');
+  const module = requireRecord(await import(pathToFileURL(path.join(source, 'dist/validators/putEnvelope.generated.js')).href), 'validators module');
   // The operation roots get no fast check; the model of this document converts nothing, so no group reads its root and the module holds none.
   assert.deepEqual(Object.keys(module).map(name => name.replace(/_[0-9a-f]{8}$/, '_<hash>')).sort(), [
     'validate_putEnvelope_input',

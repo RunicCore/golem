@@ -96,14 +96,17 @@ function compileValidatedSdk(output: string): string {
   return outDir;
 }
 
-test('a validating OpenAPI SDK emits one validators module and records the profile in its manifest', () => {
+test('a validating OpenAPI SDK emits split validator modules and records the profile in its manifest', () => {
   const result = writeSdk(validatedDocument(), {
     output: path.join(tmpdir(), 'validators-profile'),
     name: 'Validated',
     profile,
   });
   const names = artifactBasenames(result.artifacts);
-  assert.equal(names.includes('validators.generated.ts'), true);
+  assert.equal(names.includes('validators.generated.ts'), false);
+  assert.equal(result.artifacts.some(item => item.path.endsWith('/validators/_shared.generated.ts')), true);
+  assert.equal(result.artifacts.some(item => item.path.endsWith('/validators/createTask.generated.ts')), true);
+  assert.equal(result.artifacts.some(item => item.path.endsWith('/validators/getTask.generated.ts')), true);
   const manifest = JSON.parse(result.artifacts.find(item => item.path.endsWith('/model-manifest.json'))?.content ?? '{}') as {
     profile?: { allowAny?: boolean };
   };
@@ -144,10 +147,13 @@ test('SDK operations accept a valid body and reject an invalid one through the c
     profile,
   });
   const compiled = compileValidatedSdk(output);
-  const generatedCode = readFileSync(path.join(output, 'validators.generated.ts'), 'utf8');
-  // protects: security: generated validators contain no eval or new Function (CSP-safe, no dynamic code)
-  assert.doesNotMatch(generatedCode, /new\s+Function|\beval\s*\(/);
-  assert.ok(result.artifacts.some(item => item.path === path.join(output, 'validators.generated.ts')), 'the SDK carries one validators module');
+  const validatorFiles = ['_shared.generated.ts', 'createTask.generated.ts', 'getTask.generated.ts'];
+  for (const file of validatorFiles) {
+    const generatedCode = readFileSync(path.join(output, 'validators', file), 'utf8');
+    // protects: security: generated validators contain no eval or new Function (CSP-safe, no dynamic code)
+    assert.doesNotMatch(generatedCode, /new\s+Function|\beval\s*\(/);
+    assert.ok(result.artifacts.some(item => item.path === path.join(output, 'validators', file)), `the SDK carries validators/${file}`);
+  }
 
   const task = { id: 'task-1', when: '2025-01-02T03:04:05Z', child: { id: 'child-1' }, labels: ['one'] };
 
@@ -275,7 +281,7 @@ test('a model used in a request and a response with a readOnly field gets two va
   const compiled = compileValidatedSdk(output);
 
   type OperationValidator = (value: unknown, all: boolean) => readonly { readonly code: string; readonly path: readonly unknown[] }[];
-  const validators = await import(pathToFileURL(path.join(compiled, 'validators.generated.js')).href) as Record<string, OperationValidator>;
+  const validators = await import(pathToFileURL(path.join(compiled, 'validators/createItem.generated.js')).href) as Record<string, OperationValidator>;
   assert.ok(typeof validators.validate_createItem_input === 'function' && typeof validators.validate_createItem_response_201_application_json === 'function');
   // The request and the response plane of the model are separate roots as well; the operation roots differ from them.
   assert.notEqual(validators.validate_createItem_input, validators.validate_createItem_response_201_application_json);
@@ -301,7 +307,7 @@ test('a model that only an operation response reads is checked by the response v
     },
     components: { schemas: { Item: { type: 'object', required: ['code'], properties: { code: { type: 'string', pattern } } } } },
   }, { output: path.join(tmpdir(), 'validators-shared-checks'), name: 'Shared', profile });
-  const module = result.artifacts.find(item => path.basename(item.path) === 'validators.generated.ts');
+  const module = result.artifacts.find(item => item.path.endsWith('/validators/getItem.generated.ts'));
   assert.ok(module);
   const validators = exportsOf(module.content) as Record<string, (value: unknown, validate: true) => { code: string; pattern?: string; path: unknown[] }[]>;
   const validateResponse = validators.validate_getItem_response_200_application_json!;
@@ -314,7 +320,7 @@ test('a model that only an operation response reads is checked by the response v
 test('a validation-off SDK writes no validators module and compiles without one', async t => {
   const output = path.join(createFixtureProject(t, 'golem-openapi-validators-off-'), 'sdk');
   const result = await generateMaterializedSdk(validatedDocument(), { output, name: 'Validated', profile: { validation: false, allowAny: false } });
-  assert.equal(result.artifacts.some(item => item.path.endsWith('validators.generated.ts')), false);
+  assert.equal(result.artifacts.some(item => item.path.includes('/validators/') && item.path.endsWith('.generated.ts')), false);
   compileValidatedSdk(output);
 });
 

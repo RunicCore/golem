@@ -618,7 +618,7 @@ test('literal example and default $ref values are not treated as schema referenc
       name: 'LiteralRef',
       profile: { validation: true },
     });
-    assert.ok(result.artifacts.some((artifact) => artifact.path.endsWith('/validators.generated.ts') && artifact.content.includes('export function validate_putX_input(')));
+    assert.ok(result.artifacts.some((artifact) => artifact.path.endsWith('/validators/putX.generated.ts') && artifact.content.includes('export function validate_putX_input(')));
     compileGeneratedSdk(output, []);
     const Client = await loadGeneratedClient(output, 'LiteralRef');
     const client = new Client({

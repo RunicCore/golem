@@ -103,6 +103,18 @@ function isCommonJsOnlyForm(compiler: typeof ts, node: ts.Node): boolean {
     || compiler.isExportAssignment(node) && node.isExportEquals;
 }
 
+/**
+ * Whether `node` or any descendant holds a syntax form that core `RewriteScanner` can rewrite or diagnose:
+ * a call with type arguments (`parse<T>(...)`, `model<T>()`, `parse?.<T>(...)`), an instantiation expression
+ * (`parse<T>` as a value), or a named class with a heritage clause (`class Task extends ...`).
+ */
+export function hasCoreRewriteSyntax(compiler: typeof ts, node: ts.Node): boolean {
+  if (compiler.isCallExpression(node) && (node.typeArguments?.length ?? 0) > 0) return true;
+  if (compiler.isExpressionWithTypeArguments(node) && (node.typeArguments?.length ?? 0) > 0) return true;
+  if (compiler.isClassDeclaration(node) && node.name !== undefined && (node.heritageClauses?.length ?? 0) > 0) return true;
+  return compiler.forEachChild(node, (child) => hasCoreRewriteSyntax(compiler, child) || undefined) === true;
+}
+
 /** The 1-based line of `position` in `text`; with `map`, the line of the original file that the line maps to, or undefined when it maps to none. */
 export function lineAt(text: string, position: number, map: SourceMapV3 | undefined): number | undefined {
   const { line } = lineOf(lineStarts(text), position);
@@ -256,7 +268,16 @@ class ScanningProject {
   /** The scan of a file with the host's `text`, and its errors; undefined when the file is no rewrite candidate. */
   private scan(filename: string, text: string): { readonly file: string; readonly scanned: FileScanResult; readonly errors: readonly GolemDiagnostic[] } | undefined {
     const file = this.compiler.canonicalFilename(filename);
-    const { scanner } = this.holds(file, withoutByteOrderMark(text));
+    const stripped = withoutByteOrderMark(text);
+    if (this.compiler.participants.length === 0) {
+      if (!stripped.includes('<') && !(stripped.includes('class') && stripped.includes('extends'))) return undefined;
+      const held = this.opened !== undefined && !this.stale ? this.opened.program.getSourceFile(file) : undefined;
+      if (held === undefined || held.text !== stripped) {
+        const parsed = this.session.parseSourceFile(file, stripped);
+        if (!hasCoreRewriteSyntax(this.compiler.ts, parsed)) return undefined;
+      }
+    }
+    const { scanner } = this.holds(file, stripped);
     const scanned = scanner.scanFile(file);
     return scanned && { file, scanned, errors: scanned.diagnostics.filter((diagnostic) => diagnostic.severity === GolemDiagnosticSeverity.Error) };
   }

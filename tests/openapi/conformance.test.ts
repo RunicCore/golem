@@ -459,7 +459,7 @@ test('generation is deterministic', async (t) => {
   const second = writeSdkFiles(document, { output, name: 'ExamplePayments', profile });
   assert.deepEqual(second.artifacts, first.artifacts, 'repeated generation from the same document produces identical artifacts');
   writeSdk(document, { output, name: 'ExamplePayments' });
-  assert.ok(fs.existsSync(path.join(output, 'validators.generated.ts')));
+  assert.ok(fs.existsSync(path.join(output, 'validators')) && fs.readdirSync(path.join(output, 'validators')).some(file => file.endsWith('.generated.ts')));
   assert.ok(fs.existsSync(path.join(output, 'input-schemas.ts')));
   assert.ok(fs.existsSync(path.join(output, 'output-schemas.ts')));
   const manifestText = fs.readFileSync(path.join(output, 'model-manifest.json'), 'utf8');

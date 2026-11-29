@@ -59,13 +59,32 @@ function portable(root: string, filename: string): string {
 
 // Codec keys
 
+const codecKeysCache = new Map<string, { readonly mtimeMs: number; readonly size: number; readonly keys: Readonly<Record<string, string>> }>();
+
 /** The `<source>#<name>` keys of a project's `.golem/codec-keys.json`, absent when `golem generate` has not written it. */
 function readCodecKeysFile(filename: string): Readonly<Record<string, string>> {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filename);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      codecKeysCache.delete(filename);
+      return {};
+    }
+    throw error;
+  }
+  const cached = codecKeysCache.get(filename);
+  if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.keys;
+  }
   let text: string;
   try {
     text = fs.readFileSync(filename, 'utf8');
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return {};
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      codecKeysCache.delete(filename);
+      return {};
+    }
     throw error;
   }
   let parsed: unknown;
@@ -76,9 +95,12 @@ function readCodecKeysFile(filename: string): Readonly<Record<string, string>> {
   }
   const keys = isRecord(parsed) && parsed.version === 1 ? parsed.keys : undefined;
   if (!isRecord(keys) || !Object.values(keys).every((id) => typeof id === 'string')) {
+    codecKeysCache.delete(filename);
     throw new Error(`${displayPath(filename)} is not a golem codec key file; run golem generate.`);
   }
-  return keys as Readonly<Record<string, string>>;
+  const validated = keys as Readonly<Record<string, string>>;
+  codecKeysCache.set(filename, { mtimeMs: stat.mtimeMs, size: stat.size, keys: validated });
+  return validated;
 }
 
 /** The codec id of every declaration a rewrite can name, from the project's `.golem/codec-keys.json`. */

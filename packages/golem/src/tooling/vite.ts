@@ -111,6 +111,10 @@ export function golem(options: GolemHostOptions = {}): Plugin {
   const release = (): void => {
     clearTimeout(reloadTimer);
     reloadTimer = undefined;
+    dependenciesOf.clear();
+    dependents.clear();
+    digests.clear();
+    failed.clear();
     const closing = opening;
     opening = undefined;
     project = undefined;

@@ -12,12 +12,13 @@ import { workspaceLinkedProject, writeFixture } from './support/consumer.js';
 import { until } from './support/watch-wait.js';
 import { runLines } from './support/watch-runs.js';
 
-/** A validators module: `validators.generated.ts` of an SDK, or `<name>.validators.generated.ts` of a model job. */
-const VALIDATOR_MODULE = /(?:^|\/)(?:[^/]*\.)?validators\.generated\.ts$/;
+/** A validators module: `validators/<name>.generated.ts` of an SDK, or `<name>.validators.generated.ts` of a model job. */
+const VALIDATOR_MODULE = /(?:^|\/)(?:(?:[^/]*\.)?validators\.generated\.ts|validators\/[^/]+\.generated\.ts)$/;
 
-/** The SDK writes one validators module at its root, for its models and its operations. */
+/** The SDK writes split validator modules under `sdk/validators/`. */
 function sdkValidatorModules(root: string): string[] {
-  return fs.existsSync(path.join(root, 'sdk/validators.generated.ts')) ? ['validators.generated.ts'] : [];
+  const dir = path.join(root, 'sdk/validators');
+  return fs.existsSync(dir) ? fs.readdirSync(dir).filter(file => file.endsWith('.generated.ts')).sort() : [];
 }
 
 function fixture(t: TestContext) {
@@ -36,7 +37,7 @@ function fixture(t: TestContext) {
 test('an interrupted inventory replacement recovers and the validators stay in place', async t => {
   const setup = fixture(t);
   await runPipeline(setup.config);
-  assert.equal(sdkValidatorModules(setup.root).length, 1, 'the SDK has one validators module');
+  assert.ok(sdkValidatorModules(setup.root).length >= 1, 'the SDK has split validators modules');
   const originalInventory = fs.readFileSync(setup.inventory, 'utf8');
   setup.addProbe('first');
   const faultingFiles: OutputFiles = {
@@ -48,7 +49,7 @@ test('an interrupted inventory replacement recovers and the validators stay in p
   };
   await assert.rejects(runPipeline(setup.config, { files: faultingFiles }), /interrupted inventory replacement/);
   assert.equal(fs.readFileSync(setup.inventory, 'utf8'), originalInventory);
-  assert.equal(sdkValidatorModules(setup.root).length, 1, 'the interrupted run left the SDK validators in place');
+  assert.ok(sdkValidatorModules(setup.root).length >= 1, 'the interrupted run left the SDK validators in place');
   const recovered = await runPipeline(setup.config);
   await runPipeline(setup.config, { check: true });
   const files: Record<string, unknown> = JSON.parse(fs.readFileSync(setup.inventory, 'utf8')).files;
@@ -62,8 +63,8 @@ test('an interrupted inventory replacement recovers and the validators stay in p
   const validatorsOf = (inventory: string) => Object.keys((JSON.parse(inventory) as { files: Record<string, unknown> }).files)
     .filter(filename => VALIDATOR_MODULE.test(filename));
   assert.deepEqual(new Set(validators), new Set(validatorsOf(originalInventory)), 'recovery inventories exactly the validator modules of the first run');
-  assert.ok(validators.includes('sdk/validators.generated.ts'), 'the SDK validators are inventoried');
-  assert.ok(validators.some(filename => filename.startsWith('src/')), 'frontend validators are inventoried');
+  assert.ok(validators.some(filename => filename.startsWith('sdk/validators/')), 'the SDK validators are inventoried');
+  assert.ok(validators.some(filename => filename.startsWith('.golem/models/')), 'frontend validators are inventoried');
   for (const filename of validators) assert.equal(fs.existsSync(path.join(setup.root, filename)), true, filename);
 });
 
@@ -86,7 +87,7 @@ test('watch regenerates SDK then frontend without output loops', async t => {
   await untilRun(1);
   setup.addProbe('first');
   await untilRun(2);
-  assert.equal(sdkValidatorModules(setup.root).length, 1);
+  assert.ok(sdkValidatorModules(setup.root).length >= 1);
   await runPipeline(setup.config, { check: true });
   const before = fs.statSync(setup.inventory).mtimeMs;
   await runPipeline(setup.config, { check: true });
@@ -94,5 +95,5 @@ test('watch regenerates SDK then frontend without output loops', async t => {
   // The next source edit is the observation point: an output-triggered run would precede its single run.
   setup.addProbe('probe');
   await untilRun(3);
-  assert.match(fs.readFileSync(path.join(setup.root, 'src/cart.model.generated.ts'), 'utf8'), /probe/);
+  assert.match(fs.readFileSync(path.join(setup.root, '.golem/models/src/cart.model.generated.ts'), 'utf8'), /probe/);
 });

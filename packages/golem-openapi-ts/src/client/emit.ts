@@ -1,6 +1,6 @@
 import type { EmissionPlan } from '../emission-plan.js';
 import { mediaFraming } from '../emission-plan.js';
-import type { SchemaPlace, SdkValidatorsInput } from '@exprtlabs/golem/internal/validation-plan';
+import type { SchemaPlace, SplitSdkValidatorsInput } from '@exprtlabs/golem/internal/validation-plan';
 import { asRecord, escapeJsonPointerToken, isJsonObject, objectEntries } from '../json.js';
 import { componentPlace, type OriginLocator } from '../origin.js';
 import { assertNever, identifier, NameScope, statusKey } from '@exprtlabs/golem/internal/generator-support';
@@ -731,8 +731,8 @@ type OperationValidationBundle = ReturnType<typeof buildOperationValidationSchem
 export interface OperationValidationSchemas {
   /** The validation schema bundle of each operation, by operation name. */
   readonly bundles: ReadonlyMap<string, OperationValidationBundle>;
-  /** The roots and resources of each operation, for `compileSdkValidators`. */
-  readonly operations: SdkValidatorsInput['operations'];
+  /** The roots and resources of each operation, for `compileSplitSdkValidators`. */
+  readonly operations: SplitSdkValidatorsInput['operations'];
   /** Where a diagnostic about an operation schema belongs in the user's document. */
   readonly locate: (resource: string, pointer: string) => SchemaPlace | undefined;
 }
@@ -759,7 +759,7 @@ export function buildOperationValidationSchemas(
   const sources = new Map(operations.map((operation) => [operation.name, operationSourceSchemas(operation, document)] as const));
   return {
     bundles,
-    operations: list.map((bundle) => ({ roots: bundle.roots, resources: bundle.schemas })),
+    operations: list.map((bundle) => ({ name: bundle.operationName, roots: bundle.roots, resources: bundle.schemas })),
     locate: (resource, pointer) => {
       const component = componentNames.get(resource);
       if (component !== undefined) return componentPlace(locate, component, pointer);

@@ -1,6 +1,6 @@
 import { copyFixtureFile, createFixtureProject, fileFixtureScope, onceShared } from '../fixture-project.js';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -941,7 +941,9 @@ const MODEL_VALIDATOR = /^validate_(\w+?)_[0-9a-f]{8}(?:_wire|_model_only|_wire_
 
 /** The model roots of the generated validators module, each with its validator and its fast check (`is_X`, when it has one). */
 async function modelValidatorRoots(built: Built, row: Row) {
-  const validators = requireRecord(await import(pathToFileURL(path.join(built.output, 'dist/validators.generated.js')).href), `generated ${row.shape} validators`);
+  const sharedPath = path.join(built.output, 'dist/validators/_shared.generated.js');
+  if (!existsSync(sharedPath)) return [];
+  const validators = requireRecord(await import(pathToFileURL(sharedPath).href), `generated ${row.shape} validators`);
   return Object.keys(validators).flatMap(name => {
     const match = MODEL_VALIDATOR.exec(name);
     if (match === null) return [];

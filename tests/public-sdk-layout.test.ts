@@ -63,8 +63,8 @@ test('the public SDK layout generated from a fixture document matches the frozen
     const sdk = path.join(createFixtureProject(t, `golem-sdk-layout-${name}-`), 'sdk');
     writeGeneratedArtifacts(writeSdk(document, { output: sdk, name: 'Payments', ...generatorSettings<{ readonly mobx?: boolean; readonly validation: boolean }>(profile), mode, codecsFile: path.resolve(sdk, 'codecs.generated.ts') }).artifacts);
     actual[name] = publicLayout(sdk);
-    // A standalone SDK carries its validators module at its root (internal: the layout lists index.ts and the operations); a golem-mode SDK compiles them in the models job.
-    assert.equal(fs.existsSync(path.join(sdk, 'validators.generated.ts')), ownValidators, name);
+    // A standalone SDK carries its split validator modules under validators/ (internal: the layout lists index.ts and the operations); a golem-mode SDK compiles them in the models job.
+    assert.equal(fs.existsSync(path.join(sdk, 'validators')), ownValidators, name);
   }
   assert.deepEqual(actual, expected, `Public SDK layout changed. If intended (major release), replace tests/fixtures/public-sdk-layout.json with:\n${JSON.stringify(actual, null, 2)}`);
 });

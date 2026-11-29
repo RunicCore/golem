@@ -307,7 +307,7 @@ test('an OpenAPI format golem does not check stops generation by default, and un
   );
   assert.match((stopped.diagnostics ?? [])[0]?.message ?? '', /the format "money" is not implemented, so golem cannot check it\./);
   const warned = writeSdk(document, { output, name: 'Ledger', profile: { validation: true, unknownFormats: 'warn' } });
-  assert.ok(warned.artifacts.some(artifact => artifact.path === path.join(output, 'validators.generated.ts')), 'the warned run writes the SDK validators');
+  assert.ok(warned.artifacts.some(artifact => artifact.path === path.join(output, 'validators/credit.generated.ts')), 'the warned run writes the SDK validators');
   assert.ok((warned.diagnostics ?? []).some(entry => entry.code === 'VALIDATE_UNKNOWN_FORMAT' && entry.severity === GolemDiagnosticSeverity.Warning));
 });
 
@@ -328,7 +328,7 @@ test('an unknown format in an inline operation schema is reported with the opera
   assert.deepEqual(errors.map(entry => entry.severity), [GolemDiagnosticSeverity.Error]);
   assert.match(errors[0].message, /^operation "credit" at \/input\/properties\/body\/format: /);
   const warned = writeSdk(document, { output, name: 'Ledger', profile: { validation: true, unknownFormats: 'warn' } });
-  assert.ok(warned.artifacts.some(artifact => artifact.path === path.join(output, 'validators.generated.ts')), 'the warned run writes the SDK validators');
+  assert.ok(warned.artifacts.some(artifact => artifact.path === path.join(output, 'validators/credit.generated.ts')), 'the warned run writes the SDK validators');
   assert.ok((warned.diagnostics ?? []).some(entry => entry.code === 'VALIDATE_UNKNOWN_FORMAT' && entry.severity === GolemDiagnosticSeverity.Warning));
 });
 
@@ -398,7 +398,7 @@ test('a sanity SDK compiles its validators without value limits, records sanity 
   payload.properties.name = { type: 'string', minLength: 3 };
   writeGeneratedSdk(writeSdk, document, { output, name: 'Engine', profile: { validation: 'sanity' } });
   compileGeneratedSdk(output, []);
-  const validators = fs.readFileSync(path.join(output, 'validators.generated.ts'), 'utf8');
+  const validators = fs.readdirSync(path.join(output, 'validators')).filter(file => file.endsWith('.generated.ts')).map(file => fs.readFileSync(path.join(output, 'validators', file), 'utf8')).join('\n');
   assert.equal(/codePointLength|\.length\s*</.test(validators), false, 'the validators module holds no length check');
   const manifest = JSON.parse(fs.readFileSync(path.join(output, 'model-manifest.json'), 'utf8')) as { profile: { validation: unknown } };
   assert.equal(manifest.profile.validation, 'sanity');

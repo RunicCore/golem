@@ -5,7 +5,7 @@ import { canonicalSchemaKey } from './canonical-schema-key.js';
 import { compareText, isRecord, type GolemDiagnostic, type GolemProfile } from './generator-core.js';
 import { codecShortName, type SchemaGraph, type SchemaNode } from './schema-graph.js';
 import type { JsonSchema } from './schema.js';
-import { compile, compileDescriptors, compiledGraphCodecIds, type CompileResult } from './validator-compiler/index.js';
+import { compile, compileDescriptors, compileSplit, compiledGraphCodecIds, type CompileResult } from './validator-compiler/index.js';
 import type { CompileInput, CompileOptions, SchemaPlace } from './validator-compiler/options.js';
 
 export type { SchemaPlace };
@@ -510,18 +510,41 @@ export interface SdkValidatorsInput {
   }[];
 }
 
+export interface SplitSdkValidatorsInput {
+  /** The validation plan of every model of the SDK, in one graph. */
+  readonly plan?: CodecValidationPlan;
+  /**
+   * Each named operation's roots and resources; each operation's roots compile into its own chunk
+   * while model plan roots and shared helpers compile into the shared chunk.
+   */
+  readonly operations: readonly {
+    readonly name: string;
+    readonly roots: Readonly<Record<string, unknown>>;
+    readonly resources: Readonly<Record<string, unknown>>;
+  }[];
+}
+
+export interface SplitPlanValidators {
+  /** The shared validators module (TypeScript), empty when no root or helper belongs to shared or on error. */
+  readonly shared: string;
+  /** Per-operation validators modules (TypeScript), keyed by operation name. */
+  readonly chunks: ReadonlyMap<string, string>;
+  /** Which chunk each root is exported from (`'_shared'` or operation name). */
+  readonly rootChunks: ReadonlyMap<string, string>;
+  /** The name each root is exported under, by root name; see `CompileResult.exports`. */
+  readonly exports: ReadonlyMap<string, string>;
+  /** The name each model plan root's fast check is exported under, for the roots that have one; see `CompileResult.fastExports`. */
+  readonly fastExports: ReadonlyMap<string, string>;
+  /** The names each model plan root's structure check and predicates-only pass are exported under, for the roots that have them; see `CompileResult.passExports`. */
+  readonly passExports: CompileResult['passExports'];
+  readonly diagnostics: readonly GolemDiagnostic[];
+}
+
 function sameSchema(first: unknown, second: unknown): boolean {
   return first === second || canonicalSchemaKey(first) === canonicalSchemaKey(second);
 }
 
-/**
- * Compile the roots of every model and every operation of an SDK to one validators module. A root name belongs to
- * one schema: a name that an operation root and a model root both take, or that two operations' resources take with
- * different schemas, is an error rather than a silent rename. Roots whose names only become the same identifier are
- * told apart by the compiler (`CompileResult.exports`). Every check is written once across the models and the
- * operations.
- */
-export function compileSdkValidators(input: SdkValidatorsInput, options: PlanValidatorsOptions): PlanValidators {
+function collectSdkValidatorSchemas(input: SdkValidatorsInput): { readonly roots: Map<string, unknown>; readonly resources: Map<string, unknown> } {
   const roots = new Map<string, unknown>(input.plan ? planValidationRoots(input.plan) : []);
   // A schema that several operations share is lowered once, so the comparison below finds it the same object.
   const loweredSchemas = new Map<unknown, unknown>();
@@ -547,6 +570,18 @@ export function compileSdkValidators(input: SdkValidatorsInput, options: PlanVal
   for (const name of resources.keys()) {
     if (roots.has(name)) throw new Error(`Cannot compile the SDK validators: the resource ${JSON.stringify(name)} has the name of a root.`);
   }
+  return { roots, resources };
+}
+
+/**
+ * Compile the roots of every model and every operation of an SDK to one validators module. A root name belongs to
+ * one schema: a name that an operation root and a model root both take, or that two operations' resources take with
+ * different schemas, is an error rather than a silent rename. Roots whose names only become the same identifier are
+ * told apart by the compiler (`CompileResult.exports`). Every check is written once across the models and the
+ * operations.
+ */
+export function compileSdkValidators(input: SdkValidatorsInput, options: PlanValidatorsOptions): PlanValidators {
+  const { roots, resources } = collectSdkValidatorSchemas(input);
   const locateModel = options.locateModel ?? ((name: string): SchemaPlace => ({ where: `model ${name}` }));
   // The plan's own model roots get fast checks; the operation validators do not.
   return compileValidatorRoots(roots, resources, {
@@ -556,6 +591,60 @@ export function compileSdkValidators(input: SdkValidatorsInput, options: PlanVal
       return name === undefined ? options.locate?.(resource, pointer) : locateModel(name);
     },
   }, new Set(input.plan?.ownSchemas ?? []));
+}
+
+/**
+ * Compile the roots of every model and every named operation of an SDK into a shared validators module
+ * (`_shared`) plus one tree-shakable validators module per operation.
+ */
+export function compileSplitSdkValidators(
+  input: SplitSdkValidatorsInput,
+  options: PlanValidatorsOptions & { readonly sharedModuleSpecifier?: string },
+): SplitPlanValidators {
+  const { roots, resources } = collectSdkValidatorSchemas(input);
+  const chunkMap = new Map<string, Set<string>>();
+  for (const operation of input.operations) {
+    let names = chunkMap.get(operation.name);
+    if (names === undefined) {
+      names = new Set();
+      chunkMap.set(operation.name, names);
+    }
+    for (const name of Object.keys(operation.roots)) names.add(name);
+  }
+  const locateModel = options.locateModel ?? ((name: string): SchemaPlace => ({ where: `model ${name}` }));
+  const { shared, chunks, rootChunks, exports, fastExports, passExports, diagnostics } = compileSplit(
+    {
+      roots,
+      ...(resources.size === 0 ? {} : { resources }),
+      ...(options.validations === undefined ? {} : { validations: options.validations }),
+    },
+    chunkMap,
+    {
+      unknownFormats: options.unknownFormats,
+      documentName: options.documentName,
+      language: 'ts',
+      fastPath: new Set(input.plan?.ownSchemas ?? []),
+      sharedModuleSpecifier: options.sharedModuleSpecifier ?? './_shared.generated.js',
+      ...(options.level === undefined ? {} : { level: options.level }),
+      ...(options.emitRoots === undefined ? {} : { emitRoots: options.emitRoots }),
+      locate: (resource, pointer) => {
+        const name = input.plan?.modelNames[resource];
+        return name === undefined ? options.locate?.(resource, pointer) : locateModel(name);
+      },
+      ...(options.specifiers === undefined ? {} : { specifiers: options.specifiers }),
+    },
+  );
+  const banner = `/* Generated by ${options.owner}. Do not edit. */\n`;
+  const withBanner = (source: string): string => (source === '' ? '' : `${banner}${source}`);
+  return {
+    shared: withBanner(shared),
+    chunks: new Map([...chunks].map(([name, source]) => [name, withBanner(source)] as const)),
+    rootChunks,
+    exports,
+    fastExports,
+    passExports,
+    diagnostics,
+  };
 }
 
 export interface GraphValidatorsInput {
