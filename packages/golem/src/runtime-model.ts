@@ -8,13 +8,13 @@ export { findGeneratedModelDefinition, findGeneratedModelDefinitionForConstructo
 export {
   assertAcyclicEncodeInput, assertPropertyAcyclic, assertWireAcyclic, beginDecode, beginEncode, constructModel, convertModelField, convertModelItems,
   convertModelRecord, convertModelTupleItems, copyModelRecord, decodeCheckedInput, decodeDetachedInput, decodeGeneratedModelTrusted,
-  defineModelProperty, deserializeDate, endDecode, endEncode, isVariantObject, jsonWithDiscriminator, rejectModelObject, wireChecked,
+  defineModelProperty, deserializeDate, endDecode, endEncode, isVariantObject, jsonWithDiscriminator, nestingDepthError, rejectModelObject, wireChecked,
   requireModelObject, resolveMaxDepth, serializeDate, stripForDecode, stripForEncode, stripPlan, unknownDiscriminatorValue, withDeclaredFields, withDiscriminatorValue,
 } from './conversion.js';
 export {
   assertModelValue, createObjectCodec, fastable, isValidModelValue, modelBase, parseJson, registerIModelClass, registerModelBase, requireIModelClass, requireObjectCodec, serdeValidates,
   stringifyJsonArray, stringifyJsonBoolean, stringifyJsonNumber, stringifyJsonScalar, stringifyJsonString, validationUnavailableStub,
 } from './object-codec.js';
-export { IssueRepresentation, IssueSource } from './errors.js';
+export { IssueRepresentation, IssueSource, setIssueTranslator, translateIssues, type IssueTranslate } from './errors.js';
 export { recordOrUndefined } from './record.js';
 export { presentValue, withoutInstanceState } from './presence.js';

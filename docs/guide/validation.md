@@ -138,4 +138,45 @@ Each issue has a `code`, a `path`, a `message` and a `source`. Check `issue.code
 
 Constraints on the models of a NestJS controller reach the OpenAPI document that golem writes. Constraints in an OpenAPI document reach the generated validators and clients. The tag-to-keyword mapping is in [Model schemas](/reference/nestjs#model-schemas), and the supported keywords are in [OpenAPI support](/reference/openapi-support).
 
+## Translate messages {#translate-messages}
+
+Translate validation and input errors into your user's language with any `t(key, options)` function, such as i18next. Golem maps each issue to a field key (`<Declaration>.<field>.<code>`) and a shared key (`golem.<code>`), passes interpolation variables such as `limit`, `count`, `pattern` and `expected`, and falls back to English when a key is missing.
+
+### Browser setup
+
+Register one translator at start-up with `setIssueTranslator` from [`@exprtlabs/golem/errors`](/reference/runtime-api#errors). Every `parse`, `fromWireFormat`, `validateInstance` and `ModelValidator.validate` call formats its issues through it.
+
+<<< ../../examples/models/src/translate-messages.ts#browser-translator
+
+Pass `setIssueTranslator(undefined)` to restore the default English messages.
+
+### Server per-request translation
+
+Do not install a global translator on a multi-locale server. Catch `LibError` and pass `error.issues` and the request's translator to `translateIssues`:
+
+<<< ../../examples/models/src/translate-messages.ts#server-translator
+
+### Generate a scan file for key extractors
+
+Enable `model.issueMessages` in [`golem.yaml`](/reference/config#issue-messages) so generated validators stamp field owners (`<Declaration>.<field>`) and golem writes a scan-only TypeScript file for i18n extractors such as `i18next-cli`:
+
+```yaml
+version: 1
+model:
+  issueMessages:
+    function: t
+    output: src/i18n/issue-messages.generated.ts
+```
+
+By default, golem writes the scan file to `.golem/models/issue-messages.generated.ts`. Set `output` inside `src/` when your extractor skips dotfiles such as `.golem/`. Do not import the scan file at run time.
+
+### Precedence order
+
+Golem resolves each issue message in this order:
+
+1. Explicit messages stay unchanged: `setErrors()` external messages, `ModelValidator.messages()` overrides, `TValidation` string reasons and `extend()` rule reasons.
+2. Field key: `<Declaration>.<field>.<code>` (when `model.issueMessages` is enabled).
+3. Shared key: `golem.<code>` (with sub-keys such as `golem.tooSmall.length.inclusive` and plural `count`).
+4. Default English text.
+
 Full example: [`examples/models`](https://github.com/RunicCore/golem/tree/master/examples/models).

@@ -66,9 +66,11 @@ export interface IrArray {
   readonly uniqueItems: boolean;
 }
 
-interface IrProperty {
+export interface IrProperty {
   readonly key: string;
   readonly schema: IrSchema;
+  /** Declared `<Decl>.<field>` owner when `issueMessages` is enabled; absent otherwise. */
+  readonly owner?: string;
 }
 
 /** What `additionalProperties` does with a key that `properties` does not name. */
@@ -105,6 +107,8 @@ export interface IrObject {
   readonly propertyNames?: number;
   readonly minProperties?: number;
   readonly maxProperties?: number;
+  /** Declared model name `<Decl>` when `issueMessages` is enabled on a named root object; absent otherwise. */
+  readonly ownerPrefix?: string;
 }
 
 /** A reference: the value must pass the shared function `fn`; its issues are reported as they are. */

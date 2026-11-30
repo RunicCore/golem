@@ -4,6 +4,7 @@
  */
 
 import {
+  createTranslatedIssue,
   IssueRepresentation,
   IssueSource,
   LibError,
@@ -294,19 +295,13 @@ export function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch (cause) {
-    const message = 'The input is not valid JSON.';
-    throw new LibError(
-      LibErrorKind.InvalidJson,
-      message,
-      [{
-        code: 'invalid_json',
-        message,
-        path: [],
-        source: IssueSource.JSON,
-        representation: IssueRepresentation.Wire,
-      }],
-      { cause },
+    const issue = createTranslatedIssue(
+      { code: 'invalid_json' },
+      [],
+      IssueSource.JSON,
+      { representation: IssueRepresentation.Wire },
     );
+    throw new LibError(LibErrorKind.InvalidJson, issue.message, [issue], { cause });
   }
 }
 

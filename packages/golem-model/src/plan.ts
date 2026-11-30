@@ -1,13 +1,27 @@
 // The plan entry of golem-model (`golem.plan`): it reads the `model` block of golem.yaml and declares the models job. It is light: it imports no TypeScript, no yaml and no generator code.
 import fs from 'node:fs';
 import path from 'node:path';
-import type { GolemPlanEntry, JobFacts, ModelBoundaryValue, CodecsHostValue, GeneratorSession, GolemProfile, InputObserver, PlanContext, PlannedJob } from '@exprtlabs/golem/generator-api';
+import type { GolemPlanEntry, JobFacts, JobOutput, ModelBoundaryValue, CodecsHostValue, GeneratorSession, GolemProfile, InputObserver, PlanContext, PlannedJob } from '@exprtlabs/golem/generator-api';
 import type { Code } from '@exprtlabs/golem/internal/emitter';
 import type { SchemaGraph, SchemaNode } from '@exprtlabs/golem/internal/schema-graph';
 import { canonicalPath, checkedSuffixes, CODECS_HOST, displayPath, isInsideDirectory, isRecord, MODEL_BOUNDARY } from '@exprtlabs/golem/internal/plan-support';
 
 /** Default directory for generated model files, relative to the models job root. */
 export const DEFAULT_MODEL_OUTPUT = '.golem/models';
+
+/** Default i18n translator function name written in generated scan files. */
+export const DEFAULT_ISSUE_MESSAGES_FUNCTION = 't';
+
+/** Default filename for generated i18n scan files. */
+export const ISSUE_MESSAGES_FILENAME = 'issue-messages.generated.ts';
+
+const ISSUE_MESSAGES_FUNCTION_PATTERN = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+
+export interface IssueMessagesConfig {
+  readonly function: string;
+  readonly output: string;
+  readonly packages: readonly string[];
+}
 
 export function defaultModelOutput(root: string): string {
   return path.join(root, DEFAULT_MODEL_OUTPUT);
@@ -28,6 +42,8 @@ export interface ModelContext {
   readonly profile: GolemProfile;
   /** The `golem.yaml` default for the `exact` option of a model that sets none; omitted means `true`. */
   readonly exact?: boolean;
+  /** Optional i18n issue message stamping and scan-file generation config. */
+  readonly issueMessages?: IssueMessagesConfig;
   readonly manifestInputs?: readonly string[];
   /** The absolute output folders of the golem-mode SDK jobs in the same golem.yaml: the model job writes one codecs file for each (`sdkCodecsFile`). */
   readonly sdkOutputs?: readonly string[];
@@ -78,9 +94,57 @@ function blockOf(value: unknown): Record<string, unknown> {
   if (value === undefined || value === null) return {};
   if (!isRecord(value)) throw new TypeError('model must be an object.');
   for (const key of Object.keys(value)) {
-    if (!['sources', 'suffixes', 'output'].includes(key)) throw new Error(`Unknown model key: ${key}.`);
+    if (!['sources', 'suffixes', 'output', 'issueMessages'].includes(key)) throw new Error(`Unknown model key: ${key}.`);
   }
   return value;
+}
+
+function parseIssueMessagesConfig(
+  raw: unknown,
+  directory: string,
+  root: string,
+  modelOutput: string,
+): IssueMessagesConfig | undefined {
+  if (raw === undefined) return undefined;
+  const record: Record<string, unknown> = raw === null ? {} : (() => {
+    if (!isRecord(raw)) throw new TypeError('model.issueMessages must be an object.');
+    return raw;
+  })();
+  for (const key of Object.keys(record)) {
+    if (!['function', 'output', 'packages'].includes(key)) {
+      throw new Error(`Unknown model.issueMessages key: ${key}.`);
+    }
+  }
+  const fnName = record.function === undefined
+    ? DEFAULT_ISSUE_MESSAGES_FUNCTION
+    : nonempty(record.function, 'model.issueMessages.function').trim();
+  if (!ISSUE_MESSAGES_FUNCTION_PATTERN.test(fnName)) {
+    throw new Error(`model.issueMessages.function must be a valid JavaScript identifier or dotted member expression; got ${JSON.stringify(fnName)}.`);
+  }
+  const resolvedOutput = record.output === undefined
+    ? path.join(modelOutput, ISSUE_MESSAGES_FILENAME)
+    : canonicalPath(path.resolve(directory, nonempty(record.output, 'model.issueMessages.output')));
+  if (!isInsideDirectory(root, resolvedOutput)) {
+    throw new Error(`model.issueMessages.output ${displayPath(resolvedOutput)} must lie inside the golem.yaml folder ${displayPath(root)}.`);
+  }
+  if (fs.existsSync(resolvedOutput) && fs.statSync(resolvedOutput).isDirectory()) {
+    throw new Error('model.issueMessages.output must not be a directory.');
+  }
+  let packages: string[] = [];
+  if (record.packages !== undefined) {
+    if (!Array.isArray(record.packages)) throw new TypeError('model.issueMessages.packages must be an array.');
+    packages = record.packages.map((entry): string => {
+      const resolved = canonicalPath(path.resolve(directory, nonempty(entry, 'model.issueMessages.packages entry')));
+      if (!isInsideDirectory(root, resolved)) {
+        throw new Error(`model.issueMessages.packages entry ${displayPath(resolved)} must lie inside the golem.yaml folder ${displayPath(root)}.`);
+      }
+      return resolved;
+    });
+    if (new Set(packages).size !== packages.length) {
+      throw new Error('Duplicate model.issueMessages.packages entries.');
+    }
+  }
+  return { function: fnName, output: resolvedOutput, packages };
 }
 
 export const plan: GolemPlanEntry<ModelOptions> = {
@@ -107,17 +171,31 @@ export const plan: GolemPlanEntry<ModelOptions> = {
     }
     const sourceSuffixes = checkedSuffixes(value.suffixes, 'model.suffixes');
     const suffixes = sourceSuffixes ?? DEFAULT_MODEL_SUFFIXES;
+    const issueMessages = parseIssueMessagesConfig(value.issueMessages, directory, root, output);
     const options: ModelOptions = {
       root, directory, output, tsconfig, profile,
       ...(exact === undefined ? {} : { exact }),
       ...(sources ? { sources } : {}),
       ...(sourceSuffixes ? { suffixes: sourceSuffixes } : {}),
+      ...(issueMessages ? { issueMessages } : {}),
     };
+    const jobOutputs: JobOutput[] = [{ path: output, kind: 'folder', importedByApp: true }];
+    if (issueMessages !== undefined) {
+      const externalScanFiles = new Set<string>();
+      if (!isInsideDirectory(output, issueMessages.output)) externalScanFiles.add(issueMessages.output);
+      for (const pkgDir of issueMessages.packages) {
+        const pkgScanFile = path.join(pkgDir, ISSUE_MESSAGES_FILENAME);
+        if (!isInsideDirectory(output, pkgScanFile)) externalScanFiles.add(pkgScanFile);
+      }
+      for (const scanFile of [...externalScanFiles].sort()) {
+        jobOutputs.push({ path: scanFile, kind: 'file', importedByApp: false });
+      }
+    }
     const facts: JobFacts = {
       id: 'model',
       // The model folder is the job's own: nothing else writes in it, and the app imports its files.
-      outputs: [{ path: output, kind: 'folder', importedByApp: true }],
-      // Every generated model file lives under model.output; the job never writes outside it.
+      outputs: jobOutputs,
+      // Every generated model file lives under model.output; standalone scan files are tracked in outputs.
       ownedRoots: [output],
       scanRoots: [root],
       // A source may be a file that an earlier job writes, so the job reads it after that job. A source in the job's own output is its own to write.

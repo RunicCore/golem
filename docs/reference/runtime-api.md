@@ -213,7 +213,23 @@ import { LibError, LibErrorKind } from '@exprtlabs/golem/errors';
 
 The default `message` is golem's English text built from these fields. `messages()` overrides replace it by code.
 
-Other exports: `toIssue(issue, source, representation?)` adds the default message to a validator's issue. `snapshotIssues(issues)` freezes a list of issues. `LibErrorOptions`, `IssueDetail`, `JsonValue` and the enums `IssueSource` and `IssueRepresentation` are exported too.
+### Translating issues {#issue-translators}
+
+```ts
+import {
+  setIssueTranslator,
+  translateIssues,
+  type IssueTranslate,
+} from '@exprtlabs/golem/errors';
+```
+
+| Member | Signature | Behavior |
+| --- | --- | --- |
+| `IssueTranslate` | `(key: string, options: { readonly defaultValue: string } & Readonly<Record<string, unknown>>) => string` | Translator function shape compatible with `i18next.t`. Returning a non-string throws `TypeError`. |
+| `setIssueTranslator` | `(translate: IssueTranslate \| undefined) => void` | Sets or clears the process-wide issue translator used when issues are created. Intended for single-locale environments such as browsers ([Translate messages](/guide/validation#translate-messages)). |
+| `translateIssues` | `(issues: readonly Issue[], translate: IssueTranslate) => readonly Issue[]` | Returns a frozen copy of `issues` translated with `translate` for per-request localization on servers. Preserves `setErrors()`, `messages()`, `TValidation` string reasons and `extend()` rule reasons unchanged. |
+
+Other exports: `toIssue(issue, source, representation?)` adds the default or translated message to a validator's issue. `snapshotIssues(issues)` freezes a list of issues while preserving internal field-owner and final-message metadata. `LibErrorOptions`, `IssueDetail`, `JsonValue` and the enums `IssueSource` and `IssueRepresentation` are exported too.
 
 ## `@exprtlabs/golem/client` {#client}
 

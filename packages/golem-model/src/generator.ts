@@ -10,9 +10,11 @@ import type {
   InputObserver,
 } from '@exprtlabs/golem/generator-api';
 import { compileGraphValidators, compiledGraphRootIds, compileLevel, type CodecSchemaClosureEntry } from '@exprtlabs/golem/internal/validation-plan';
+import { compiledGraphCodecIds } from '@exprtlabs/golem/internal/validator-compiler';
 import { GolemDiagnosticSeverity, compareText, isInsideDirectory, resolveProfile, type GolemDiagnostic, type ResolvedGolemProfile } from '@exprtlabs/golem/generator-api';
 import { canonicalPath, displayPath } from '@exprtlabs/golem/internal/generator-support';
-import { CODEC_DATA_HOOK, DEFAULT_MODEL_SUFFIXES, defaultModelOutput, MODEL_BLOCK, outsideModelsRootMessage, VALIDATOR_ENHANCER_HOOK, type CodecDataParticipant, type ModelContext, type ValidatorEnhancerParticipant } from './plan.js';
+import { CODEC_DATA_HOOK, DEFAULT_MODEL_SUFFIXES, defaultModelOutput, MODEL_BLOCK, outsideModelsRootMessage, VALIDATOR_ENHANCER_HOOK, type CodecDataParticipant, type IssueMessagesConfig, type ModelContext, type ValidatorEnhancerParticipant } from './plan.js';
+import { buildModelOwners, emitIssueMessageScanFiles } from './issue-messages-emit.js';
 import { codecKeysPath } from '@exprtlabs/golem/internal/generated-paths';
 import { AmbiguousUnionConversionError, ObjectUnionDiscriminatorError, reachesRecursiveNode, siblingWireWrite, type Code, type SiblingWireWrite } from '@exprtlabs/golem/internal/emitter';
 import { emitCodecDeclarationTable, sharedShortNameIds } from '@exprtlabs/golem/internal/schema-graph';
@@ -88,6 +90,7 @@ interface NormalizedContext {
   readonly tsconfig: string | undefined;
   readonly profile: ResolvedGolemProfile;
   readonly exact: boolean | undefined;
+  readonly issueMessages: IssueMessagesConfig | undefined;
   readonly manifestInputs: readonly string[];
   readonly sdkOutputs: readonly string[];
   readonly onInput?: InputObserver;
@@ -148,6 +151,11 @@ function validateContext(context: GolemModelContext): NormalizedContext {
     tsconfig: context.tsconfig === undefined ? undefined : assertAbsolute(context.tsconfig, 'context.tsconfig'),
     profile,
     exact: context.exact,
+    issueMessages: context.issueMessages === undefined ? undefined : {
+      function: context.issueMessages.function,
+      output: assertAbsolute(context.issueMessages.output, 'context.issueMessages.output'),
+      packages: context.issueMessages.packages.map((entry) => assertAbsolute(entry, 'context.issueMessages.packages entry')),
+    },
     manifestInputs,
     sdkOutputs,
     onInput: context.onInput,
@@ -610,6 +618,10 @@ export function generate(context: GolemModelContext): GolemModelResult {
       .sort((left, right) => compareText(left.key, right.key)),
   );
   const ownSchemaIds = compiledGraphRootIds(schemaGraphs, normalized.profile.validation);
+  const compiledCodecIds = compiledGraphCodecIds(schemaGraphs, normalized.profile.validation);
+  const modelOwners = normalized.issueMessages === undefined
+    ? undefined
+    : buildModelOwners(graphSchemaPairs, compiledCodecIds);
   const tagSchemaIds = new Set(schemaEntries.map((compilation) => compilation.id));
   const validatorsOutput = join(normalized.output, 'models.validators.generated.ts');
   // A model never validates above its project, so a project that does not validate has no validators: its SDKs have no operation roots.
@@ -638,6 +650,7 @@ export function generate(context: GolemModelContext): GolemModelResult {
           ...sdkOperations.flatMap((operation) => Object.keys(operation.roots)),
         ]),
         locate: (resource) => resource.startsWith('golem:model-tag:') ? { where: FIELD_TYPE_PLACE } : undefined,
+        ...(modelOwners === undefined ? {} : { modelOwners }),
       },
     )
     : undefined;
@@ -656,6 +669,15 @@ export function generate(context: GolemModelContext): GolemModelResult {
   if (validators) {
     artifacts.push({ path: validatorsOutput, content: validators.source });
   }
+  const scanArtifacts = normalized.issueMessages === undefined
+    ? []
+    : emitIssueMessageScanFiles({
+      config: normalized.issueMessages,
+      ir: validators?.ir,
+      pairs: graphSchemaPairs,
+      compiledCodecIds,
+    });
+  artifacts.push(...scanArtifacts);
   // The file an SDK of mode golem imports for its codecs; the openapi job wrote the import and the models job owns the file.
   for (const sdk of sdks) {
     artifacts.push({ path: sdk.codecsFile, content: sdkCodecsSource(sdk, validators && { file: validatorsOutput, compiled: validators }, normalized.profile) });
@@ -695,9 +717,11 @@ export function generate(context: GolemModelContext): GolemModelResult {
 
   const ownedCompanions = new Set(sources.map((source) => canonicalFilename(companionOf(source))));
   const outputPrefix = `${canonicalFilename(normalized.output)}${sep}`;
-  // Every generated model file lives inside normalized.output.
+  const scanOutputs = new Set(scanArtifacts.map((artifact) => canonicalFilename(artifact.path)));
+  // Every generated model file lives inside normalized.output; scan files may live at a configured output path.
   const ownsCompanion = (companion: string): boolean => ownedCompanions.has(companion)
-    || companion.startsWith(outputPrefix);
+    || companion.startsWith(outputPrefix)
+    || scanOutputs.has(companion);
   using prospective = createOverlayProgram(
     programInfo,
     sources,
@@ -708,7 +732,7 @@ export function generate(context: GolemModelContext): GolemModelResult {
   // The write gate: an error in a model source or in what this job writes. Any other handwritten file is the compiler's to report.
   // Generated files in model.output (default .golem/models) may live outside a user's tsconfig rootDir (for example "src"); golem build emits them under outDir/__golem__/models.
   const isGeneratedRootDirNoise = (diagnostic: ts.Diagnostic): boolean => diagnostic.code === 6059
-    && ((diagnostic.fileName !== undefined && canonicalFilename(diagnostic.fileName).startsWith(outputPrefix))
+    && ((diagnostic.fileName !== undefined && (canonicalFilename(diagnostic.fileName).startsWith(outputPrefix) || scanOutputs.has(canonicalFilename(diagnostic.fileName))))
       || (diagnostic.text?.includes(normalized.output) ?? false));
   const diagnostics = ownDiagnostics(ts.getPreEmitDiagnostics(prospective), artifacts.map((artifact) => artifact.path).concat(sources.map(companionOf)), sources)
     .filter((diagnostic) => !isGeneratedRootDirNoise(diagnostic));

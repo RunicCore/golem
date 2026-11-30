@@ -764,6 +764,12 @@ Golem reads relative imports (`./sdk/index.js`) for this rule, and reads them th
 
 **Fix:** Rename the field to lowercase, such as `'x-request-id'` or `xrequestid`, as the [header model rules](/guide/nestjs-requests#header-models) say.
 
+### RUNM1093
+
+**Duplicate model declaration name with `model.issueMessages`.** Two compiled `IModel` or `IObject` declarations in different files share the same name while [`model.issueMessages`](/reference/config#issue-messages) is enabled. Field translation keys use `<Declaration>.<field>.<code>`, so two declarations with one name would collide in the scan file. The message names both source files.
+
+**Fix:** Rename one of the model declarations so every compiled model has a unique name.
+
 ### GOLEM_SDK_JOB_MISSING
 
 **SDK in mode golem with no SDK job.** The models job finds an SDK whose `model-manifest.json` says `mode: golem`. No SDK job of mode `golem` in this `golem.yaml` writes the folder of that SDK. The models job has no codecs file to name for the SDK, so generation stops. The message names the manifest.

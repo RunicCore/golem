@@ -27,6 +27,8 @@ interface LeafCheck {
   readonly issue: Lazy;
   /** The path of the issue; the current path by default. */
   readonly path?: Code;
+  /** Explicit `<Decl>.<field>` owner override for this issue (for example a missing required key). */
+  readonly owner?: string;
   /**
    * The sanity level does not run this check. `cheap`: the test is a comparison, so a value that passes it pays nothing
    * for the flag (`test && !s`). `costly`: the test costs more than the flag (`!s && test`).
@@ -69,6 +71,8 @@ export class FunctionWriter {
   private counter = 0;
   /** The record that checks of the value being checked fill; undefined when this function keeps none, or while a child value is checked. */
   private record: Code | undefined;
+  /** Active `<Decl>.<field>` owner while emitting checks for a declared property with `owner`; undefined otherwise. */
+  private activeOwner: string | undefined;
 
   /** The full validators this one calls, by the id they have after forwarding. */
   public readonly calls = new Set<number>();
@@ -177,8 +181,10 @@ export class FunctionWriter {
   }
 
   /** A failed check with the issue `fields` at `path` (the current path by default), as the mode writes it. */
-  private issue(fields: Code, path: Code = code`${PATH}.slice()`): void {
-    for (const statement of this.mode.fail.issue(fields, path)) this.line(statement);
+  private issue(fields: Code, path: Code = code`${PATH}.slice()`, ownerOverride?: string): void {
+    const owner = ownerOverride ?? this.activeOwner;
+    const withOwner = owner === undefined ? fields : code`${fields}, owner: ${literalCode(owner)}`;
+    for (const statement of this.mode.fail.issue(withOwner, path)) this.line(statement);
   }
 
   /** A failed check whose issue a callee already reported, as the mode writes it. */
@@ -217,7 +223,7 @@ export class FunctionWriter {
     const failing = check.skip === undefined || !this.honorsSanity ? test : check.skip === 'cheap' ? code`(${test}) && !${SANITY}` : code`!${SANITY} && (${test})`;
     if (this.mode.fail.leaves) return this.failWhen(failing);
     this.open(code`if (${failing})`);
-    this.issue(resolve(check.issue), check.path);
+    this.issue(resolve(check.issue), check.path, check.owner);
     this.close();
   }
 
@@ -241,9 +247,39 @@ export class FunctionWriter {
     return this.mode.call(this, id, args);
   }
 
+  /** Stamps `owner` onto issues pushed since `mark` whose remaining path segments past `PATH.length` are array indexes only. */
+  private emitStampOwnerLoop(mark: Code, owner: string): void {
+    const idx = this.fresh('oi');
+    const depth = this.fresh('od');
+    const onlyIdx = this.fresh('oa');
+    const seg = this.fresh('ok');
+    const entry = this.fresh('oe');
+    this.line(code`const ${depth} = ${PATH}.length;`);
+    this.open(code`for (let ${idx} = ${mark}; ${idx} < ${ISSUES}.length; ${idx}++)`);
+    this.line(code`const ${entry} = ${ISSUES}[${idx}];`);
+    this.open(code`if (${entry}.owner === undefined)`);
+    this.line(code`let ${onlyIdx} = true;`);
+    this.open(code`for (let ${seg} = ${depth}; ${seg} < ${entry}.path.length; ${seg}++)`);
+    this.line(code`if (typeof ${entry}.path[${seg}] !== 'number') { ${onlyIdx} = false; break; }`);
+    this.close();
+    this.line(code`if (${onlyIdx}) Object.assign(${entry}, { owner: ${literalCode(owner)} });`);
+    this.close();
+    this.close();
+  }
+
   /** The function `id` applies to the same value in place: it fails this function when it fails, and fills this function's record. */
   private callInPlace(id: number, value: Code): void {
-    this.failWhen(code`!${this.call(id, { value, issues: ISSUES, all: ALL, ...(this.record === undefined ? {} : { record: this.record }) })}`);
+    const invocation = this.call(id, { value, issues: ISSUES, all: ALL, ...(this.record === undefined ? {} : { record: this.record }) });
+    if (this.activeOwner === undefined || this.mode.fail.leaves) {
+      this.failWhen(code`!${invocation}`);
+      return;
+    }
+    const mark = this.fresh('mark');
+    this.line(code`const ${mark} = ${ISSUES}.length;`);
+    this.open(code`if (!${invocation})`);
+    this.emitStampOwnerLoop(mark, this.activeOwner);
+    this.fail();
+    this.close();
   }
 
   public schema(schema: IrSchema, value: Code): void {
@@ -416,10 +452,14 @@ export class FunctionWriter {
       }
     });
     if (check.fn === undefined) return runCalls();
-    this.open(code`if (${this.call(check.fn, { value, issues: ISSUES, all: ALL, ...(this.record === undefined ? {} : { record: this.record }) })})`);
+    const invocation = this.call(check.fn, { value, issues: ISSUES, all: ALL, ...(this.record === undefined ? {} : { record: this.record }) });
+    const mark = this.activeOwner !== undefined && !this.mode.fail.leaves ? this.fresh('mark') : undefined;
+    if (mark !== undefined) this.line(code`const ${mark} = ${ISSUES}.length;`);
+    this.open(code`if (${invocation})`);
     if (check.calls.length > 0) runCalls();
     this.close();
     this.open(code`else`);
+    if (mark !== undefined && this.activeOwner !== undefined) this.emitStampOwnerLoop(mark, this.activeOwner);
     this.fail();
     this.close();
   }
@@ -595,6 +635,8 @@ export class FunctionWriter {
     const test = prepared ?? this.mode.keyTest(this, { check, value, captured, reads });
     const pass: ObjectPass = { check, value, marks, test, patterns, patternsToRun: patterns.filter(({ entry }) => reads.patterns.includes(entry)) };
     this.limitLeaves('properties', () => leftByKeyTest(test.count), check.minProperties, check.maxProperties, undefined, 'cheap');
+    const outerOwner = this.activeOwner;
+    this.activeOwner = undefined;
     this.requiredKeys(pass);
     // Ahead of `properties`: with fail-fast the first issue is the object's own unknown key. A key test that made `unknown` ran it.
     if (test.unknown !== undefined) this.failWhen(test.unknown);
@@ -620,11 +662,17 @@ export class FunctionWriter {
     if (check.additional !== undefined) this.mark(record => code`${record}.allKeys = true;`);
     if (check.propertyNames !== undefined) this.propertyNames(pass, check.propertyNames);
     this.mode = outer;
+    this.activeOwner = outerOwner;
   }
 
   /** `required` and `dependentRequired`. */
   private requiredKeys({ check, test: { presence } }: ObjectPass): void {
-    const required = (key: string): LeafCheck => ({ fails: code`!${presence.present(key)}`, issue: code`code: 'required', key: ${literalCode(key)}`, path: code`[...${PATH}, ${literalCode(key)}]` });
+    const required = (key: string): LeafCheck => ({
+      fails: code`!${presence.present(key)}`,
+      issue: code`code: 'required', key: ${literalCode(key)}`,
+      path: code`[...${PATH}, ${literalCode(key)}]`,
+      ...(check.ownerPrefix === undefined ? {} : { owner: `${check.ownerPrefix}.${key}` }),
+    });
     for (const key of check.required) this.leaf(required(key));
     for (const { trigger, keys: dependents } of check.dependentRequired) {
       if (dependents.length === 0) continue;
@@ -689,7 +737,10 @@ export class FunctionWriter {
       this.mark(record => code`${record}.keys.add(${literalCode(property.key)});`);
       if (schema.kind !== 'always') {
         const member = this.fresh('member');
+        const previousOwner = this.activeOwner;
+        this.activeOwner = property.owner;
         this.memberLocal(member, presence.read(property.key), () => this.atChild(literalCode(property.key), () => this.schema(schema, member)));
+        this.activeOwner = previousOwner;
       }
       if (guarded) this.close();
     }

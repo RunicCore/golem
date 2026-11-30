@@ -26,12 +26,14 @@ export function unknownDiscriminatorValue(
   value: unknown,
   direction: 'serialize' | 'deserialize',
 ): never {
+  const tag = shownTag(value);
   throw conversionError(
     direction === 'serialize' ? LibErrorKind.Serialization : LibErrorKind.Deserialization,
-    `Unknown ${property} discriminator value: ${shownTag(value)}.`,
+    `Unknown ${property} discriminator value: ${tag}.`,
     [...activeConversionPath, property],
     undefined,
     direction === 'deserialize',
+    direction === 'deserialize' ? { reasonKind: 'unknownDiscriminator', property, value: tag } : undefined,
   );
 }
 
@@ -64,7 +66,10 @@ export function jsonWithDiscriminator(text: string, encodedProperty: string, val
  */
 export function rejectModelObject(name: string, segment?: string | number): never {
   const path = segment === undefined ? activeConversionPath : [...activeConversionPath, segment];
-  throw conversionError(LibErrorKind.Deserialization, `${name} expected an object.`, path, undefined, true);
+  throw conversionError(LibErrorKind.Deserialization, `${name} expected an object.`, path, undefined, true, {
+    reasonKind: 'expectedObject',
+    expected: name,
+  });
 }
 
 /** Generated model decoders read wire fields from an object; any other input is rejected as input. */
@@ -163,6 +168,7 @@ export function nestingDepthError(maxDepth: number): LibError {
     [],
     undefined,
     true,
+    { reasonKind: 'maxDepth', maxDepth },
   );
 }
 
@@ -583,7 +589,7 @@ export function textNestsDeeperThan(text: string, maxDepth: number): boolean {
 function itemFailure(error: unknown): LibError {
   if (error instanceof LibError) return error;
   const message = error instanceof Error && error.message ? error.message : 'Field deserialization failed.';
-  return conversionError(LibErrorKind.Deserialization, message, activeConversionPath, error, true);
+  return conversionError(LibErrorKind.Deserialization, message, activeConversionPath, error, true, { reasonKind: 'serde', final: true });
 }
 
 /**

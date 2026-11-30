@@ -5,6 +5,7 @@ import { lowerDescriptors, type DescriptorCompileInput } from './lower-descripto
 import type { IrModule } from './ir.js';
 import type { CompileInput, CompileOptions } from './options.js';
 
+export type { IrCheck, IrFunction, IrModule, IrObject, IrProperty, IrSchema } from './ir.js';
 export type { CompileOptions } from './options.js';
 export type { DescriptorCompileInput } from './lower-descriptors.js';
 export { compiledGraphCodecIds } from './codec-resolve.js';
@@ -33,6 +34,8 @@ export interface CompileResult {
    */
   readonly passExports: ReadonlyMap<string, PassExports>;
   readonly diagnostics: readonly GolemDiagnostic[];
+  /** The lowered IR module (before root filtering), for static consumers such as i18n scan file emission. */
+  readonly ir?: IrModule;
 }
 
 function emitCompiledModule(
@@ -50,7 +53,7 @@ function emitCompiledModule(
     ...(options.fastPath === undefined ? {} : { fastPath: options.fastPath }),
     ...(options.level === undefined ? {} : { level: options.level }),
   });
-  return { source, exports, fastExports, passExports, diagnostics };
+  return { source, exports, fastExports, passExports, diagnostics, ir: lowered };
 }
 
 export interface SplitCompileResult {

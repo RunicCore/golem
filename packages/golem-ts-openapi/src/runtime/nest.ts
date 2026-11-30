@@ -24,7 +24,7 @@ import {
   type NestInterceptor,
 } from '@nestjs/common';
 import { mergeMap, type Observable } from 'rxjs';
-import { LibError, LibErrorKind, type IssuePath } from '@exprtlabs/golem/errors';
+import { copyIssueMeta, LibError, LibErrorKind, toIssue, type IssuePath } from '@exprtlabs/golem/errors';
 import { IssueRepresentation, IssueSource, recordOrUndefined, resolveMaxDepth } from '@exprtlabs/golem/internal/model-runtime';
 import type { GeneratedModelConstructor } from '@exprtlabs/golem/model';
 import { getIModelClass, getObjectCodec, type DecodeOptions, type ObjectCodec } from '@exprtlabs/golem/serde';
@@ -309,7 +309,7 @@ function prefixedError(error: unknown, path: IssuePath): unknown {
   return new LibError(
     error.kind,
     error.message,
-    error.issues.map((issue) => ({ ...issue, path: [...path, ...issue.path] })),
+    error.issues.map((issue) => copyIssueMeta({ ...issue, path: [...path, ...issue.path] }, issue)),
     { causedByInput: error.causedByInput, ...(error.cause === undefined ? {} : { cause: error.cause }) },
   );
 }
@@ -338,10 +338,9 @@ function convertInput(
     }
   }
   if (!Array.isArray(wire) && (!isQuery || wire === undefined)) {
-    throw new LibError(LibErrorKind.Validation, 'Model validation failed.', [{
-      code: 'type', expected: ['array'], message: 'Expected array', path: field === undefined ? [] : [field],
-      source: IssueSource.Serde, representation: IssueRepresentation.Wire,
-    }]);
+    throw new LibError(LibErrorKind.Validation, 'Model validation failed.', [
+      toIssue({ path: field === undefined ? [] : [field], code: 'type', expected: ['array'] }, IssueSource.Serde, IssueRepresentation.Wire),
+    ]);
   }
   const items = Array.isArray(wire) ? wire : [wire];
   return items.map((item, index) => {

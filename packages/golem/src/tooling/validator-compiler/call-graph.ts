@@ -284,9 +284,16 @@ export function projectPasses(functions: readonly IrFunction[], roots: Iterable<
       case 'object': {
         const properties = check.properties.flatMap(property => {
           const schema = predicateSchema(property.schema);
-          return schema === undefined ? [] : [{ key: property.key, schema }];
+          return schema === undefined ? [] : [{ ...property, schema }];
         });
-        return properties.length === 0 ? [] : [{ kind: 'object', required: [], dependentRequired: [], properties, patternProperties: [] }];
+        return properties.length === 0 ? [] : [{
+          kind: 'object',
+          required: [],
+          dependentRequired: [],
+          properties,
+          patternProperties: [],
+          ...(check.ownerPrefix === undefined ? {} : { ownerPrefix: check.ownerPrefix }),
+        }];
       }
       case 'type': case 'literal': case 'format': case 'string': case 'number': case 'class': case 'instance': case 'union':
       case 'not': case 'conditional': case 'dependentSchemas': case 'unevaluatedProperties': case 'unevaluatedItems':

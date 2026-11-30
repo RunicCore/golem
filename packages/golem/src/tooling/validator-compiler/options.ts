@@ -53,4 +53,10 @@ export interface CompileOptions {
    * reported, but the module holds no code that only they reach, and `exports` names the exported roots only.
    */
   readonly emitRoots?: ReadonlySet<string>;
+  /**
+   * Optional map from root schema id (e.g. codec id and its `#wire`/`#model-only`/`#wire-only` variants) to the
+   * declared model name. Only passed when `model.issueMessages` is enabled; omitted leaves emitted validators
+   * byte-identical with zero `owner` properties.
+   */
+  readonly modelOwners?: Readonly<Record<string, string>>;
 }

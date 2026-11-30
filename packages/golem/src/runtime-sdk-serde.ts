@@ -13,5 +13,5 @@ export {
   assertModelValue, fastable, isValidModelValue, parseJson, serdeValidates, stringifyJsonArray, stringifyJsonBoolean,
   stringifyJsonNumber, stringifyJsonScalar, stringifyJsonString, validationUnavailableStub,
 } from './object-codec.js';
-export { IssueRepresentation, IssueSource, LibError } from './errors.js';
+export { IssueRepresentation, IssueSource, LibError, setIssueTranslator, translateIssues, type IssueTranslate } from './errors.js';
 export { withoutInstanceState } from './presence.js';

@@ -17,4 +17,13 @@ export { mediaEssence } from '../client-runtime/media-type.js';
 export { responseStatusKind } from '../client-runtime/response-status.js';
 export { parseValueKey, statusKey, valueKey, type ValuePlace } from '../client-runtime/value-places.js';
 export type { ParameterLocation, ParameterStyleRule } from '../client-runtime/parameter-styles.js';
-export { schemaIssueMessage } from '../issue-messages.js';
+export {
+  fieldIssueKey,
+  ISSUE_MESSAGE_TEMPLATES,
+  issueMessageSpec,
+  schemaIssueMessage,
+  SHARED_ISSUE_PREFIX,
+  type IssueMessageSpec,
+  type IssueMessageTemplate,
+  type SharedIssueKey,
+} from '../issue-messages.js';

@@ -21,6 +21,7 @@ import {
   type GraphNodeEntry,
 } from './codec-resolve.js';
 import { lower } from './lower.js';
+import { applyModelOwners } from './owner.js';
 import type { CompileInput, CompileOptions } from './options.js';
 import {
   ALWAYS,
@@ -329,7 +330,7 @@ function remapCheck(
     case 'object':
       return {
         ...check,
-        properties: check.properties.map(p => ({ key: p.key, schema: remapSchema(p.schema, mapFn, mapImport) })),
+        properties: check.properties.map(p => ({ ...p, schema: remapSchema(p.schema, mapFn, mapImport) })),
         patternProperties: check.patternProperties.map(p => ({ pattern: p.pattern, schema: remapSchema(p.schema, mapFn, mapImport) })),
         ...(check.additional === undefined
           ? {}
@@ -362,7 +363,7 @@ function remapCheck(
  */
 export function lowerDescriptors(
   input: DescriptorCompileInput,
-  options: Pick<CompileOptions, 'unknownFormats' | 'documentName' | 'locate'>,
+  options: Pick<CompileOptions, 'unknownFormats' | 'documentName' | 'locate' | 'modelOwners'>,
 ): LoweringResult {
   const index = buildCodecAliasIndex(input.graphs, input.defaultValidation);
   const {
@@ -527,13 +528,14 @@ export function lowerDescriptors(
   const fallbackRootFnIds = new Map<string, number>();
   if (fallbackRoots.size > 0 || (input.extraResources?.size ?? 0) > 0) {
     const resources = new Map<string, unknown>(input.extraResources ?? []);
+    const { modelOwners: _ignoredOwners, ...fallbackOptions } = options;
     const lowered = lower(
       {
         roots: fallbackRoots,
         ...(resources.size === 0 ? {} : { resources }),
         ...(input.validations === undefined ? {} : { validations: input.validations }),
       },
-      options,
+      fallbackOptions,
     );
     for (const diagnostic of lowered.diagnostics) {
       const key = `${diagnostic.code}\0${diagnostic.message}`;
@@ -1010,6 +1012,7 @@ export function lowerDescriptors(
     const fn = rootFnIds.get(name);
     return fn === undefined ? [] : [{ name, fn }];
   });
+  applyModelOwners(functions, exports, options.modelOwners);
 
   return {
     module: { functions, validations: validationImports, exports },
