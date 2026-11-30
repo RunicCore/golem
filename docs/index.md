@@ -131,7 +131,7 @@ hero:
 <p>Run TypeScript files directly. The loader rewrites serde calls as Node.js loads each file.</p>
 </article>
 <article class="home-card">
-<div class="home-card-head"><h3>Your own generator</h3><span class="home-card-peer">apiVersion 1</span></div>
+<div class="home-card-head"><h3>Your own generator</h3><span class="home-card-peer">apiVersion 2</span></div>
 <code class="home-card-path">"golem": { "block": "…" }</code>
 <p>A package exports <code>generate(context)</code> and returns files. Golem writes them. Your package registers its own <code>golem.yaml</code> block.</p>
 </article>

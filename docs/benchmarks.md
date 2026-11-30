@@ -203,6 +203,6 @@ npm run bench -- --adapters golem-object --payloads simple
 ```
 
 - The payloads are `simple`, `nested`, `array`, `checkout`, `checkout-plain`, `serde-none`, `serde-many`, `union-tagged`, `union-class`, `temporal`, `recursive`, `unique-strings`, `unique-objects`, `unique-small`, `unique-nested`, `nest-query` and `client-call`.
-- The run prints its tables to the console and writes `.cache/benchmark/results.json`.
+- The run prints its tables to the console and writes `scripts/benchmark/results.json` for full runs (filtered runs write `.cache/benchmark/results.json`).
 - A name that is not valid stops the run before it starts, with exit code 2. The message lists the valid names.
 - The run stores the machine load with the numbers, so stop other work on the machine first.

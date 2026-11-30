@@ -1,5 +1,5 @@
 {
-  "description": "The model job: it reads the model files of the project and writes the companion files and the shared model folder.",
+  "description": "The model job: it reads the model files of the project and writes the generated codecs, validators, and model metadata into the model output folder.",
   "type": ["object", "null"],
   "properties": {
     "sources": {
@@ -17,7 +17,7 @@
       "items": { "type": "string", "pattern": "^\\.(.*\\.)?[cm]?ts$" }
     },
     "output": {
-      "description": "The folder that holds the shared model files. The default is src/generated/models.",
+      "description": "The folder that holds the generated model files. The default is .golem/models.",
       "type": "string",
       "minLength": 1
     }

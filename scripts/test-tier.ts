@@ -264,7 +264,7 @@ function writeFocusedRuns(dir: string, ceiling: number, args: readonly string[])
 const npmRun = (label: string, script: string): Step => ({ label, run: () => run('npm', ['run', script]) });
 // The packed set lives in /cache/packed, which keeps only the newest set: another checkout can replace it, so a resume packs again (a present set is reused at once).
 const pack: Step = { label: 'pack', always: true, run: () => run(process.execPath, ['.build/scripts/test-pack.js']) };
-/** The source checks of `npm run lint`, without its build: the Full TS6 and Acceptance tiers have built the packages and the scripts by now. */
+/** The source checks of `npm run lint`, without its build: the Full and Acceptance tiers have built the packages and the scripts by now. */
 const lint: Step = {
   label: 'lint',
   run: async () => {

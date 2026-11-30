@@ -99,7 +99,7 @@ for (const profile of [
     assert.deepEqual(manifest.profile, { ...core, allowAny: false, unknownFormats: 'error', ...(mobx ? { extensions: { '@exprtlabs/golem-openapi-ts': { mobx: {} } } } : {}) });
     copyFixtureFile(root, profile.mobx ? 'packed/profile-mobx-after-generation/cart.model.ts' : 'packed/profile-after-generation/cart.model.ts', 'src/cart.model.ts');
     await cli(root, ['generate']);
-    const generated = [...filesUnder(path.join(root, 'sdk')), path.join(root, 'src/cart.model.generated.ts'), path.join(root, '.golem/outputs.json')];
+    const generated = [...filesUnder(path.join(root, 'sdk')), path.join(root, '.golem/models/src/cart.model.generated.ts'), path.join(root, '.golem/outputs.json')];
     const before = new Map(generated.map(filename => [filename, { content: fs.readFileSync(filename, 'utf8'), mtime: fs.statSync(filename).mtimeMs }]));
     await cli(root, ['check']);
     await command(root, process.execPath, [path.join(root, 'node_modules/@exprtlabs/golem/dist/bin/golem.js'), 'check']);
@@ -280,6 +280,6 @@ test('a workspace whose golem packages only the root package.json lists runs gol
   assert.deepEqual([Object.keys(rootManifest.dependencies), Object.keys(rootManifest.devDependencies)], [['@exprtlabs/golem'], ['@exprtlabs/golem-model']]);
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8'))).sort(), ['name', 'private', 'type', 'version']);
   await command(app, path.join(root, 'node_modules/.bin/golem'), ['build']);
-  assert.equal(fs.existsSync(path.join(app, 'src/item.model.generated.ts')), true);
+  assert.equal(fs.existsSync(path.join(app, '.golem/models/src/item.model.generated.ts')), true);
   assert.equal(fs.existsSync(path.join(app, 'build/item.model.js')), true);
 });

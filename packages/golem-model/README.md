@@ -1,9 +1,9 @@
 # @exprtlabs/golem-model
 
-Generate model bases from TypeScript `IModel` definitions. Keep methods and
-defaults in your handwritten class; the generated base supplies fields,
-conversion metadata and optional validation. Generated files
-are not committed: `golem build` generates first
+Generate codecs, validators and `model<T>()` runtime metadata in `.golem/models`
+from TypeScript `IModel` and `IObject` definitions. Keep methods and defaults in
+your class; `model<T>()` supplies fields, conversion metadata and optional
+validation. Generated files are not committed: `golem build` generates first
 ([ignore generated files](https://runiccore.github.io/golem/reference/generated-files.html#gitignore)).
 
 ## Install

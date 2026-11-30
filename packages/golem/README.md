@@ -12,7 +12,7 @@ Use npm with Node.js 22.15 or newer:
 npm install @exprtlabs/golem
 ```
 
-Six calls, such as `parse<T>` and `validate<T>`, need a build tool that
+Seven calls, such as `model<T>`, `parse<T>` and `validate<T>`, need a build tool that
 rewrites them ([Build tools](https://runiccore.github.io/golem/guide/build.html)).
 
 [Runtime API](https://runiccore.github.io/golem/reference/runtime-api.html) lists every subpath, its

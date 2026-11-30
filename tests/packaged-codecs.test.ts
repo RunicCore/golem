@@ -30,7 +30,7 @@ function importsOf(generated: string): readonly string[] {
 }
 
 // The model's generated file imports the codecs from their package.
-const MODEL_FILE = 'src/a.model.generated.ts';
+const MODEL_FILE = '.golem/models/src/a.model.generated.ts';
 const EXPORTS = { './codecs': { types: './dist/codecs.d.ts', import: './dist/codecs.js' }, './tags': { types: './dist/tags.d.ts', import: './dist/tags.js' } };
 const model = taggedModelSource({ name: 'A', imports: tsSource`import type { PkgCount, PkgVarchar } from '@fixture/pg/tags';`, fields: tsSource`count: PkgCount; name: PkgVarchar<4>` }).text;
 
@@ -91,11 +91,10 @@ export type PkgCount = number & TSerde<typeof encodeCount, typeof decodeCount>;
     compilerOptions: { strict: true, target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', skipLibCheck: true, outDir: 'build', rootDir: '..' },
     include: ['src/**/*.ts', `${toShared}/**/*.ts`],
   }));
-  fs.writeFileSync(path.join(sourceRoot, 'a.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
+  fs.writeFileSync(path.join(sourceRoot, 'a.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { PkgCount } from '../${toShared}/codecs.js';
-import { TABaseModel, type TAFields } from './a.model.generated.js';
 export type TA = IModel<{ count: PkgCount }>;
-export class A extends TABaseModel { constructor(values: Partial<TAFields> = {}) { super(values); } }
+export class A extends model<TA>() {}
 `);
   writeModelGolemYaml(root, { validation: true });
 
@@ -170,7 +169,7 @@ export type TA = IObject<{ viaAlias: EvenCount; direct: number & TValidation<typ
 `.text);
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
-  const { parseTA } = await loadFunctions(path.join(root, 'build/a.model.generated.js'), ['parseTA']);
+  const { parseTA } = await loadFunctions(path.join(root, 'build/__golem__/models/src/a.model.generated.js'), ['parseTA']);
 
   assert.deepEqual(parseTA('{"viaAlias":2,"direct":4}'), { viaAlias: 2, direct: 4 });
   assert.throws(() => parseTA('{"viaAlias":3,"direct":4}'), (error: unknown) => {
@@ -236,8 +235,8 @@ test('a nameless package.json in the project keeps project codecs relative', t =
   fs.writeFileSync(path.join(sourceRoot, 'lib/codecs.ts'), "export function encodeCount(value: number): string { return String(value); }\nexport function decodeCount(value: string): number { return Number(value); }\n");
   fs.writeFileSync(path.join(sourceRoot, 'models/package.json'), '{"type":"module"}');
   fs.writeFileSync(path.join(sourceRoot, 'models/a.model.ts'), taggedModelSource({ name: 'A', imports: tsSource`import type { TSerde } from '@exprtlabs/golem/tags';\nimport { encodeCount, decodeCount } from '../lib/codecs.js';\ntype Count = number & TSerde<typeof encodeCount, typeof decodeCount>;`, fields: tsSource`count: Count` }).text);
-  const generated = generate({ root, profile: { validation: true } }).artifacts.find(a => a.path.endsWith('src/models/a.model.generated.ts'))?.content ?? '';
-  assert.ok(importsOf(generated).includes('../lib/codecs.js'));
+  const generated = generate({ root, profile: { validation: true } }).artifacts.find(a => a.path.endsWith('.golem/models/src/models/a.model.generated.ts'))?.content ?? '';
+  assert.ok(importsOf(generated).includes('../../../../src/lib/codecs.js'));
 });
 
 test('an edited package.json is read again by the next generation in the same process', t => {

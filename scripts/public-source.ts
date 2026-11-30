@@ -18,7 +18,7 @@ const rootFiles = new Set([
   'package.json', 'package-lock.json', '.gitignore',
 ]);
 const packageFolders = new Set(['golem', 'golem-model', 'golem-openapi-ts', 'golem-ts-openapi']);
-const packageFiles = new Set(['package.json', 'README.md', 'LICENSE', 'MATRIX.md', 'THIRD_PARTY_NOTICES.md']);
+const packageFiles = new Set(['package.json', 'README.md', 'LICENSE', 'MATRIX.md', 'THIRD_PARTY_NOTICES.md', 'golem-schema.json']);
 const textExtensions = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs', '.json', '.md', '.yaml', '.yml', '.txt', '.css', '.html', '.svg', '.vue', '.map', '.go', '.mod', '.sum', '.work']);
 
 function portable(filename: string): string { return filename.split(path.sep).join('/'); }

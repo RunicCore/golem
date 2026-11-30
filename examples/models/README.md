@@ -4,7 +4,7 @@ An offline task tracker built from golem models: one TypeScript declaration per 
 
 ## What it shows
 
-- `Task`: `IModel` fields, a generated base class with your own `toggle()`, and a priority that is a number from 1 to 3 in code and a word in JSON (`TSerde`).
+- `Task`: `IModel` fields, `extends model<TTask>()` with your own `toggle()`, and a priority that is a number from 1 to 3 in code and a word in JSON (`TSerde`).
 - Tags and rules: built-in and generic tags, collection tags, a custom field rule, instance rules, server errors and a permission bit mask that is hexadecimal in JSON.
 - Composition: nested and derived models, an assignee contact union, an open metadata model, and an attachment whose `Uint8Array` is base64 in JSON.
 - Dates: a `Date` reminder and Temporal schedule fields.
@@ -17,7 +17,7 @@ The example depends on `1.2.0` of `@exprtlabs/golem*`. Run it from this reposito
 ## Install and run
 
 ```sh
-npm run generate   # write the generated model classes, for your editor
+npm run generate   # write the generated model codecs into .golem/models
 npm run check      # generate, check the generated outputs and type-check
 npm test           # offline: one case per feature; golem build generates first
 npm start          # the walkthrough below

@@ -40,7 +40,7 @@ Commands that need TypeScript use the one installed in the directory of the tsco
 
 `check` also does these things:
 
-- It reports every `parse<T>()` call that no build tool can rewrite, with its file, its line and what to run.
+- It reports every `model<T>()`, `parse<T>()` or other generic serde call that no build tool can rewrite, with its file, its line and what to run.
 - It checks that the Nest codecs agree with the generated registry.
 - With no earlier `generate` or `build`, it stops with one message. The message tells you to run one of them first.
 
