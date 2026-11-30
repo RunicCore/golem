@@ -4,7 +4,7 @@
  */
 export const FULL_RESULTS_FILE = 'scripts/benchmark/results.json';
 
-export interface OpsPerSec { readonly median: number; readonly min: number; readonly max: number }
+export interface OpsPerSec { readonly median: number; readonly min: number; readonly max: number; readonly p95?: number; readonly cv?: number }
 
 export interface ResultCase {
   readonly payload: string;
@@ -48,7 +48,11 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 function isOps(value: unknown): value is OpsPerSec {
-  return isObject(value) && [value.median, value.min, value.max].every(n => typeof n === 'number' && Number.isFinite(n) && n > 0);
+  if (!isObject(value)) return false;
+  if (![value.median, value.min, value.max].every(n => typeof n === 'number' && Number.isFinite(n) && n > 0)) return false;
+  if (value.p95 !== undefined && !(typeof value.p95 === 'number' && Number.isFinite(value.p95) && value.p95 > 0)) return false;
+  if (value.cv !== undefined && !(typeof value.cv === 'number' && Number.isFinite(value.cv) && value.cv >= 0)) return false;
+  return true;
 }
 
 const isString = (value: unknown): value is string => typeof value === 'string';

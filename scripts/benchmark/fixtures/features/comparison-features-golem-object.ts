@@ -1,88 +1,116 @@
 import assert from 'node:assert/strict';
 import { LibError, LibErrorKind } from '@exprtlabs/golem/errors';
-import { requireObjectCodec } from '@exprtlabs/golem/internal/model-runtime';
-import { codecIdOf } from './codec-id.js';
+import { fromWireFormat, parse, stringify, toWireFormat } from '@exprtlabs/golem/serde';
+import { validate } from '@exprtlabs/golem/validation';
 import type { Adapter, ComparisonFixture } from './fixture-contract.js';
 import type { TJsonCheckout, TJsonCheckoutPlain, TJsonSerdeMany, TJsonSerdeNone } from './features.iobject.model.js';
-import './features.iobject.model.generated.js';
 import './sdk/index.js';
-import { assertFeatureWire, assertSerdeModel, checkoutInput, checkoutPlainInput, checkoutPlainInvalidWires, featureComparison, serdeComparison, serdeInput, serdeInvalidWires, type SerdeDensity } from './payloads.js';
+import { assertFeatureWire, assertSerdeModel, checkoutInput, checkoutPlainInput, checkoutPlainInvalidWires, featureComparison, serdeComparison, serdeInput, serdeInvalidWires } from './payloads.js';
 
 const validationError = (error: unknown): boolean => error instanceof LibError && error.kind === LibErrorKind.Validation;
 
 /** The serde payloads of the golem cost table, as plain objects. A converting field must round-trip exactly; a validating mode rejects a broken field of each kind. */
 function serdeFixtures(validation: boolean): readonly ComparisonFixture[] {
-  return (['serde-none', 'serde-many'] as const).map((name: SerdeDensity) => {
-    const input = serdeInput(name);
-    const codec = requireObjectCodec<TJsonSerdeMany | TJsonSerdeNone>(codecIdOf(name === 'serde-many' ? 'TJsonSerdeMany' : 'TJsonSerdeNone'));
-    const model = codec.parse(input.text);
-    return serdeComparison(name, input.payload, {
-      'object-to-model': () => codec.fromWireFormat(input.payload),
-      'model-to-object': () => codec.toWireFormat(model),
-      'text-to-model': () => codec.parse(input.text),
-      'model-to-text': () => codec.stringify(model),
-      ...(validation ? {
-        validate: () => {
-          if (!codec.validate(model)) throw new Error('IObject validate rejected a valid fixture');
-          return true;
-        },
-      } : {}),
-    }, async () => {
-      const original = structuredClone(input.payload);
-      const fromObject = codec.fromWireFormat(input.payload);
-      const fromText = codec.parse(input.text);
-      assert.equal(Object.getPrototypeOf(fromObject), Object.prototype);
-      assertSerdeModel(name, fromObject);
-      assertSerdeModel(name, fromText);
-      assertFeatureWire(codec.toWireFormat(fromObject), original);
-      assert.equal(codec.stringify(fromObject), input.text, 'JSON output is the same compact wire representation');
-      assert.deepEqual(input.payload, original);
-      if (!validation) return;
-      assert.equal(codec.validate(fromObject), true);
-      for (const invalid of serdeInvalidWires(name)) {
-        assert.throws(() => codec.fromWireFormat(invalid), validationError);
-        assert.throws(() => codec.parse(JSON.stringify(invalid)), validationError);
-      }
-    });
+  const noneInput = serdeInput('serde-none');
+  const noneModel = parse<TJsonSerdeNone>(noneInput.text);
+  const noneFixture = serdeComparison('serde-none', noneInput.payload, {
+    'object-to-model': () => fromWireFormat<TJsonSerdeNone>(noneInput.payload),
+    'model-to-object': () => toWireFormat<TJsonSerdeNone>(noneModel),
+    'text-to-model': () => parse<TJsonSerdeNone>(noneInput.text),
+    'model-to-text': () => stringify<TJsonSerdeNone>(noneModel),
+    ...(validation ? {
+      validate: () => {
+        if (!validate<TJsonSerdeNone>(noneModel)) throw new Error('IObject validate rejected a valid fixture');
+        return true;
+      },
+    } : {}),
+  }, async () => {
+    const original = structuredClone(noneInput.payload);
+    const fromObject = fromWireFormat<TJsonSerdeNone>(noneInput.payload);
+    const fromText = parse<TJsonSerdeNone>(noneInput.text);
+    assert.equal(Object.getPrototypeOf(fromObject), Object.prototype);
+    assertSerdeModel('serde-none', fromObject);
+    assertSerdeModel('serde-none', fromText);
+    assertFeatureWire(toWireFormat<TJsonSerdeNone>(fromObject), original);
+    assert.equal(stringify<TJsonSerdeNone>(fromObject), noneInput.text, 'JSON output is the same compact wire representation');
+    assert.deepEqual(noneInput.payload, original);
+    if (!validation) return;
+    assert.equal(validate<TJsonSerdeNone>(fromObject), true);
+    for (const invalid of serdeInvalidWires('serde-none')) {
+      assert.throws(() => fromWireFormat<TJsonSerdeNone>(invalid), validationError);
+      assert.throws(() => parse<TJsonSerdeNone>(JSON.stringify(invalid)), validationError);
+    }
   });
+
+  const manyInput = serdeInput('serde-many');
+  const manyModel = parse<TJsonSerdeMany>(manyInput.text);
+  const manyFixture = serdeComparison('serde-many', manyInput.payload, {
+    'object-to-model': () => fromWireFormat<TJsonSerdeMany>(manyInput.payload),
+    'model-to-object': () => toWireFormat<TJsonSerdeMany>(manyModel),
+    'text-to-model': () => parse<TJsonSerdeMany>(manyInput.text),
+    'model-to-text': () => stringify<TJsonSerdeMany>(manyModel),
+    ...(validation ? {
+      validate: () => {
+        if (!validate<TJsonSerdeMany>(manyModel)) throw new Error('IObject validate rejected a valid fixture');
+        return true;
+      },
+    } : {}),
+  }, async () => {
+    const original = structuredClone(manyInput.payload);
+    const fromObject = fromWireFormat<TJsonSerdeMany>(manyInput.payload);
+    const fromText = parse<TJsonSerdeMany>(manyInput.text);
+    assert.equal(Object.getPrototypeOf(fromObject), Object.prototype);
+    assertSerdeModel('serde-many', fromObject);
+    assertSerdeModel('serde-many', fromText);
+    assertFeatureWire(toWireFormat<TJsonSerdeMany>(fromObject), original);
+    assert.equal(stringify<TJsonSerdeMany>(fromObject), manyInput.text, 'JSON output is the same compact wire representation');
+    assert.deepEqual(manyInput.payload, original);
+    if (!validation) return;
+    assert.equal(validate<TJsonSerdeMany>(fromObject), true);
+    for (const invalid of serdeInvalidWires('serde-many')) {
+      assert.throws(() => fromWireFormat<TJsonSerdeMany>(invalid), validationError);
+      assert.throws(() => parse<TJsonSerdeMany>(JSON.stringify(invalid)), validationError);
+    }
+  });
+
+  return [noneFixture, manyFixture];
 }
 
 /** The checkout without conversion, as plain objects: the wire value is the model. */
 function checkoutPlainFixture(validation: boolean): ComparisonFixture {
   const input = checkoutPlainInput();
   // #region checkout-plain-calls
-  const checkout = requireObjectCodec<TJsonCheckoutPlain>(codecIdOf('TJsonCheckoutPlain'));
-  const model = checkout.parse(input.text);
+  const model = parse<TJsonCheckoutPlain>(input.text);
   const timed = {
-    'text-to-model': () => checkout.parse(input.text),
-    'model-to-text': () => checkout.stringify(model),
+    'text-to-model': () => parse<TJsonCheckoutPlain>(input.text),
+    'model-to-text': () => stringify<TJsonCheckoutPlain>(model),
     validate: () => {
-      if (!checkout.validate(model)) throw new Error('IObject validate rejected a valid fixture');
+      if (!validate<TJsonCheckoutPlain>(model)) throw new Error('IObject validate rejected a valid fixture');
       return true;
     },
   };
   // #endregion checkout-plain-calls
   const conversions = {
-    'object-to-model': () => checkout.fromWireFormat(input.payload),
-    'model-to-object': () => checkout.toWireFormat(model),
+    'object-to-model': () => fromWireFormat<TJsonCheckoutPlain>(input.payload),
+    'model-to-object': () => toWireFormat<TJsonCheckoutPlain>(model),
   };
   const operations = validation ? { ...timed, ...conversions } : { 'text-to-model': timed['text-to-model'], 'model-to-text': timed['model-to-text'], ...conversions };
   return featureComparison(input.name, input.payload, operations, async () => {
     const original = structuredClone(input.payload);
-    const fromText = checkout.parse(input.text);
+    const fromText = parse<TJsonCheckoutPlain>(input.text);
     assert.equal(Object.getPrototypeOf(fromText), Object.prototype);
     assert.deepEqual(fromText, original);
-    assert.equal(checkout.stringify(fromText), input.text, 'adapter output must retain the compact JSON representation');
-    assert.deepEqual(checkout.fromWireFormat(input.payload), original);
-    assert.deepEqual(checkout.toWireFormat(fromText), original);
+    assert.equal(stringify<TJsonCheckoutPlain>(fromText), input.text, 'adapter output must retain the compact JSON representation');
+    assert.deepEqual(fromWireFormat<TJsonCheckoutPlain>(input.payload), original);
+    assert.deepEqual(toWireFormat<TJsonCheckoutPlain>(fromText), original);
     assert.deepEqual(input.payload, original);
     if (!validation) return;
-    assert.equal(checkout.validate(fromText), true);
+    assert.equal(validate<TJsonCheckoutPlain>(fromText), true);
     const invalid = checkoutPlainInvalidWires();
     for (const wire of [...invalid.broken, invalid.unknownProperty]) {
-      assert.throws(() => checkout.parse(JSON.stringify(wire)), validationError);
-      assert.equal(checkout.validate(wire), false);
-      assert.throws(() => checkout.stringify(wire as never), validationError);
+      assert.throws(() => parse<TJsonCheckoutPlain>(JSON.stringify(wire)), validationError);
+      assert.equal(validate<TJsonCheckoutPlain>(wire), false);
+      assert.throws(() => stringify<TJsonCheckoutPlain>(wire as TJsonCheckoutPlain), validationError);
     }
   });
 }
@@ -92,50 +120,47 @@ export async function createGolemObjectFeatureFixtures(adapter: Adapter): Promis
   const validation = adapter === 'golem-object';
   const input = checkoutInput();
   // #region calls
-  // Resolve the codec once; timed calls do only the conversion.
-  const checkout = requireObjectCodec<TJsonCheckout>(codecIdOf('TJsonCheckout'));
-  const model = checkout.parse(input.text);
+  const model = parse<TJsonCheckout>(input.text);
   const timed = {
-    'text-to-model': () => checkout.parse(input.text),
-    'model-to-text': () => checkout.stringify(model),
+    'text-to-model': () => parse<TJsonCheckout>(input.text),
+    'model-to-text': () => stringify<TJsonCheckout>(model),
     validate: () => {
-      if (!checkout.validate(model)) throw new Error('IObject validate rejected a valid fixture');
+      if (!validate<TJsonCheckout>(model)) throw new Error('IObject validate rejected a valid fixture');
       return true;
     },
   };
   // #endregion calls
   const conversions = {
-    'object-to-model': () => checkout.fromWireFormat(input.payload),
-    'model-to-object': () => checkout.toWireFormat(model),
+    'object-to-model': () => fromWireFormat<TJsonCheckout>(input.payload),
+    'model-to-object': () => toWireFormat<TJsonCheckout>(model),
   };
   // A build with validation off has no validators to call, so it has no validate.
   const operations = validation ? { ...timed, ...conversions } : { 'text-to-model': timed['text-to-model'], 'model-to-text': timed['model-to-text'], ...conversions };
   return [...serdeFixtures(validation), checkoutPlainFixture(validation), featureComparison(input.name, input.payload, operations, async () => {
     const original = structuredClone(input.payload);
-    const fromText = checkout.parse(input.text);
+    const fromText = parse<TJsonCheckout>(input.text);
     assert.equal(Object.getPrototypeOf(fromText), Object.prototype);
     assert.ok(fromText.when instanceof Date);
     assert.equal(fromText.code, 255);
     assert.ok(fromText.channel.kind === 'hold' && fromText.channel.until instanceof Date);
-    assert.equal(checkout.stringify(fromText), input.text, 'adapter output must retain the compact JSON representation');
-    assertFeatureWire(checkout.toWireFormat(fromText), original);
-    const decoded = checkout.fromWireFormat(input.payload);
+    assert.equal(stringify<TJsonCheckout>(fromText), input.text, 'adapter output must retain the compact JSON representation');
+    assertFeatureWire(toWireFormat<TJsonCheckout>(fromText), original);
+    const decoded = fromWireFormat<TJsonCheckout>(input.payload);
     assert.ok(decoded.when instanceof Date);
     assert.equal(decoded.code, 255);
-    assertFeatureWire(checkout.toWireFormat(decoded), original);
+    assertFeatureWire(toWireFormat<TJsonCheckout>(decoded), original);
     // A build with validation off has no validators: only the valid paths are checked.
     if (!validation) {
       assert.deepEqual(input.payload, original);
       return;
     }
     const invalid = { ...structuredClone(original), money: { amount: 12, currency: 'XXX' } };
-    const validationError = (error: unknown): boolean => error instanceof LibError && error.kind === LibErrorKind.Validation;
-    assert.throws(() => checkout.parse(JSON.stringify(invalid)), validationError);
-    assert.throws(() => checkout.parse(JSON.stringify({ ...structuredClone(original), extra: 1 })), validationError, 'unknown property rejected');
+    assert.throws(() => parse<TJsonCheckout>(JSON.stringify(invalid)), validationError);
+    assert.throws(() => parse<TJsonCheckout>(JSON.stringify({ ...structuredClone(original), extra: 1 })), validationError, 'unknown property rejected');
     // The timed validate and stringify check the model; an invalid model fails both.
     const invalidModel = { ...fromText, note: '  ' };
-    assert.equal(checkout.validate(invalidModel), false);
-    assert.throws(() => checkout.stringify(invalidModel), validationError);
+    assert.equal(validate<TJsonCheckout>(invalidModel), false);
+    assert.throws(() => stringify<TJsonCheckout>(invalidModel), validationError);
     assert.deepEqual(input.payload, original);
   })];
 }

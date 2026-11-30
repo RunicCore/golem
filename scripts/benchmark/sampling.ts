@@ -33,17 +33,24 @@ export function schedule(caseCount: number, settings: Pick<Settings, 'warmupMs' 
   return steps;
 }
 
+/** Creates a specialized synchronous sampler bound to a single (run, consume) pair to minimize call-site polymorphism. */
+export function makeSyncSampler(run: () => unknown, consume: (value: unknown) => number): (durationMs: number) => Sampled {
+  return (durationMs: number): Sampled => {
+    let iterations = 0;
+    let checksum = 0;
+    const start = performance.now();
+    let elapsedMs = 0;
+    do {
+      for (let i = 0; i < CLOCK_STRIDE; i++) checksum = (checksum + consume(run())) % MODULUS;
+      iterations += CLOCK_STRIDE;
+      elapsedMs = performance.now() - start;
+    } while (elapsedMs < durationMs);
+    return { iterations, elapsedMs, checksum };
+  };
+}
+
 export function sampleSync(run: () => unknown, consume: (value: unknown) => number, durationMs: number): Sampled {
-  let iterations = 0;
-  let checksum = 0;
-  const start = performance.now();
-  let elapsedMs = 0;
-  do {
-    for (let i = 0; i < CLOCK_STRIDE; i++) checksum = (checksum + consume(run())) % MODULUS;
-    iterations += CLOCK_STRIDE;
-    elapsedMs = performance.now() - start;
-  } while (elapsedMs < durationMs);
-  return { iterations, elapsedMs, checksum };
+  return makeSyncSampler(run, consume)(durationMs);
 }
 
 export async function sampleAsync(run: () => unknown, consume: (value: unknown) => number, durationMs: number): Promise<Sampled> {

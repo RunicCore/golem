@@ -1,16 +1,11 @@
 import assert from 'node:assert/strict';
 import { LibError, LibErrorKind } from '@exprtlabs/golem/errors';
-import { registerIModelClass, requireObjectCodec } from '@exprtlabs/golem/internal/model-runtime';
-import { codecIdOf } from './codec-id.js';
 import type { ComparisonFixture } from './fixture-contract.js';
 import { ClassCircle, ClassEvents, ClassLine, ClassRect, ClassText, TaggedEvents } from './union-dispatch.model.js';
 
-for (const [name, model] of [['TClassCircle', ClassCircle], ['TClassRect', ClassRect], ['TClassLine', ClassLine], ['TClassText', ClassText], ['TClassEvents', ClassEvents], ['TTaggedEvents', TaggedEvents]] as const) {
-  registerIModelClass(codecIdOf(name), model);
-}
-
 export type UnionDispatchName = 'union-tagged' | 'union-class';
 const EVENTS = 100;
+const VALIDATE_OFF = { validate: false } as const;
 
 const stamp = (index: number): string => new Date(Date.UTC(2026, 0, 1 + index)).toISOString();
 
@@ -44,42 +39,87 @@ const isPlain = (value: unknown): boolean => typeof value === 'object' && value 
  * The verify step proves the model holds plain objects in the first and the variant classes in the second.
  */
 export function createUnionDispatchFixtures(validation: boolean): readonly ComparisonFixture[] {
-  return ([['union-tagged', 'TTaggedEvents', TaggedEvents], ['union-class', 'TClassEvents', ClassEvents]] as const).map(([name, codecName, construct]) => {
-    const payload = wire();
-    const text = JSON.stringify(payload);
-    const codec = requireObjectCodec(codecIdOf(codecName));
-    const decodeOptions = { ...(validation ? {} : { validate: false as const }), construct };
-    const encodeOptions = validation ? {} : { validate: false as const };
-    const model = codec.fromWireFormat(payload, decodeOptions);
-    return {
-      name, payload, consume,
-      operations: {
-        'object-to-model': () => codec.fromWireFormat(payload, decodeOptions),
-        'model-to-object': () => codec.toWireFormat(model as never, encodeOptions),
-        'text-to-model': () => codec.parse(text, decodeOptions),
-        'model-to-text': () => codec.stringify(model as never, encodeOptions),
-        ...(validation ? { validate: () => { if (!codec.validate(model as never)) throw new Error('Class validate rejected a valid fixture'); return true; } } : {}),
-      },
-      verify: async () => {
-        const original = structuredClone(payload);
-        for (const decoded of [codec.fromWireFormat(payload, decodeOptions), codec.parse(text, decodeOptions)] as { events: unknown[] }[]) {
-          assert.ok(decoded instanceof construct);
-          assert.equal(decoded.events.length, EVENTS);
-          const classes = [ClassCircle, ClassRect, ClassLine, ClassText];
-          decoded.events.forEach((event, index) => {
-            if (name === 'union-class') assert.ok(event instanceof classes[index % 4]); else assert.ok(isPlain(event));
-            assert.ok((event as { at: unknown }).at instanceof Date);
-          });
+  const options = validation ? undefined : VALIDATE_OFF;
+  const taggedPayload = wire();
+  const taggedText = JSON.stringify(taggedPayload);
+  const taggedModel = TaggedEvents.fromWireFormat(taggedPayload, options);
+  const taggedFixture: ComparisonFixture = {
+    name: 'union-tagged',
+    payload: taggedPayload,
+    consume,
+    operations: {
+      'object-to-model': () => TaggedEvents.fromWireFormat(taggedPayload, options),
+      'model-to-object': () => TaggedEvents.toWireFormat(taggedModel, options),
+      'text-to-model': () => TaggedEvents.parse(taggedText, options),
+      'model-to-text': () => TaggedEvents.stringify(taggedModel, options),
+      ...(validation ? {
+        validate: () => {
+          if (!TaggedEvents.validate(taggedModel)) throw new Error('Class validate rejected a valid fixture');
+          return true;
+        },
+      } : {}),
+    },
+    verify: async () => {
+      const original = structuredClone(taggedPayload);
+      for (const decoded of [TaggedEvents.fromWireFormat(taggedPayload, options), TaggedEvents.parse(taggedText, options)]) {
+        assert.ok(decoded instanceof TaggedEvents);
+        assert.equal(decoded.events.length, EVENTS);
+        for (const event of decoded.events) {
+          assert.ok(isPlain(event));
+          assert.ok(event.at instanceof Date);
         }
-        assert.deepEqual(JSON.parse(JSON.stringify(codec.toWireFormat(model as never, encodeOptions))), original);
-        assert.equal(codec.stringify(model as never, encodeOptions), text, 'JSON output is the same compact wire representation');
-        assert.deepEqual(payload, original);
-        if (!validation) return;
-        assert.equal(codec.validate(model as never), true);
-        const broken = { events: [{ kind: 'triangle', label: 'x' }] };
-        assert.throws(() => codec.fromWireFormat(broken, decodeOptions), validationError);
-        assert.throws(() => codec.parse(JSON.stringify(broken), decodeOptions), validationError);
-      },
-    } satisfies ComparisonFixture;
-  });
+      }
+      assert.deepEqual(JSON.parse(JSON.stringify(TaggedEvents.toWireFormat(taggedModel, options))), original);
+      assert.equal(TaggedEvents.stringify(taggedModel, options), taggedText, 'JSON output is the same compact wire representation');
+      assert.deepEqual(taggedPayload, original);
+      if (!validation) return;
+      assert.equal(TaggedEvents.validate(taggedModel), true);
+      const broken = { events: [{ kind: 'triangle', label: 'x' }] };
+      assert.throws(() => TaggedEvents.fromWireFormat(broken), validationError);
+      assert.throws(() => TaggedEvents.parse(JSON.stringify(broken)), validationError);
+    },
+  };
+
+  const classPayload = wire();
+  const classText = JSON.stringify(classPayload);
+  const classModel = ClassEvents.fromWireFormat(classPayload, options);
+  const classes = [ClassCircle, ClassRect, ClassLine, ClassText] as const;
+  const classFixture: ComparisonFixture = {
+    name: 'union-class',
+    payload: classPayload,
+    consume,
+    operations: {
+      'object-to-model': () => ClassEvents.fromWireFormat(classPayload, options),
+      'model-to-object': () => ClassEvents.toWireFormat(classModel, options),
+      'text-to-model': () => ClassEvents.parse(classText, options),
+      'model-to-text': () => ClassEvents.stringify(classModel, options),
+      ...(validation ? {
+        validate: () => {
+          if (!ClassEvents.validate(classModel)) throw new Error('Class validate rejected a valid fixture');
+          return true;
+        },
+      } : {}),
+    },
+    verify: async () => {
+      const original = structuredClone(classPayload);
+      for (const decoded of [ClassEvents.fromWireFormat(classPayload, options), ClassEvents.parse(classText, options)]) {
+        assert.ok(decoded instanceof ClassEvents);
+        assert.equal(decoded.events.length, EVENTS);
+        decoded.events.forEach((event, index) => {
+          assert.ok(event instanceof classes[index % 4]);
+          assert.ok(event.at instanceof Date);
+        });
+      }
+      assert.deepEqual(JSON.parse(JSON.stringify(ClassEvents.toWireFormat(classModel, options))), original);
+      assert.equal(ClassEvents.stringify(classModel, options), classText, 'JSON output is the same compact wire representation');
+      assert.deepEqual(classPayload, original);
+      if (!validation) return;
+      assert.equal(ClassEvents.validate(classModel), true);
+      const broken = { events: [{ kind: 'triangle', label: 'x' }] };
+      assert.throws(() => ClassEvents.fromWireFormat(broken), validationError);
+      assert.throws(() => ClassEvents.parse(JSON.stringify(broken)), validationError);
+    },
+  };
+
+  return [taggedFixture, classFixture];
 }

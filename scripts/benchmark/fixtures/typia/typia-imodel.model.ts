@@ -1,12 +1,6 @@
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 import type { Discriminator } from '@exprtlabs/golem/tags';
 import type { TwinFactories } from './compare-case.js';
-import {
-  TTwinAddressBaseModel, TTwinArrayBaseModel, TTwinCircleBaseModel, TTwinFlatBaseModel, TTwinItemBaseModel,
-  TTwinLabelBaseModel, TTwinNestedBaseModel, TTwinOptionalBaseModel, TTwinOwnerBaseModel, TTwinRectBaseModel,
-  TTwinTupleBaseModel, TTwinUnionBaseModel,
-  type TTwinArrayInit, type TTwinFlatInit, type TTwinNestedInit, type TTwinOptionalInit, type TTwinTupleInit, type TTwinUnionInit,
-} from './typia-imodel.model.generated.js';
 import { codecIdOf } from './codec-id.js';
 
 // The IModel twins of the typia comparison models (typia-comparison.model.ts): the same fields, declared as IModel, so
@@ -20,7 +14,7 @@ export type TTwinFlat = IModel<{
   active: boolean;
   createdAt: Date;
 }>;
-export class TwinFlat extends TTwinFlatBaseModel {}
+export class TwinFlat extends model<TTwinFlat>() {}
 
 export type TTwinAddress = IModel<{
   street: string;
@@ -29,14 +23,14 @@ export type TTwinAddress = IModel<{
   lat: number;
   lng: number;
 }>;
-export class TwinAddress extends TTwinAddressBaseModel {}
+export class TwinAddress extends model<TTwinAddress>() {}
 
 export type TTwinOwner = IModel<{
   name: string;
   email: string;
   address: TwinAddress;
 }>;
-export class TwinOwner extends TTwinOwnerBaseModel {}
+export class TwinOwner extends model<TTwinOwner>() {}
 
 export type TTwinNested = IModel<{
   id: number;
@@ -45,20 +39,20 @@ export type TTwinNested = IModel<{
   shipping: TwinAddress;
   createdAt: Date;
 }>;
-export class TwinNested extends TTwinNestedBaseModel {}
+export class TwinNested extends model<TTwinNested>() {}
 
 export type TTwinCircle = IModel<{ kind: 'circle'; radius: number; at: Date }>;
-export class TwinCircle extends TTwinCircleBaseModel {}
+export class TwinCircle extends model<TTwinCircle>() {}
 export type TTwinRect = IModel<{ kind: 'rect'; width: number; height: number; at: Date }>;
-export class TwinRect extends TTwinRectBaseModel {}
+export class TwinRect extends model<TTwinRect>() {}
 export type TTwinLabel = IModel<{ kind: 'label'; text: string; at: Date }>;
-export class TwinLabel extends TTwinLabelBaseModel {}
+export class TwinLabel extends model<TTwinLabel>() {}
 
 export type TTwinUnion = IModel<{
   id: number;
   shape: (TwinCircle | TwinRect | TwinLabel) & Discriminator<'kind'>;
 }>;
-export class TwinUnion extends TTwinUnionBaseModel {}
+export class TwinUnion extends model<TTwinUnion>() {}
 
 export type TTwinItem = IModel<{
   id: number;
@@ -68,20 +62,20 @@ export type TTwinItem = IModel<{
   quantity: number;
   createdAt: Date;
 }>;
-export class TwinItem extends TTwinItemBaseModel {}
+export class TwinItem extends model<TTwinItem>() {}
 
 export type TTwinArray = IModel<{
   id: number;
   items: TwinItem[];
 }>;
-export class TwinArray extends TTwinArrayBaseModel {}
+export class TwinArray extends model<TTwinArray>() {}
 
 export type TTwinTuple = IModel<{
   id: number;
   row: [number, string, boolean, Date];
   range: [number, number];
 }>;
-export class TwinTuple extends TTwinTupleBaseModel {}
+export class TwinTuple extends model<TTwinTuple>() {}
 
 export type TTwinOptional = IModel<{
   id: number;
@@ -90,14 +84,14 @@ export type TTwinOptional = IModel<{
   note?: string;
   createdAt: Date;
 }>;
-export class TwinOptional extends TTwinOptionalBaseModel {}
+export class TwinOptional extends model<TTwinOptional>() {}
 
 // A value is built from plain initial data; the constructor makes each nested model a class instance.
 export const imodelTwins: TwinFactories = {
-  flat: { codecId: codecIdOf('TTwinFlat'), make(init: TTwinFlatInit) { return new TwinFlat(init); } },
-  nested: { codecId: codecIdOf('TTwinNested'), make(init: TTwinNestedInit) { return new TwinNested(init); } },
-  union: { codecId: codecIdOf('TTwinUnion'), make(init: TTwinUnionInit) { return new TwinUnion(init); } },
-  array: { codecId: codecIdOf('TTwinArray'), make(init: TTwinArrayInit) { return new TwinArray(init); } },
-  tuple: { codecId: codecIdOf('TTwinTuple'), make(init: TTwinTupleInit) { return new TwinTuple(init); } },
-  optional: { codecId: codecIdOf('TTwinOptional'), make(init: TTwinOptionalInit) { return new TwinOptional(init); } },
+  flat: { codecId: codecIdOf('TTwinFlat'), make(init: Partial<ModelInit<TTwinFlat>>) { return new TwinFlat(init); } },
+  nested: { codecId: codecIdOf('TTwinNested'), make(init: Partial<ModelInit<TTwinNested>>) { return new TwinNested(init); } },
+  union: { codecId: codecIdOf('TTwinUnion'), make(init: Partial<ModelInit<TTwinUnion>>) { return new TwinUnion(init); } },
+  array: { codecId: codecIdOf('TTwinArray'), make(init: Partial<ModelInit<TTwinArray>>) { return new TwinArray(init); } },
+  tuple: { codecId: codecIdOf('TTwinTuple'), make(init: Partial<ModelInit<TTwinTuple>>) { return new TwinTuple(init); } },
+  optional: { codecId: codecIdOf('TTwinOptional'), make(init: Partial<ModelInit<TTwinOptional>>) { return new TwinOptional(init); } },
 };

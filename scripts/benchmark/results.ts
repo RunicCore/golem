@@ -40,18 +40,21 @@ export function summarize(samples: readonly BatchSample[]): OpsPerSec {
   }).sort((a, b) => a - b);
   const middle = values.length >> 1;
   const median = values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
-  return { median, min: values[0], max: values[values.length - 1] };
+  const p95 = values[Math.min(values.length - 1, Math.ceil(values.length * 0.95) - 1)]!;
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
+  const cv = Math.sqrt(variance) / mean;
+  return { median, min: values[0], max: values[values.length - 1], p95, cv };
 }
 
 /**
  * The spread of one case: the range of its batch speeds (max - min) over their median.
- * The control's spread is the median of this over its cases, so one odd case does not set the noise band.
+ * The control's spread is the 90th percentile (p90) across control cases so spikes in half the cases cannot hide.
  */
 function controlSpread(control: readonly Pick<MeasuredCase, 'samples'>[]): number {
   if (control.length === 0) throw new Error('Cannot take the control spread: no control case');
   const spreads = control.map(c => { const { median, min, max } = summarize(c.samples); return (max - min) / median; }).sort((a, b) => a - b);
-  const middle = spreads.length >> 1;
-  return spreads.length % 2 ? spreads[middle] : (spreads[middle - 1] + spreads[middle]) / 2;
+  return spreads[Math.min(spreads.length - 1, Math.ceil(spreads.length * 0.9) - 1)]!;
 }
 
 export function buildResults(input: BuildInput): BenchmarkResults {

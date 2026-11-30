@@ -69,15 +69,16 @@ const checkoutPlain = z.strictObject({
 
 type Schema = z.ZodType;
 
-function fixture(name: string, payload: unknown, text: string, schema: Schema, consume: (value: unknown) => number, invalid: readonly unknown[], invalidModel: unknown, checkModel?: () => void): ComparisonFixture {
+function fixture(name: string, payload: unknown, text: string, schema: Schema, consume: (value: unknown) => number, invalid: readonly unknown[], invalidModel: unknown, usesCodec: boolean, checkModel?: () => void): ComparisonFixture {
   const model: unknown = schema.parse(JSON.parse(text));
+  const validateModel = usesCodec ? (value: unknown) => z.safeEncode(schema, value).success : (value: unknown) => schema.safeParse(value).success;
   return {
     name,
     payload,
     operations: {
       'text-to-model': () => schema.parse(JSON.parse(text)),
       'model-to-text': () => JSON.stringify(z.encode(schema, model)),
-      validate: () => z.safeEncode(schema, model).success,
+      validate: () => validateModel(model),
     },
     consume,
     async verify() {
@@ -85,8 +86,8 @@ function fixture(name: string, payload: unknown, text: string, schema: Schema, c
       checkModel?.();
       assert.equal(JSON.stringify(z.encode(schema, decoded)), text, `zod ${name}: round trip`);
       for (const [index, value] of invalid.entries()) assert.equal(schema.safeParse(value).success, false, `zod ${name}: invalid variant ${index} accepted`);
-      // The timed validate and stringify encode a model; an invalid model must fail both.
-      assert.equal(z.safeEncode(schema, invalidModel).success, false, `zod ${name}: invalid model accepted by safeEncode`);
+      // The timed validate and stringify check a model; an invalid model must fail both.
+      assert.equal(validateModel(invalidModel), false, `zod ${name}: invalid model accepted by validate`);
       assert.throws(() => z.encode(schema, invalidModel), `zod ${name}: invalid model encoded`);
     },
   };
@@ -130,7 +131,7 @@ export async function createZodFixtures(adapter: Adapter): Promise<readonly Comp
     if (!schema) continue;
     const invalid = [...invalidVariants(input), ...unknownPropertyVariants(input), ...[invalidIpLength(input), missingNullable(input)].filter(value => value !== undefined)];
     // Upstream payloads have no converted fields, so an invalid wire variant is also an invalid model.
-    fixtures.push(fixture(input.name, input.payload, input.text, schema, consumeValue, invalid, invalidVariants(input)[0], () => checkUpstream(schema, input)));
+    fixtures.push(fixture(input.name, input.payload, input.text, schema, consumeValue, invalid, invalidVariants(input)[0], false, () => checkUpstream(schema, input)));
   }
   const sdk = checkoutInput();
   const base = sdk.payload;
@@ -145,7 +146,7 @@ export async function createZodFixtures(adapter: Adapter): Promise<readonly Comp
   const plain = checkoutPlainInput();
   const plainInvalid = checkoutPlainInvalidWires();
   fixtures.push(fixture(plain.name, plain.payload, plain.text, checkoutPlain, consumeFeatureValue, [...plainInvalid.broken, plainInvalid.unknownProperty],
-    { ...checkoutPlain.parse(JSON.parse(plain.text)), note: '' }, () => assert.deepEqual(checkoutPlain.parse(JSON.parse(plain.text)), plain.payload)));
-  fixtures.push(fixture('sdk-extend', sdk.payload, sdk.text, checkout, consumeFeatureValue, invalid, { ...checkoutModel, note: '  ' }, () => checkCheckout(sdk.text)));
+    { ...checkoutPlain.parse(JSON.parse(plain.text)), note: '' }, false, () => assert.deepEqual(checkoutPlain.parse(JSON.parse(plain.text)), plain.payload)));
+  fixtures.push(fixture('sdk-extend', sdk.payload, sdk.text, checkout, consumeFeatureValue, invalid, { ...checkoutModel, note: '  ' }, true, () => checkCheckout(sdk.text)));
   return fixtures;
 }

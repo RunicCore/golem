@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { BENCH_ADAPTERS } from './cases.js';
 import { ADAPTERS, type Adapter, type ComparisonFixture, type ComparisonModule, type InvalidOperations } from './fixture-contract.js';
 import type { BatchSample } from './results.js';
-import { sampleAsync, sampleSync, schedule } from './sampling.js';
+import { makeSyncSampler, sampleAsync, schedule } from './sampling.js';
 import { parseWorkerJob, type WorkerCaseResult, type WorkerJob, type WorkerOutput } from './worker-protocol.js';
 
 const [modulePath, fixtureAdapter, jobText] = process.argv.slice(2);
@@ -14,7 +14,8 @@ if (!isAdapter(fixtureAdapter)) throw new Error(`Unknown fixture adapter: ${fixt
 // The 'plain' group parses to plain objects (an IObject declaration, or a peer library's plain-object mode), and so
 // does an adapter marked `plainObjects`; other groups produce class instances, so this check applies only there.
 const adapterSpec = BENCH_ADAPTERS.find(a => a.fixtureAdapter === fixtureAdapter);
-const parsesToPlainObject = adapterSpec?.group === 'plain' || adapterSpec?.plainObjects === true;
+if (!adapterSpec) throw new Error(`Missing adapter spec for fixture adapter: ${fixtureAdapter}`);
+const parsesToPlainObject = adapterSpec.group === 'plain' || adapterSpec.plainObjects === true;
 const suite: ComparisonModule = await import(pathToFileURL(modulePath).href);
 const wanted = new Set(job.cases.map(c => c.fixture));
 const fixtures = (await suite.createComparisonFixtures(fixtureAdapter)).filter(f => wanted.has(f.name));
@@ -26,13 +27,25 @@ const invalidOperationsOf = (fixture: ComparisonFixture) => {
   if (!invalidOperations.has(fixture)) invalidOperations.set(fixture, fixture.invalidOperations?.());
   return invalidOperations.get(fixture);
 };
-interface Runnable { readonly fixture: ComparisonFixture; readonly key: string; readonly operation: WorkerJob['cases'][number]['operation']; readonly run: () => unknown }
+interface Runnable {
+  readonly fixture: ComparisonFixture;
+  readonly key: string;
+  readonly operation: WorkerJob['cases'][number]['operation'];
+  readonly run: () => unknown;
+  readonly sampleSync: (durationMs: number) => ReturnType<ReturnType<typeof makeSyncSampler>>;
+}
 const runnables: Runnable[] = job.cases.map(c => {
   const fixture = fixtures.find(f => f.name === c.fixture);
   if (!fixture) throw new Error(`${fixtureAdapter}: fixture ${c.fixture} not provided`);
   const run = (job.mode === 'invalid' ? invalidOperationsOf(fixture) : fixture.operations)?.[c.operation];
   if (!run) throw new Error(`${fixtureAdapter}: ${c.fixture} has no ${job.mode === 'invalid' ? 'invalid ' : ''}${c.operation}`);
-  return { fixture, key: `${c.fixture}/${c.operation}`, operation: c.operation, run };
+  return {
+    fixture,
+    key: `${c.fixture}/${c.operation}`,
+    operation: c.operation,
+    run,
+    sampleSync: makeSyncSampler(run, value => fixture.consume(value)),
+  };
 });
 
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
@@ -75,21 +88,33 @@ for (const item of runnables) {
   if (isThenable(probe)) await probe;
 }
 
+// Clear setup/verification garbage before starting timed batches.
+(globalThis as { gc?: () => void }).gc?.();
+
 const samples = new Map<string, BatchSample[]>(runnables.map(r => [r.key, []]));
 for (const step of schedule(runnables.length, job.settings)) {
   const item = runnables[step.index];
-  const consume = (value: unknown) => item.fixture.consume(value);
-  const result = asynchronous.get(item.key) ? await sampleAsync(item.run, consume, step.durationMs) : sampleSync(item.run, consume, step.durationMs);
+  const result = asynchronous.get(item.key)
+    ? await sampleAsync(item.run, value => item.fixture.consume(value), step.durationMs)
+    : item.sampleSync(step.durationMs);
   checksum = (checksum + result.checksum) % 2_147_483_647;
-  if (step.timed) samples.get(item.key)?.push({ iterations: result.iterations, elapsedMs: result.elapsedMs });
+  if (step.timed) {
+    const bucket = samples.get(item.key);
+    if (!bucket) throw new Error(`Missing sample bucket for ${fixtureAdapter}/${item.key}`);
+    bucket.push({ iterations: result.iterations, elapsedMs: result.elapsedMs });
+  }
 }
 await verifyCalls();
 assert.ok(Number.isFinite(checksum) && checksum > 0, 'Benchmark results were not consumed');
 
-const cases: WorkerCaseResult[] = runnables.map(r => ({
-  fixture: r.fixture.name, operation: r.operation,
-  payloadBytes: Buffer.byteLength(JSON.stringify(r.fixture.payload)),
-  samples: samples.get(r.key) ?? [],
-}));
+const cases: WorkerCaseResult[] = runnables.map(r => {
+  const bucket = samples.get(r.key);
+  if (!bucket) throw new Error(`Missing sample bucket for ${fixtureAdapter}/${r.key}`);
+  return {
+    fixture: r.fixture.name, operation: r.operation,
+    payloadBytes: Buffer.byteLength(JSON.stringify(r.fixture.payload)),
+    samples: bucket,
+  };
+});
 const output: WorkerOutput = { fixtureAdapter, checksum, cases };
 process.stdout.write(JSON.stringify(output));

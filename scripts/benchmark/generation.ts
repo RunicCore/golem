@@ -21,14 +21,13 @@ interface GenerationCase {
 }
 
 /** Independent models: one IModel per file, no references. */
-function independentSources(count: number): Record<string, string> {
+export function independentSources(count: number): Record<string, string> {
   const sources: Record<string, string> = {};
   for (let index = 0; index < count; index++) {
-    sources[`item-${index}.model.ts`] = `import type { IModel } from '@exprtlabs/golem/model';
+    sources[`item-${index}.model.ts`] = `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { MinLength } from '@exprtlabs/golem/tags';
-import { TItem${index}BaseModel } from './item-${index}.model.generated.js';
 export type TItem${index} = IModel<{ label: string & MinLength<3>; count: number }>;
-export class Item${index} extends TItem${index}BaseModel {}
+export class Item${index} extends model<TItem${index}>() {}
 `;
   }
   return sources;
@@ -40,11 +39,10 @@ function chainSources(count: number): Record<string, string> {
   for (let index = 0; index < count; index++) {
     const previous = index > 0 ? `import type { TItem${index - 1} } from './item-${index - 1}.model.js';\n` : '';
     const fields = index > 0 ? `; prev: TItem${index - 1}; prevs?: TItem${index - 1}[]` : '';
-    sources[`item-${index}.model.ts`] = `import type { IModel } from '@exprtlabs/golem/model';
+    sources[`item-${index}.model.ts`] = `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { MinLength } from '@exprtlabs/golem/tags';
-${previous}import { TItem${index}BaseModel } from './item-${index}.model.generated.js';
-export type TItem${index} = IModel<{ label: string & MinLength<3>; at: Date; kind: { k: 'a'; a: Date } | { k: 'b'; b: number }${fields} }>;
-export class Item${index} extends TItem${index}BaseModel {}
+${previous}export type TItem${index} = IModel<{ label: string & MinLength<3>; at: Date; kind: { k: 'a'; a: Date } | { k: 'b'; b: number }${fields} }>;
+export class Item${index} extends model<TItem${index}>() {}
 `;
   }
   return sources;

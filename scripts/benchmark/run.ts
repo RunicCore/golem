@@ -10,7 +10,7 @@ import { buildResults, environment, gitState, packageVersions, summarize, writeF
 import { compareTable, costTable, formatCompareTable, formatCostTable } from './tables.js';
 import { parseWorkerOutput, type WorkerJob, type WorkerOutput } from './worker-protocol.js';
 
-export const DEFAULT_SETTINGS: Settings = { warmupMs: 120, batchMs: 90, batches: 4, rounds: 2 };
+export const DEFAULT_SETTINGS: Settings = { warmupMs: 200, batchMs: 100, batches: 8, rounds: 4 };
 export const MAX_CONTROL_SPREAD = 0.10;
 /**
  * `adapters` names the adapters to run; it defaults to every adapter in `BENCH_ADAPTERS`.
@@ -43,17 +43,23 @@ export function selectPayloads(requested?: readonly string[]): readonly PayloadS
 
 function runWorker(modulePath: string, fixtureAdapter: string, job: WorkerJob): WorkerOutput {
   const workerPath = fileURLToPath(new URL('./worker.js', import.meta.url));
-  const stdout = execFileSync(process.execPath, [workerPath, modulePath, fixtureAdapter, JSON.stringify(job)],
+  const stdout = execFileSync(process.execPath, ['--expose-gc', workerPath, modulePath, fixtureAdapter, JSON.stringify(job)],
     { cwd: root, encoding: 'utf8', timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
   return parseWorkerOutput(stdout);
 }
 
 /**
- * Adapter order per round: forward, then reversed. Each adapter runs in its own process, so a single pass
- * would give the first adapter the host's state right after the project compiles; alternating spreads it.
+ * Adapter order per round: balanced cyclic rotation with alternating direction on odd rounds, so no adapter
+ * sits exclusively at the start or end of a multi-round run.
  */
 export function adapterRounds(adapters: readonly AdapterId[], rounds: number): AdapterId[][] {
-  return Array.from({ length: rounds }, (_, round) => round % 2 === 0 ? [...adapters] : [...adapters].reverse());
+  const count = adapters.length;
+  return Array.from({ length: rounds }, (_, round) => {
+    if (count === 0) return [];
+    const shift = Math.floor((round * count) / rounds);
+    const rotated = Array.from({ length: count }, (_, index) => adapters[(index + shift) % count]!);
+    return round % 2 === 1 ? rotated.reverse() : rotated;
+  });
 }
 
 /** The timed cases of one adapter on the selected payloads. */

@@ -288,8 +288,8 @@ async function jsonValueMode(directory: string): Promise<void> {
   const built = prepare(directory, 'validating', [JSON_FIXTURES]);
   const out = path.dirname(built);
   const fixture = await import(pathToFileURL(path.join(out, 'json-value.model.js')).href) as { jsonPayload(): unknown; JsonDoc: new (init: object) => object };
-  const codecs = await import(pathToFileURL(path.join(out, 'json-value.model.generated.js')).href) as Record<string, (value: unknown) => unknown>;
-  const validators = await import(pathToFileURL(path.join(out, 'generated/models/models.validators.generated.js')).href) as ValidatorExports;
+  const codecs = await import(pathToFileURL(path.join(out, '__golem__/models/src/json-value.model.generated.js')).href) as Record<string, (value: unknown) => unknown>;
+  const validators = await import(pathToFileURL(path.join(out, '__golem__/models/models.validators.generated.js')).href) as ValidatorExports;
   const { assertAcyclicEncodeInput } = await import('@exprtlabs/golem/internal/model-runtime');
   const payload = fixture.jsonPayload();
   const doc = new fixture.JsonDoc({ id: 1, payload });
@@ -329,7 +329,7 @@ async function main(): Promise<void> {
     const mobx: { mobxTwins: TwinFactories } = await import(pathToFileURL(path.join(path.dirname(builtMobx), 'typia-mobx.model.js')).href);
     const twins: MobxTwins = { mobx: mobx.mobxTwins };
     const subjects = module.createSubjects(twins);
-    const validators = async (project: string): Promise<ValidatorExports> => import(pathToFileURL(path.join(path.dirname(project), 'generated/models/models.validators.generated.js')).href);
+    const validators = async (project: string): Promise<ValidatorExports> => import(pathToFileURL(path.join(path.dirname(project), '__golem__/models/models.validators.generated.js')).href);
     const plainValidators = await validators(built);
     const toggles = toggleCases(subjects, { plain: plainValidators, imodel: plainValidators, mobx: await validators(builtMobx) });
     // The checks run every probe on golem, typia and the scratch rows; they follow the timed window (see ToggleRun), so
