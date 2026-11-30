@@ -322,9 +322,14 @@ test('Group 3 (S2): cyclic plain and custom-prototype recursive values fail clea
 
   for (const cyclic of [plainCyclic, evilCyclic]) {
     assert.equal(codecs.node.validate(cyclic), false);
+    assert.equal(codecs.node.validate(cyclic, { maxDepth: Infinity }), false);
 
     assert.throws(
       () => codecs.node.assert(cyclic),
+      (error: unknown) => error instanceof LibError && !(error instanceof RangeError),
+    );
+    assert.throws(
+      () => codecs.node.assert(cyclic, { maxDepth: Infinity }),
       (error: unknown) => error instanceof LibError && !(error instanceof RangeError),
     );
 
@@ -414,7 +419,7 @@ test('Group 4 (S6): IPv6 and IPv6-literal email format checks reject 500KB paylo
 // Group 5 — Date spoofing & Record toJSON hijack (S5, S7)
 // ---------------------------------------------------------------------------
 
-test('Group 5 (S5): spoofed Date prototypes fail safely and EvilDate toISOString override cannot inject JSON', async () => {
+test('Group 5 (S7): spoofed Date prototypes fail safely and EvilDate toISOString override cannot inject JSON', async () => {
   const codecs = await buildSecurityFixture();
 
   const bareFakeDate: Date = Object.create(Date.prototype);
@@ -439,7 +444,7 @@ test('Group 5 (S5): spoofed Date prototypes fail safely and EvilDate toISOString
   );
 });
 
-test('Group 5 (S7): Record<string, string> stringification ignores non-enumerable toJSON hijack on root and nested fields', async () => {
+test('Group 5 (S5): Record<string, string> stringification ignores non-enumerable toJSON hijack on root and nested fields', async () => {
   const codecs = await buildSecurityFixture();
 
   assert.equal(codecs.recordString.stringify(withNonEnumerableToJson({ k: 'v' })), '{"k":"v"}');
@@ -452,6 +457,13 @@ test('Group 5 (S7): Record<string, string> stringification ignores non-enumerabl
   assert.equal(
     codecs.nestedRecord.stringify({ id: '1', meta: withNonEnumerableToJson({}) }),
     '{"id":"1","meta":{}}',
+  );
+
+  // Enumerable toJSON under { validate: false } must not hijack output via JSON.stringify; stringifyJsonString rejects the function entry.
+  const enumerableToJson = { k: 'v', toJSON: () => 'pwned' } as unknown as Record<string, string>;
+  assert.throws(
+    () => codecs.nestedRecord.stringify({ id: '1', meta: enumerableToJson }, { validate: false }),
+    isLibError(LibErrorKind.Serialization),
   );
 });
 

@@ -559,7 +559,7 @@ export type DepthInspection = 'ok' | 'tooDeep' | 'cycle';
  * below decides without risking call-stack overflow.
  */
 export function inspectValueDepth(value: unknown, maxDepth: number): DepthInspection {
-  if (maxDepth === Infinity || value === null || typeof value !== 'object' || isOpaqueLeaf(value)) return 'ok';
+  if (value === null || typeof value !== 'object' || isOpaqueLeaf(value)) return 'ok';
   plainWalkBudget = PLAIN_WALK_BUDGET;
   if (fitsPlainWalk(value, Math.min(maxDepth, PLAIN_WALK_MAX_DEPTH))) return 'ok';
   const onPath = new Set<object>();
@@ -593,6 +593,7 @@ export function inspectValueDepth(value: unknown, maxDepth: number): DepthInspec
  * and `assert` call `inspectValueDepth` directly so cycles are rejected before recursive validators run.
  */
 export function valueNestsDeeperThan(value: unknown, maxDepth: number): boolean {
+  if (maxDepth === Infinity) return false;
   return inspectValueDepth(value, maxDepth) === 'tooDeep';
 }
 
@@ -884,15 +885,10 @@ function walkConversionInput(
   path: (string | number)[],
   options: { readonly walkCustomPrototypes: boolean },
 ): void {
-  interface Frame {
-    readonly node: object;
-    readonly hasKey: boolean;
-    readonly keys: readonly string[] | undefined;
-    readonly length: number;
-    index: number;
-  }
-  const keysOf = (node: object): readonly string[] | undefined => {
-    if (Array.isArray(node)) return undefined;
+  type Frame =
+    | { readonly kind: 'array'; readonly node: readonly unknown[]; readonly hasKey: boolean; index: number }
+    | { readonly kind: 'object'; readonly node: object; readonly keys: readonly string[]; readonly hasKey: boolean; index: number };
+  const keysOf = (node: object): readonly string[] => {
     const definition = findGeneratedModelDefinition(node);
     if (definition) {
       if (!definition.additionalProperties) return definition.fields;
@@ -918,20 +914,18 @@ function walkConversionInput(
       return;
     }
     active.add(value);
-    const keys = keysOf(value);
-    stack.push({
-      node: value,
-      hasKey: key !== undefined,
-      keys,
-      length: keys === undefined ? (value as readonly unknown[]).length : keys.length,
-      index: 0,
-    });
+    if (Array.isArray(value)) {
+      stack.push({ kind: 'array', node: value, hasKey: key !== undefined, index: 0 });
+    } else {
+      stack.push({ kind: 'object', node: value, keys: keysOf(value), hasKey: key !== undefined, index: 0 });
+    }
   };
   enter(root, undefined);
   while (stack.length > 0) {
     const frame = stack[stack.length - 1];
     if (frame === undefined) break;
-    if (frame.index >= frame.length) {
+    const length = frame.kind === 'array' ? frame.node.length : frame.keys.length;
+    if (frame.index >= length) {
       stack.pop();
       active.delete(frame.node);
       visited.add(frame.node);
@@ -940,8 +934,8 @@ function walkConversionInput(
     }
     const idx = frame.index;
     frame.index++;
-    if (frame.keys === undefined) {
-      enter((frame.node as readonly unknown[])[idx], idx);
+    if (frame.kind === 'array') {
+      enter(frame.node[idx], idx);
     } else {
       const name = frame.keys[idx];
       if (name !== undefined) enter(Reflect.get(frame.node, name), name);

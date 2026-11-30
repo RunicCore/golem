@@ -592,7 +592,13 @@ function emitObjectInline(
   // An object with no declared field writes `{}`, unless it declares its other names as data.
   if (properties.length === 0 && !hasExtras) return code`'{}'`;
   if (isPlainDataMap(descriptor)) {
-    return code`(typeof (${value} as Record<string, unknown>)['toJSON'] !== 'function' ? ${rt.serde.stringifyJsonScalar}(${value} as never) : ${rt.serde.stringifyJsonScalar}(${emitEncodedRecord(descriptor, value, ctx)} as never))`;
+    const mapAdditional = extraKeyValues(descriptor);
+    const mapEntry = identifier('entry');
+    const writeEntry = mapAdditional !== undefined
+      ? emitValue(mapAdditional, mapEntry, ctx)
+      : code`${rt.serde.stringifyJsonScalar}(${mapEntry})`;
+    const fallback = code`((map: Record<string, unknown>) => { let out = '{', sep = false; for (const key of Object.keys(map)) { const ${mapEntry} = map[key]; if (${mapEntry} === undefined) continue; if (sep) out += ','; out += ${rt.serde.stringifyJsonString}(key) + ':' + ${writeEntry}; sep = true; } return out + '}'; })(${value} as Record<string, unknown>)`;
+    return code`(typeof (${value} as Record<string, unknown>)['toJSON'] !== 'function' ? ${rt.serde.stringifyJsonScalar}(${value} as never) : ${fallback})`;
   }
   if (hasExtras) {
     // The other names are data: the encoded record keeps them, and a wire value is already encoded.

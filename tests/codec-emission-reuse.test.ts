@@ -114,7 +114,7 @@ test('a nested call to a model of the same module runs unvalidated inside the on
   // protects: T-363 a nested model call inside one outer check runs no validator of its own
   const { runtime, calls } = await countedPaymentRuntime();
   // The trusted path reaches the nested Money through its own core, which neither validates nor takes options.
-  assert.doesNotThrow(() => runtime.stringifyPayment({ ...value, id: 7 }, { validate: false }));
+  assert.doesNotThrow(() => runtime.stringifyPayment({ ...value, extra: 7 }, { validate: false }));
   assert.deepEqual(runtime.toWireFormatPayment({ ...value, id: 7 }, { validate: false }), { ...wire, id: 7 });
   assert.equal(calls.size, 0);
   assert.equal(runtime.stringifyPayment(value), JSON.stringify(wire));
