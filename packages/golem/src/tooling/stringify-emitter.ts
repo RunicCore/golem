@@ -377,6 +377,22 @@ function accessRead(expression: Code, name: string, bare: boolean = isRecordExpr
 }
 
 /**
+ * Like `accessRead`, but for optional fields whose name exists on `Object.prototype`
+ * (`constructor`, `toString`, `valueOf`, `hasOwnProperty`, etc.), guards the read with
+ * `Object.prototype.propertyIsEnumerable.call` so inherited prototype members are never serialized or copied.
+ * Normal field names emit the exact same fast direct property read.
+ */
+function accessOptionalRead(expression: Code, name: string, bare: boolean = isRecordExpression(expression)): { readonly read: Code; readonly shape: ReadShape } {
+  const base = accessRead(expression, name, bare);
+  if (!(name in Object.prototype)) return base;
+  const target = bare ? expression : code`(${expression} as Record<string, unknown>)`;
+  return {
+    read: code`(Object.prototype.propertyIsEnumerable.call(${target}, ${literal(name)}) ? ${base.read} : undefined)`,
+    shape: 'other',
+  };
+}
+
+/**
  * The read of a property of a decoded expression, and its shape: the input of a read that a union above holds in a local, a
  * cast read of the root `wire`, or the read itself.
  */
@@ -435,7 +451,7 @@ function emitInlineObjectField(
   leadingComma: boolean,
   ctx: EmitCtx,
 ): Code {
-  const { read, shape } = accessRead(expression, name);
+  const { read, shape } = required ? accessRead(expression, name) : accessOptionalRead(expression, name);
   const input = inputSlot(name, shape);
   const piece = emitValue(property, inputOf(input), ctx);
   const local = localCode('inlineField', ctx.inlineLocals?.size ?? index);
@@ -575,7 +591,9 @@ function emitObjectInline(
   const hasExtras = extraKeyValues(descriptor) !== undefined;
   // An object with no declared field writes `{}`, unless it declares its other names as data.
   if (properties.length === 0 && !hasExtras) return code`'{}'`;
-  if (isPlainDataMap(descriptor)) return code`${rt.serde.stringifyJsonScalar}(${value} as never)`;
+  if (isPlainDataMap(descriptor)) {
+    return code`(typeof (${value} as Record<string, unknown>)['toJSON'] !== 'function' ? ${rt.serde.stringifyJsonScalar}(${value} as never) : ${rt.serde.stringifyJsonScalar}(${emitEncodedRecord(descriptor, value, ctx)} as never))`;
+  }
   if (hasExtras) {
     // The other names are data: the encoded record keeps them, and a wire value is already encoded.
     return code`${rt.serde.stringifyJsonScalar}(${ctx.wireIdentity ? value : emitEncodedRecord(descriptor, value, ctx)} as never)`;
@@ -687,7 +705,7 @@ function emitLenientObjectStringify(
   const header = stringifyHeader(identifier(fn), code`Record<string, unknown>`, ctx);
   const lines: Code[] = [];
   const fields = properties.map(([name, property], index) => {
-    const { read } = accessRead(inputOf(value), name);
+    const { read } = accessOptionalRead(inputOf(value), name);
     const field = localCode('field', index);
     const piece = localCode('piece', index);
     lines.push(
@@ -743,9 +761,6 @@ function emitObjectStringify(
     return stringifyFunction(stringifyHeader(name, code`Record<string, unknown>`, ctx), [code`  return '{}';`], guard, valueSlot);
   }
   const header = stringifyHeader(name, code`Record<string, unknown>`, ctx);
-  if (isPlainDataMap(descriptor)) {
-    return stringifyFunction(header, [code`  return ${rt.serde.stringifyJsonScalar}(${value} as never);`], guard, valueSlot);
-  }
   if (!additional && properties.every(([property]) => required.has(property))) {
     const concatenated = emitRequiredObjectConcat(properties, value, ctx);
     return stringifyFunction(header, [...inlineLocalLines(ctx), code`  return '{' + ${concatenated};`], guard, valueSlot);
@@ -753,6 +768,9 @@ function emitObjectStringify(
   if (ctx.lenientRoot && !additional && properties.some(([property]) => descriptor.required.includes(property))) return emitLenientObjectStringify(fn, descriptor, ctx, guard, valueSlot);
   const lines: Code[] = [
     // The native writer calls a `toJSON` of the value, which the per-entry writer below never does: a value that has one takes that writer.
+    ...(isPlainDataMap(descriptor) ? [
+      code`  if (typeof ${value}['toJSON'] !== 'function') return ${rt.serde.stringifyJsonScalar}(${value} as never);`,
+    ] : []),
     ...(isNumberMap(descriptor) ? [
       code`  if (typeof ${value}['toJSON'] !== 'function') {`,
       code`    for (const entry of Object.values(${value})) {`,
@@ -765,7 +783,7 @@ function emitObjectStringify(
     code`  let sep = false;`,
   ];
   for (const [index, [property, schema]] of properties.entries()) {
-    const { read, shape } = accessRead(value, property);
+    const { read, shape } = required.has(property) ? accessRead(value, property) : accessOptionalRead(value, property);
     const input = inputSlot(property, shape);
     const piece = emitValue(schema, inputOf(input), ctx);
     const local = localCode('value', index);
@@ -1585,7 +1603,7 @@ function emitDecodedRecord(
   if (fields.length === 0) return value;
   const required = new Set(descriptor.required);
   return emitComputedRecord(fields.map(([name, property]) => {
-    const { read, shape } = decodeRead(ctx, value, name);
+    const { read, shape } = required.has(name) ? decodeRead(ctx, value, name) : (name in Object.prototype ? accessOptionalRead(value, name) : decodeRead(ctx, value, name));
     const input = inputSlot(name, shape);
     const before = fallibleCount(ctx);
     const decoded = emitDecodeValue(property, inputOf(input), { ...ctx, decodeLocals: undefined });
@@ -1767,7 +1785,7 @@ function emitFillFunction(
       if (optional) captured.push([name, presentName]);
       if (!optional) {
         // A required field that is carried reads the wire itself, so it is written against that read.
-        const direct = accessRead(inputOf(wireRoot), name);
+        const direct = accessOptionalRead(inputOf(wireRoot), name);
         const carried = emitFillValue(property, direct.read, direct.shape, field, localCode('wire', index), ctx);
         const onWire = (piece: Code): Code => bindInput(piece, wireRoot, code`wire`);
         propertyWrites.push(...carried.statements.map((row) => indented(onWire(row), 2)), ...write(onWire(carried.value)));
@@ -1914,7 +1932,7 @@ function emitEncodedRecordStatements(
   const tailLines: Code[] = [];
   let inTail = false;
   for (const [index, [name, property]] of fields.entries()) {
-    const { read, shape } = accessRead(expression, name, bare);
+    const { read, shape } = !required.has(name) || admitsUndefined(property) ? accessOptionalRead(expression, name, bare) : accessRead(expression, name, bare);
     const input = inputSlot(name, shape);
     const encoded = emitEncodeValue(property, inputOf(input), ctx);
     // A field whose value is undefined is omitted, as stringify and JSON.stringify do; a required field is omitted only when its type admits undefined.

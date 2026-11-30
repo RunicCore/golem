@@ -12,7 +12,7 @@ import {
   toIssue,
   type Issue,
 } from './errors.js';
-import { nestingDepthError, readRootFields, resolveMaxDepth, textNestsDeeperThan, valueNestsDeeperThan, type StripPlanRef } from './conversion.js';
+import { assertAcyclicGraph, inspectValueDepth, nestingDepthError, readRootFields, resolveMaxDepth, textNestsDeeperThan, valueNestsDeeperThan, type StripPlanRef } from './conversion.js';
 import { withoutInstanceState } from './presence.js';
 import type { SchemaIssue } from './issue-messages.js';
 import type { GeneratedModelConstructor, ModelValidationContext, WireFormat } from './model.js';
@@ -310,6 +310,9 @@ export function parseJson(text: string): unknown {
  * quotes, escapes, controls, surrogates, and JS line separators use it.
  */
 export function stringifyJsonString(value: string): string {
+  if (typeof value !== 'string') {
+    throw new LibError(LibErrorKind.Serialization, 'Expected a string.');
+  }
   const length = value.length;
   for (let index = 0; index < length; index += 1) {
     const point = value.charCodeAt(index);
@@ -521,12 +524,17 @@ export function createObjectCodec<T>(id: string, impl: ObjectCodecImpl<T>): Obje
     // The bound judges the root the implementation reads, so nesting that a root getter supplies counts with `allowGetter`.
     validate: (value, options): value is T => {
       const checked = options?.allowGetter === true ? readRoot(value, undefined) : value;
-      if (bounded && valueNestsDeeperThan(checked, resolveMaxDepth(options?.maxDepth))) return false;
+      if (bounded && inspectValueDepth(checked, resolveMaxDepth(options?.maxDepth)) !== 'ok') return false;
       return impl.validate(checked, options);
     },
     assert: (value, options) => {
       const checked = options?.allowGetter === true ? readRoot(value, undefined) : value;
-      if (bounded) rejectDeepValue(checked, options);
+      if (bounded) {
+        const limit = resolveMaxDepth(options?.maxDepth);
+        const depth = inspectValueDepth(checked, limit);
+        if (depth === 'tooDeep') throw nestingDepthError(limit);
+        if (depth === 'cycle') assertAcyclicGraph(checked, LibErrorKind.Deserialization);
+      }
       const result = impl.assert(checked, options);
       return checked === value ? result : value as T;
     },

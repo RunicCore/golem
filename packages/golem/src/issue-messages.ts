@@ -300,6 +300,10 @@ function limitKey(detail: Extract<SchemaIssueDetail, { code: 'tooSmall' | 'tooBi
   }
 }
 
+function truncateKey(key: string): string {
+  return key.length > 128 ? `${key.slice(0, 125)}...` : key;
+}
+
 function specFor(key: SharedIssueKey, values: Readonly<Record<string, unknown>>): IssueMessageSpec {
   return { key, values, defaultValue: renderTemplate(key, values) };
 }
@@ -316,9 +320,9 @@ export function issueMessageSpec(detail: IssueDetail): IssueMessageSpec {
     case 'required':
       return specFor('golem.required', { key: detail.key });
     case 'unknownKey':
-      return specFor('golem.unknownKey', { key: detail.key });
+      return specFor('golem.unknownKey', { key: truncateKey(detail.key) });
     case 'invalidKey':
-      return specFor('golem.invalidKey', { key: detail.key });
+      return specFor('golem.invalidKey', { key: truncateKey(detail.key) });
     case 'literal':
       return specFor('golem.literal', { expected: detail.expected.map(value => JSON.stringify(value)) });
     case 'union':

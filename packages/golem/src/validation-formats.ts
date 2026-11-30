@@ -36,6 +36,7 @@ function isIpv4(text: string): boolean {
 }
 
 function isIpv6(text: string): boolean {
+  if (text.length > 45) return false;
   if (!/^[0-9A-Fa-f:.]+$/.test(text)) return false;
   const compression = text.indexOf('::');
   if (compression !== text.lastIndexOf('::')) return false;

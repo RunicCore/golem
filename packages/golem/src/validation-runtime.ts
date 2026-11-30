@@ -332,14 +332,24 @@ class KeyWalk {
   }
 }
 
+const dateGetTime = Date.prototype.getTime;
+
 function dateText(date: Date): string | undefined {
-  const time = date.getTime();
-  return time === time ? `d${time}` : undefined;
+  try {
+    const time = dateGetTime.call(date);
+    return time === time ? `d${time}` : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The validity of a `Date` binding: an instance can be a `Date` and hold no time (`new Date(NaN)`). */
 export function hasFiniteTime(instance: Date): boolean {
-  return Number.isFinite(instance.getTime());
+  try {
+    return Number.isFinite(dateGetTime.call(instance));
+  } catch {
+    return false;
+  }
 }
 
 /**

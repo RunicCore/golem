@@ -1,4 +1,4 @@
-import { defineModelProperty } from './conversion.js';
+import { DEFAULT_MAX_DEPTH, defineModelProperty } from './conversion.js';
 import { conversionError } from './conversion-error.js';
 import { LibErrorKind } from './errors.js';
 import { MODEL_FIELDS_KEY } from './schema-keywords.js';
@@ -51,22 +51,27 @@ export function isStateKey(fields: readonly string[] | undefined, key: string): 
  */
 export function withoutInstanceState<Value>(value: Value): Value {
   if (value === null || typeof value !== 'object') return value;
-  return withoutInstanceStateAt(value, new Set()) as Value;
+  return withoutInstanceStateAt(value, new Set(), new Map(), 0) as Value;
 }
 
-function withoutInstanceStateAt(value: object, ancestors: Set<object>): object {
+function withoutInstanceStateAt(value: object, ancestors: Set<object>, memo: Map<object, object>, depth: number): object {
   if (ancestors.has(value)) throw conversionError(LibErrorKind.Serialization, 'Cyclic values cannot be encoded.');
+  const cached = memo.get(value);
+  if (cached !== undefined) return cached;
+  if (depth > DEFAULT_MAX_DEPTH) throw conversionError(LibErrorKind.Serialization, 'Maximum nesting depth exceeded.');
   if (Array.isArray(value)) {
     ancestors.add(value);
     let copy: unknown[] | undefined;
     for (let index = 0; index < value.length; index += 1) {
       const element: unknown = value[index];
-      const written = element !== null && typeof element === 'object' ? withoutInstanceStateAt(element, ancestors) : element;
+      const written = element !== null && typeof element === 'object' ? withoutInstanceStateAt(element, ancestors, memo, depth + 1) : element;
       if (written !== element) copy ??= value.slice();
       if (copy !== undefined) copy[index] = written;
     }
     ancestors.delete(value);
-    return copy ?? value;
+    const result = copy ?? value;
+    memo.set(value, result);
+    return result;
   }
   const declared = instanceFields(value);
   if (declared === undefined && (ArrayBuffer.isView(value) || typeof Reflect.get(value, 'toJSON') === 'function')) return value;
@@ -86,7 +91,7 @@ function withoutInstanceStateAt(value: object, ancestors: Set<object>): object {
       continue;
     }
     const child: unknown = Reflect.get(value, key);
-    const written = child !== null && typeof child === 'object' ? withoutInstanceStateAt(child, ancestors) : child;
+    const written = child !== null && typeof child === 'object' ? withoutInstanceStateAt(child, ancestors, memo, depth + 1) : child;
     if (written !== child && copy === undefined) {
       copy = {};
       for (let earlier = 0; earlier < index; earlier += 1) {
@@ -97,5 +102,7 @@ function withoutInstanceStateAt(value: object, ancestors: Set<object>): object {
     if (copy !== undefined) defineModelProperty(copy, key, written);
   }
   ancestors.delete(value);
-  return copy ?? value;
+  const result = copy ?? value;
+  memo.set(value, result);
+  return result;
 }
