@@ -139,12 +139,12 @@ Hand-written code copies each field and converts each date, and checks nothing. 
 
 | Model | Decode | Encode | Parse | Stringify |
 | --- | --- | --- | --- | --- |
-| Flat | 0.44 | 0.75 | 0.69 | 0.99 |
-| Nested | 0.27 | 0.56 | 0.74 | 0.80 |
-| Union | 0.25 | 0.55 | 0.50 | 0.72 |
-| Array of 100 items | 0.43 | 0.78 | 0.70 | 0.81 |
-| Tuple | 0.37 | 0.73 | 0.61 | 0.78 |
-| Optional fields | 0.51 | 0.81 | 0.70 | 0.87 |
+| Flat | 0.46 | 0.89 | 0.73 | 1.09 |
+| Nested | 0.36 | 0.80 | 0.81 | 0.95 |
+| Union | 0.28 | 0.77 | 0.55 | 1.02 |
+| Array of 100 items | 0.46 | 0.92 | 0.73 | 0.90 |
+| Tuple | 0.40 | 0.91 | 0.64 | 0.95 |
+| Optional fields | 0.53 | 0.93 | 0.74 | 1.04 |
 
 They are point-in-time v1.2.0 snapshots measured with `npm run bench:handwritten`. Golem uses a generated JSON string writer for `stringify`, while the hand-written baseline calls `JSON.stringify` without validation. Run `npm run bench:handwritten` to reproduce them on your machine.
 
@@ -152,9 +152,9 @@ They are point-in-time v1.2.0 snapshots measured with `npm run bench:handwritten
 
 These figures are point-in-time v1.2.0 snapshots reproducible via `npm run bench:extras`, which measures three extra dimensions on your machine:
 
-- **Split SDK validator bundle size** (minified and gzipped with `esbuild`): one split standalone operation validator vs the full 5-operation SDK, Zod, and Ajv. On Golem 1.2.0, one split validator bundles to **4.98 KB gzip** (vs **19.3 KB** for the full 5-operation SDK, **38.6 KB** for Ajv, and **92.7 KB** for Zod).
+- **Split SDK validator bundle size** (minified and gzipped with `esbuild`): one split standalone operation validator vs the full 5-operation SDK, Zod, and Ajv. On Golem 1.2.0, one split validator bundles to **5.09 KB gzip** (vs **20.1 KB** for the full 5-operation SDK, **38.6 KB** for Ajv, and **92.7 KB** for Zod).
 - **Full error collection (`failFast: false`)**: Golem's single-pass full validator vs Zod, Ajv (`allErrors: true`), and `class-validator` (`stopAtFirstError: false`).
-- **Direct TypeScript-to-IR generation speed**: wall time and emitted size across 10, 50, and 100 models (100 models generate in ~326 ms).
+- **Direct TypeScript-to-IR generation speed**: wall time and emitted size across 10, 50, and 100 models (100 models generate in ~354 ms).
 
 ## What is measured
 
