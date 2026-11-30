@@ -74,6 +74,8 @@ export interface Notation {
   readonly literals: Code;
   /** The type of a constant that holds the tag list of each branch of a union. */
   readonly tagLists: Code;
+  /** Casts a narrowed record for symbol indexing in TypeScript; identity in JavaScript. */
+  readonly asPropertyRecord: (value: Code) => Code;
 }
 
 const NONE = code``;
@@ -94,8 +96,9 @@ export const NOTATIONS: Readonly<Record<Language, Notation>> = {
     stringList: code`: string[] | undefined`,
     literals: code`: readonly ${rtType.validation.JsonValue}[]`,
     tagLists: code`: readonly (readonly ${rtType.validation.JsonValue}[])[]`,
+    asPropertyRecord: value => code`(${value} as Record<PropertyKey, unknown>)`,
   },
-  js: { value: NONE, path: NONE, issues: NONE, all: NONE, sanity: NONE, record: NONE, verdict: NONE, wrapperResult: NONE, read: NONE, fastCheck: NONE, stringList: NONE, literals: NONE, tagLists: NONE },
+  js: { value: NONE, path: NONE, issues: NONE, all: NONE, sanity: NONE, record: NONE, verdict: NONE, wrapperResult: NONE, read: NONE, fastCheck: NONE, stringList: NONE, literals: NONE, tagLists: NONE, asPropertyRecord: value => value },
 };
 
 export function functionParameters(fn: IrFunction, notation: Notation, reads: Reads): Code {

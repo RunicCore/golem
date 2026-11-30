@@ -15,7 +15,7 @@ export function presentValue(value: object, key: string): unknown {
   return propertyIsEnumerable.call(value, key) ? Reflect.get(value, key) : undefined;
 }
 
-const fieldsKey = Symbol.for(MODEL_FIELDS_KEY);
+export const modelFieldsKey = Symbol.for(MODEL_FIELDS_KEY);
 
 /**
  * The names that the own model of a golem model instance declares, or `undefined` when the value holds no program
@@ -25,7 +25,7 @@ const fieldsKey = Symbol.for(MODEL_FIELDS_KEY);
 export function instanceFields(value: object): readonly string[] | undefined {
   const prototype = Object.getPrototypeOf(value);
   if (prototype === Object.prototype || prototype === null) return undefined;
-  const declared: unknown = prototype[fieldsKey];
+  const declared: unknown = prototype[modelFieldsKey];
   return Array.isArray(declared) ? declared as readonly string[] : undefined;
 }
 

@@ -336,7 +336,7 @@ function fastKeyTest(writer: FunctionWriter, request: KeyTestRequest): KeyTest {
           `closedReq:${JSON.stringify([...declaredKeys].sort())}`,
         );
         const count = writer.fresh('count');
-        writer.open(code`if (Object.getPrototypeOf(${value}) === Object.prototype)`);
+        writer.open(code`if (${writer.state.notation.asPropertyRecord(value)}[${runtime.modelFieldsKey}] === undefined)`);
         writer.line(code`let ${count} = 0;`);
         writer.open(code`for (const ${key} in ${value})`);
         writer.line(code`if (!Object.prototype.hasOwnProperty.call(${value}, ${key})) continue;`);
@@ -370,7 +370,7 @@ function fastKeyTest(writer: FunctionWriter, request: KeyTestRequest): KeyTest {
       );
       const seen = writer.fresh('seen');
       writer.line(code`let ${seen} = 0;`);
-      writer.open(code`if (Object.getPrototypeOf(${value}) === Object.prototype)`);
+      writer.open(code`if (${writer.state.notation.asPropertyRecord(value)}[${runtime.modelFieldsKey}] === undefined)`);
       writer.open(code`for (const ${key} in ${value})`);
       writer.line(code`if (!Object.prototype.hasOwnProperty.call(${value}, ${key})) continue;`);
       writer.open(code`switch (${key})`);

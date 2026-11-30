@@ -3,7 +3,7 @@ import { instanceFields, isStateKey, presentValue } from './presence.js';
 import { MODEL_CODEC_IDS_KEY } from './schema-keywords.js';
 export type { SchemaIssue, SchemaIssueDetail } from './issue-messages.js';
 export type { JsonValue } from './errors.js';
-export { instanceFields, isStateKey };
+export { instanceFields, isStateKey, modelFieldsKey } from './presence.js';
 
 /**
  * A generated validator; with `all` false it returns at the first issue. With `sanity` true it checks the shape only: it

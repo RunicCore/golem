@@ -4,7 +4,7 @@
  */
 export {
   callValidation, closedKeysMask, closedRequiredKeys, codePointLength, definedKeys, duplicateItems, globalInstanceTest, hasFiniteTime, instanceFields, isMultipleOf, isMultipleOfScaled, isObject, isPresent,
-  isStateKey, leafPasses, mergeEvaluation, newEvaluation, readAll, readClosedMask, readClosedSet, selectedModel,
+  isStateKey, leafPasses, mergeEvaluation, modelFieldsKey, newEvaluation, readAll, readClosedMask, readClosedSet, selectedModel,
 } from './validation-runtime.js';
 export { checkFormat, formatTest } from './validation-formats.js';
 export { jsonEqual } from './json-equal.js';

@@ -46,6 +46,118 @@ function isPrimitive(value: unknown): value is string | number | boolean | null 
   return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 }
 
+type RejectTarget = 'undefined' | 'undefined-and-null';
+
+/** True only when `schema` unconditionally rejects `target` (`undefined`, or both `undefined` and `null`). */
+function schemaRejects(
+  schema: IrSchema,
+  functions: readonly IrFunction[],
+  target: RejectTarget,
+  seen: ReadonlySet<number> = new Set(),
+): boolean {
+  switch (schema.kind) {
+    case 'never': return true;
+    case 'always': return false;
+    case 'checks': return schema.checks.some(check => checkRejects(check, functions, target, seen));
+    default: return assertNever(schema);
+  }
+}
+
+function fnRejects(
+  fnId: number,
+  functions: readonly IrFunction[],
+  target: RejectTarget,
+  seen: ReadonlySet<number>,
+): boolean {
+  if (seen.has(fnId)) return false;
+  const fn = functions[fnId];
+  if (fn === undefined) return false;
+  const next = new Set(seen);
+  next.add(fnId);
+  return schemaRejects(fn.body, functions, target, next);
+}
+
+function checkRejects(
+  check: IrCheck,
+  functions: readonly IrFunction[],
+  target: RejectTarget,
+  seen: ReadonlySet<number>,
+): boolean {
+  switch (check.kind) {
+    case 'type':
+      return target === 'undefined' || !check.names.includes('null');
+    case 'literal':
+      return target === 'undefined' || !check.values.includes(null);
+    case 'class':
+      return true;
+    case 'instance':
+      return check.selects === 'of' && check.required;
+    case 'call':
+      return fnRejects(check.fn, functions, target, seen);
+    case 'allOf':
+      return check.branches.some(branch => schemaRejects(branch, functions, target, seen));
+    case 'union':
+      return check.branches.length > 0 && check.branches.every(fnId => fnRejects(fnId, functions, target, seen));
+    case 'validation':
+      return check.fn !== undefined && fnRejects(check.fn, functions, target, seen);
+    case 'format':
+    case 'string':
+    case 'number':
+    case 'array':
+    case 'object':
+    case 'not':
+    case 'conditional':
+    case 'dependentSchemas':
+    case 'unevaluatedProperties':
+    case 'unevaluatedItems':
+      return false;
+    default:
+      return assertNever(check);
+  }
+}
+
+function checkReadsNoNested(check: IrCheck): boolean {
+  switch (check.kind) {
+    case 'type':
+      return check.names.every(name => name !== 'object' && name !== 'array');
+    case 'literal':
+      return check.values.every(isPrimitive);
+    case 'string':
+    case 'number':
+    case 'format':
+    case 'class':
+    case 'instance':
+      return true;
+    case 'object':
+    case 'array':
+    case 'call':
+    case 'allOf':
+    case 'union':
+    case 'not':
+    case 'conditional':
+    case 'dependentSchemas':
+    case 'unevaluatedProperties':
+    case 'unevaluatedItems':
+    case 'validation':
+      return false;
+    default:
+      return assertNever(check);
+  }
+}
+
+/** True when `schema` never reads nested object/array properties of its value. */
+function schemaReadsNoNested(schema: IrSchema): boolean {
+  switch (schema.kind) {
+    case 'always':
+    case 'never':
+      return true;
+    case 'checks':
+      return schema.checks.every(checkReadsNoNested);
+    default:
+      return assertNever(schema);
+  }
+}
+
 /** What the passes of one object check share: its key test, and the patterns of `patternProperties` with their expressions. */
 interface ObjectPass {
   readonly check: IrObject;
@@ -555,6 +667,16 @@ export class FunctionWriter {
    * `undefined` item only. Without a schema, the hole test is all there is.
    */
   private arrayItem(index: Code, value: Code, schema: IrSchema | undefined): void {
+    if (this.mode.fail.leaves && schema !== undefined && schemaRejects(schema, this.functions, 'undefined-and-null')) {
+      this.atChild(index, () => {
+        const item = this.fresh('item');
+        const declaration = this.lines.length;
+        this.line(code`const ${item}${this.state.notation.read} = ${value}[${index}];`);
+        this.schema(schema, item);
+        if (!this.readsFrom(item, declaration + 1)) this.lines.splice(declaration, 1);
+      });
+      return;
+    }
     const hole = code`!(${index} in ${value})`;
     const issue = code`code: 'type', expected: ${literalCode(JSON_TYPE_NAMES)}`;
     if (schema === undefined) {
@@ -666,14 +788,26 @@ export class FunctionWriter {
   }
 
   /** `required` and `dependentRequired`. */
-  private requiredKeys({ check, test: { presence } }: ObjectPass): void {
+  private requiredKeys({ check, test }: ObjectPass): void {
+    const { presence } = test;
+    const elidableRequired = new Set<string>();
+    if (this.mode.fail.leaves && check.dependentRequired.length === 0 && (check.additional?.kind !== 'schema' || test.list === undefined)) {
+      let nestedSeen = false;
+      for (const prop of check.properties) {
+        if (!nestedSeen && schemaRejects(prop.schema, this.functions, 'undefined')) elidableRequired.add(prop.key);
+        if (!schemaReadsNoNested(prop.schema)) nestedSeen = true;
+      }
+    }
     const required = (key: string): LeafCheck => ({
       fails: code`!${presence.present(key)}`,
       issue: code`code: 'required', key: ${literalCode(key)}`,
       path: code`[...${PATH}, ${literalCode(key)}]`,
       ...(check.ownerPrefix === undefined ? {} : { owner: `${check.ownerPrefix}.${key}` }),
     });
-    for (const key of check.required) this.leaf(required(key));
+    for (const key of check.required) {
+      if (elidableRequired.has(key)) continue;
+      this.leaf(required(key));
+    }
     for (const { trigger, keys: dependents } of check.dependentRequired) {
       if (dependents.length === 0) continue;
       this.open(code`if (${presence.present(trigger)})`);
