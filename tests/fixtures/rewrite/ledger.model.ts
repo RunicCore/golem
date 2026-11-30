@@ -1,6 +1,6 @@
-import { TLedgerBaseModel } from './ledger.model.generated.js';
+import { model } from '@exprtlabs/golem/model';
 
 export type TLedger = { id: string };
-export class Ledger extends TLedgerBaseModel {}
-export class AdminLedger extends TLedgerBaseModel {}
+export class Ledger extends model<TLedger>() {}
+export class AdminLedger extends model<TLedger>() {}
 export class RushLedger extends AdminLedger {}

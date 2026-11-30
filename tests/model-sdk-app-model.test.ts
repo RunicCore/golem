@@ -32,7 +32,7 @@ export type TChargeRecord = IModel<Charge>;
  * validator of `appModel` calls when it validates `value`: each is replaced by a probe in turn, so the call goes through the module's own scope.
  */
 function validatorsOfModels(root: string, appModel: string, value: unknown): { compiled: Record<string, number>; reached: string[] } {
-  const { exports, scope } = runModuleScope(fs.readFileSync(path.join(root, 'src/generated/models/models.validators.generated.ts'), 'utf8'));
+  const { exports, scope } = runModuleScope(fs.readFileSync(path.join(root, '.golem/models/models.validators.generated.ts'), 'utf8'));
   const functions: Record<string, string[]> = {};
   for (const name of Object.keys(scope)) {
     const model = typeof scope[name] === 'function' ? /^f\d+_(\w+?)_[0-9a-f]{8}/.exec(name)?.[1] : undefined;
@@ -58,7 +58,7 @@ test('a golem-mode model over an SDK type takes the SDK limits and writes no val
   const project = await loadGolemModeProject(scope, 'sdk-app-model-', [CHARGES], true, { 'src/charge.model.ts': CHARGE_MODEL });
   assert.deepEqual(validatorsOfModels(project.root, 'TChargeRecord', { id: 'c1', amount: 2 }), { compiled: { Charge: 4 }, reached: ['Charge'] });
 
-  const generated = await loadFunctions(built(project.root, 'src/charge.model.generated.js'), ['fromWireFormatTChargeRecord']);
+  const generated = await loadFunctions(built(project.root, '.golem/models/src/charge.model.generated.js'), ['fromWireFormatTChargeRecord']);
   assert.deepEqual(generated.fromWireFormatTChargeRecord({ id: 'c1', amount: 2, at: '2025-01-02T03:04:05Z' }), { id: 'c1', amount: 2, at: new Date('2025-01-02T03:04:05Z') });
   assert.throws(() => generated.fromWireFormatTChargeRecord({ id: 'too-long', amount: 2 }), /id/);
 });
@@ -74,7 +74,7 @@ export type TChargeRecord = IModel<Charge>;
   });
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
-  const generated = await loadFunctions(built(root, 'charge.model.generated.js'), ['parseTChargeRecord', 'stringifyTChargeRecord']);
+  const generated = await loadFunctions(built(root, '__golem__/models/src/charge.model.generated.js'), ['parseTChargeRecord', 'stringifyTChargeRecord']);
   const wire = { id: 'c1', at: '2025-01-02T03:04:05Z', day: '2025-01-02', spent: 'PT5M' };
   const charge = requireRecord(generated.parseTChargeRecord(JSON.stringify(wire)), 'charge');
   assert.deepEqual([charge.at instanceof Temporal.Instant, charge.day instanceof Temporal.PlainDate, charge.spent instanceof Temporal.Duration], [true, true, true]);
@@ -82,13 +82,12 @@ export type TChargeRecord = IModel<Charge>;
   assert.throws(() => generated.parseTChargeRecord(JSON.stringify({ ...wire, at: 'yesterday' })), /Temporal\.Instant|at/);
 });
 
-const CLASS_MODEL = `import type { IModel } from '@exprtlabs/golem/model';
+const CLASS_MODEL = `import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 import type { Charge } from '../sdk/charges/index.js';
-import { TChargeRecordBaseModel } from './charge.model.generated.js';
 export type TChargeRecord = IModel<Charge>;
-export class ChargeRecord extends TChargeRecordBaseModel {}
-export class TrackedCharge extends TChargeRecordBaseModel {
-  constructor(values: ConstructorParameters<typeof TChargeRecordBaseModel>[0], readonly note: string) { super(values); }
+export class ChargeRecord extends model<TChargeRecord>() {}
+export class TrackedCharge extends model<TChargeRecord>() {
+  constructor(values: ModelInit<TChargeRecord>, readonly note: string) { super(values); }
 }
 `;
 const CLASS_USE = `import { fromWireFormat } from '@exprtlabs/golem/serde';
@@ -131,7 +130,7 @@ test('a golem-mode model over an SDK type has its own class, a constructor with 
 test('a golem-mode model over an SDK type chooses its own level, never above the project level', async () => {
   // protects: T-700 R-75 R-76 R-77 the level of a model over an SDK type is its own: it may lower the project's, and raising it stops generation
   const lowered = await loadGolemModeProject(scope, 'sdk-app-model-level-', [CHARGES], true, { 'src/charge.model.ts': `${CHARGE_MODEL}export type TLooseCharge = IModel<Charge, { validation: false }>;\n` });
-  const generated = await loadFunctions(built(lowered.root, 'src/charge.model.generated.js'), ['fromWireFormatTChargeRecord', 'fromWireFormatTLooseCharge']);
+  const generated = await loadFunctions(built(lowered.root, '.golem/models/src/charge.model.generated.js'), ['fromWireFormatTChargeRecord', 'fromWireFormatTLooseCharge']);
   assert.throws(() => generated.fromWireFormatTChargeRecord({ id: 'too-long', amount: 1 }), /id/);
   assert.deepEqual(generated.fromWireFormatTLooseCharge({ id: 'too-long', amount: 1 }), { id: 'too-long', amount: 1 });
 
@@ -150,12 +149,11 @@ const MONEY: GolemModeSdkSetup = {
   folder: 'sdk/payments',
   name: 'Payments',
 };
-const MONEY_MODEL = `import type { IModel } from '@exprtlabs/golem/model';
+const MONEY_MODEL = `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Money } from '../sdk/payments/index.js';
-import { TMoneyBaseModel } from './money.model.generated.js';
 export type TMoney = IModel<Money>;
 export type TBasket = IModel<{ price: Money; label: string }>;
-export class MoneyRecord extends TMoneyBaseModel {}
+export class MoneyRecord extends model<TMoney>() {}
 `;
 const MONEY_USE = `import { parse } from '@exprtlabs/golem/serde';
 import type { TBasket } from './money.model.js';
@@ -178,8 +176,8 @@ test('parse<T> reads an app model over an SDK model of golem mode, with the limi
   assert.throws(() => readBasket('{"price":{"amount":-1,"currency":"USD"},"label":"x"}'), (error: unknown) => error instanceof LibError
     && error.kind === LibErrorKind.Validation && JSON.stringify(error.issues.map(issue => [issue.code, issue.path])) === '[["tooSmall",["price","amount"]]]');
   // The model that holds Money converts it with the codec of the SDK's codecs file.
-  const companion = fs.readFileSync(path.join(project.root, 'src/money.model.generated.ts'), 'utf8');
-  assert.match(companion, /import \{[^}]*\bfromWireFormatMoney\b[^}]*\} from "\.\/generated\/models\/sdk\/payments\.sdk\.generated\.js"/);
+  const companion = fs.readFileSync(path.join(project.root, '.golem/models/src/money.model.generated.ts'), 'utf8');
+  assert.match(companion, /import \{[^}]*\bfromWireFormatMoney\b[^}]*\} from "\.\.\/sdk\/payments\.sdk\.generated\.js"/);
 });
 
 test('a standalone model over an SDK type with Temporal dates derives from the plain type and converts the dates', async () => {
@@ -187,11 +185,10 @@ test('a standalone model over an SDK type with Temporal dates derives from the p
   const { root, sourceRoot } = createModelProject(scope, { prefix: 'sdk-app-model-standalone-', name: 'standalone-sdk-model', linkWorkspaceNodeModules: true, compilerOptions: { lib: ['ES2023', 'DOM', 'DOM.Iterable', 'esnext.temporal'] } });
   await generateMaterializedSdk(chargeDocument(), { output: path.join(sourceRoot, 'sdk'), name: 'Charges', dates: 'temporal', profile: { validation: true, allowAny: false } });
   writeModelSources(sourceRoot, {
-    'charge.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+    'charge.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Charge } from './sdk/index.js';
-import { TChargeRecordBaseModel } from './charge.model.generated.js';
 export type TChargeRecord = IModel<Charge>;
-export class ChargeRecord extends TChargeRecordBaseModel {}
+export class ChargeRecord extends model<TChargeRecord>() {}
 `,
     'use.ts': `import { parse, stringify } from '@exprtlabs/golem/serde';
 import { ChargeRecord } from './charge.model.js';
@@ -223,7 +220,7 @@ test('a golem-mode model over an SDK type that holds another SDK type checks the
   const project = await loadGolemModeProject(scope, 'sdk-app-model-nested-', [NESTED], true, { 'src/charge.model.ts': CHARGE_MODEL });
   assert.deepEqual(validatorsOfModels(project.root, 'TChargeRecord', { id: 'c1', price: { value: 2 } }), { compiled: { Charge: 4, Money: 4 }, reached: ['Charge'] });
 
-  const generated = await loadFunctions(built(project.root, 'src/charge.model.generated.js'), ['fromWireFormatTChargeRecord', 'toWireFormatTChargeRecord']);
+  const generated = await loadFunctions(built(project.root, '.golem/models/src/charge.model.generated.js'), ['fromWireFormatTChargeRecord', 'toWireFormatTChargeRecord']);
   const charge = requireRecord(generated.fromWireFormatTChargeRecord({ id: 'c1', price: { value: 2, at: '2025-01-02T03:04:05Z' } }), 'charge');
   assert.deepEqual(charge.price, { value: 2, at: new Date('2025-01-02T03:04:05Z') });
   assert.throws(() => generated.fromWireFormatTChargeRecord({ id: 'c1', price: { value: -1 } }), /Model validation failed/);
@@ -251,7 +248,7 @@ export type TNodeRecord = IModel<Node>;
   const project = await loadGolemModeProject(scope, 'sdk-app-model-recursive-', [tree], true, { 'src/node.model.ts': model });
   assert.deepEqual(validatorsOfModels(project.root, 'TNodeRecord', { value: 'a', children: [{ value: 'b' }] }), { compiled: { Node: 4 }, reached: ['Node'] });
 
-  const generated = await loadFunctions(built(project.root, 'src/node.model.generated.js'), ['fromWireFormatTNodeRecord', 'toWireFormatTNodeRecord']);
+  const generated = await loadFunctions(built(project.root, '.golem/models/src/node.model.generated.js'), ['fromWireFormatTNodeRecord', 'toWireFormatTNodeRecord']);
   const wire = { value: 'a', children: [{ value: 'b', children: [{ value: 'c', at: '2025-01-02T03:04:05.000Z' }] }] };
   const read = generated.fromWireFormatTNodeRecord(wire);
   assert.deepEqual(read, { value: 'a', children: [{ value: 'b', children: [{ value: 'c', at: new Date('2025-01-02T03:04:05Z') }] }] });
@@ -275,7 +272,7 @@ import type { Event } from '../sdk/events/index.js';
 export type TEventRecord = IModel<Event>;
 `;
   const project = await loadGolemModeProject(scope, 'sdk-app-model-webhook-', [{ document, folder: 'sdk/events', name: 'Events' }], true, { 'src/event.model.ts': model });
-  const generated = await loadFunctions(built(project.root, 'src/event.model.generated.js'), ['fromWireFormatTEventRecord', 'toWireFormatTEventRecord']);
+  const generated = await loadFunctions(built(project.root, '.golem/models/src/event.model.generated.js'), ['fromWireFormatTEventRecord', 'toWireFormatTEventRecord']);
   assert.deepEqual(generated.fromWireFormatTEventRecord({ id: 'e1', at: '2025-01-02T03:04:05Z' }), { id: 'e1', at: new Date('2025-01-02T03:04:05Z') });
   assert.throws(() => generated.fromWireFormatTEventRecord({ id: 'too-long' }), /Model validation failed/);
   assert.throws(() => generated.toWireFormatTEventRecord({ id: 'too-long' }), /Model validation failed/);
@@ -301,7 +298,7 @@ import type { Code, Currency, Email, Legacy, Status } from '../sdk/charges/index
 export type TRecord = IModel<{ plain: Currency; tagged: Currency & MinLength<2>; branded: Currency & { readonly __brand: 'C' } & MinLength<2>; code: Code; legacy: Legacy; status: Status; email: Email; maybe: Currency | null }>;
 `;
   const project = await loadGolemModeProject(scope, 'sdk-app-model-scalar-', [sdk], true, { 'src/record.model.ts': model });
-  const generated = await loadFunctions(built(project.root, 'src/record.model.generated.js'), ['fromWireFormatTRecord']);
+  const generated = await loadFunctions(built(project.root, '.golem/models/src/record.model.generated.js'), ['fromWireFormatTRecord']);
   const valid = { plain: 'AB', tagged: 'AB', branded: 'AB', code: null, legacy: 'AB', status: 'shut', email: 'a@b.co', maybe: null };
   assert.deepEqual(generated.fromWireFormatTRecord(valid), valid);
   assert.deepEqual(requireRecord(generated.fromWireFormatTRecord({ ...valid, code: 'ABC' }), 'record').code, 'ABC');
@@ -343,7 +340,7 @@ import type { Extra, Ident, Tags } from '../sdk/charges/index.js';
 export type TRecord = IModel<{ tags: Tags; ident: Ident; extra: Extra }>;
 `;
   const project = await loadGolemModeProject(scope, 'sdk-app-model-alias-', [sdk], true, { 'src/record.model.ts': model });
-  const generated = await loadFunctions(built(project.root, 'src/record.model.generated.js'), ['fromWireFormatTRecord']);
+  const generated = await loadFunctions(built(project.root, '.golem/models/src/record.model.generated.js'), ['fromWireFormatTRecord']);
   const valid = { tags: [1, 9], ident: 'ABC', extra: { a: 9 } };
   assert.deepEqual(generated.fromWireFormatTRecord(valid), valid);
   assert.deepEqual(requireRecord(generated.fromWireFormatTRecord({ ...valid, ident: 7 }), 'record').ident, 7);
@@ -398,7 +395,7 @@ test('a $ref sibling that the named schema already implies lets an app model gen
     }),
   };
   const project = await loadGolemModeProject(scope, 'sdk-app-model-ref-sibling-', [implied], true, { 'src/record.model.ts': model });
-  const generated = await loadFunctions(built(project.root, 'src/record.model.generated.js'), ['fromWireFormatTRecord']);
+  const generated = await loadFunctions(built(project.root, '.golem/models/src/record.model.generated.js'), ['fromWireFormatTRecord']);
   assert.deepEqual(generated.fromWireFormatTRecord({ price: { value: 3 } }), { price: { value: 3 } });
   assert.throws(() => generated.fromWireFormatTRecord({ price: { value: 11 } }), /Model validation failed/);
 
@@ -418,7 +415,7 @@ test('a $ref sibling that the named schema already implies lets an app model gen
       Charge: { type: 'object', required: ['price'], properties: { price: { $ref: '#/components/schemas/Amount', maximum: 20 } } },
     }),
   };
-  const loose = await loadFunctions(built((await loadGolemModeProject(scope, 'sdk-app-model-ref-loose-', [looser], true, { 'src/record.model.ts': model })).root, 'src/record.model.generated.js'), ['fromWireFormatTRecord']);
+  const loose = await loadFunctions(built((await loadGolemModeProject(scope, 'sdk-app-model-ref-loose-', [looser], true, { 'src/record.model.ts': model })).root, '.golem/models/src/record.model.generated.js'), ['fromWireFormatTRecord']);
   assert.deepEqual(loose.fromWireFormatTRecord({ price: 3 }), { price: 3 });
   assert.throws(() => loose.fromWireFormatTRecord({ price: 11 }), (error: unknown) => error instanceof LibError
     && error.kind === LibErrorKind.Validation && error.causedByInput === true && error.message === 'Model validation failed.'
@@ -441,12 +438,12 @@ test('a golem-mode model over an SDK discriminated union decodes each tag to its
       } },
     },
   };
-  const model = `import type { IModel } from '@exprtlabs/golem/model';
+  const model = `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Dog, Owner } from '../sdk/pets/index.js';
-import { TOwnerRecordBaseModel } from './owner.model.generated.js';
 export type TOwnerRecord = IModel<Owner>;
 export type TKennel = IModel<{ dog: Dog | null }>;
-export class OwnerRecord extends TOwnerRecordBaseModel {}
+export class OwnerRecord extends model<TOwnerRecord>() {}
+export class Kennel extends model<TKennel>() {}
 `;
   const use = `import { fromWireFormat } from '@exprtlabs/golem/serde';
 import { OwnerRecord } from './owner.model.js';
@@ -461,10 +458,10 @@ export const read = (wire: unknown) => fromWireFormat<OwnerRecord>(wire);
     && error.kind === LibErrorKind.Validation && error.causedByInput === true && error.message === 'Model validation failed.'
     && JSON.stringify(error.issues.map(issue => [issue.code, issue.path])) === '[["literal",["pet","petType"]]]');
   // A nullable SDK node keeps the value it is given: the same object, and null stays null.
-  const { TKennelBaseModel } = await loadModelClasses(built(project.root, 'src/owner.model.generated.js'), ['TKennelBaseModel']);
+  const { Kennel } = await loadModelClasses(built(project.root, 'src/owner.model.js'), ['Kennel']);
   const given = { petType: 'dog', bornAt: new Date('2025-01-02T03:04:05Z') };
-  assert.equal(requireRecord(new TKennelBaseModel({ dog: given }), 'kennel').dog, given);
-  assert.equal(requireRecord(new TKennelBaseModel({ dog: null }), 'kennel').dog, null);
+  assert.equal(requireRecord(new Kennel({ dog: given }), 'kennel').dog, given);
+  assert.equal(requireRecord(new Kennel({ dog: null }), 'kennel').dog, null);
 });
 
 test('a companion over SDK types imports the SDK types, compiles under noUnusedLocals, and takes the SDK value as its init', async () => {
@@ -474,12 +471,13 @@ import type { Charge, Money } from '../sdk/charges/index.js';
 export type TChargeRecord = IModel<Charge>;
 export type TBasket = IModel<{ price: Money; label: string }>;
 `;
-  const assign = `import type { Charge, Money } from '../sdk/charges/index.js';
-import type { TBasketInit, TChargeRecordInit } from './charge.model.generated.js';
+  const assign = `import type { ModelInit } from '@exprtlabs/golem/model';
+import type { Charge, Money } from '../sdk/charges/index.js';
+import type { TBasket, TChargeRecord } from './charge.model.js';
 declare const charge: Charge;
 declare const money: Money;
-export const chargeInit: TChargeRecordInit = charge;
-export const basketInit: TBasketInit = { price: money, label: 'x' };
+export const chargeInit: ModelInit<TChargeRecord> = charge;
+export const basketInit: ModelInit<TBasket> = { price: money, label: 'x' };
 `;
   const project = writeGolemModeProject(scope, 'sdk-app-model-types-', [NESTED], true);
   writeModelSources(project.root, { 'src/charge.model.ts': model, 'src/assign.ts': assign });
@@ -489,7 +487,7 @@ export const basketInit: TBasketInit = { price: money, label: 'x' };
 test('the JSON type of an app model over an SDK type with a date is the wire form, not the SDK type', async () => {
   // protects: T-748 T-750 an SDK node whose wire form differs from its plain form (a date) gets a JSON type of its own
   const model = "import type { IModel } from '@exprtlabs/golem/model';\nimport type { Charge } from '../sdk/charges/index.js';\nexport type TRecord = IModel<Charge>;\n";
-  const use = "import type { TRecordJSON } from './record.model.generated.js';\nexport const wire: TRecordJSON = { id: 'c1', amount: 2, at: '2025-01-02T03:04:05Z' };\n// @ts-expect-error the wire form of a date is its text, not a Date\nexport const plain: TRecordJSON = { id: 'c1', amount: 2, at: new Date() };\n";
+  const use = "import type { WireFormat } from '@exprtlabs/golem/serde';\nimport type { TRecord } from './record.model.js';\nexport const wire: WireFormat<TRecord> = { id: 'c1', amount: 2, at: '2025-01-02T03:04:05Z' };\n// @ts-expect-error the wire form of a date is its text, not a Date\nexport const plain: WireFormat<TRecord> = { id: 'c1', amount: 2, at: new Date() };\n";
   // The build is the check: it fails when the JSON type is the SDK type, which takes a Date.
   await buildGolemModeProject('sdk-app-model-json-', CHARGES, { 'src/record.model.ts': model, 'src/use.ts': use });
 });
@@ -504,11 +502,10 @@ test('a golem-mode model over an SDK type that holds a recursive array beside a 
       Tree: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['label'], properties: { label: { type: 'string' }, at: { type: 'string', format: 'date-time' }, children: ref('Tree') } } },
     }),
   };
-  const model = `import type { IModel, IObject } from '@exprtlabs/golem/model';
+  const model = `import { model, type IModel, type IObject } from '@exprtlabs/golem/model';
 import type { Charge } from '../sdk/trees/index.js';
-import { TBoxBaseModel } from './box.model.generated.js';
 export type TBox = IModel<Charge>;
-export class Box extends TBoxBaseModel {}
+export class Box extends model<TBox>() {}
 export type TShelf = IObject<Charge>;
 `;
   const use = `import { fromWireFormat } from '@exprtlabs/golem/serde';
@@ -532,7 +529,7 @@ export const readShelf = (wire: unknown) => fromWireFormat<TShelf>(wire);
   assert.equal(requireRecord(readShelf({ id: 'c1', items: 'text' }), 'shelf').items, 'text');
 
   // The write goes the other way: the dates of the array go out as text, validated or not.
-  const generated = await loadFunctions(built(project.root, 'src/box.model.generated.js'), ['stringifyTBox', 'stringifyTShelf']);
+  const generated = await loadFunctions(built(project.root, '.golem/models/src/box.model.generated.js'), ['stringifyTBox', 'stringifyTShelf']);
   const value = { id: 'c1', items: [{ label: 'a', at: new Date(instant), children: [] }] };
   const text = `{"id":"c1","items":[{"label":"a","at":"${instant}","children":[]}]}`;
   for (const options of [undefined, { validate: false }]) {
@@ -555,7 +552,7 @@ import { encodeCharge, decodeCharge } from './codecs.js';
 export type TLedger = IModel<{ charge: Charge & TSerde<typeof encodeCharge, typeof decodeCharge> }>;
 `,
   });
-  const generated = await loadFunctions(built(project.root, 'src/ledger.model.generated.js'), ['stringifyTLedger', 'toWireFormatTLedger']);
+  const generated = await loadFunctions(built(project.root, '.golem/models/src/ledger.model.generated.js'), ['stringifyTLedger', 'toWireFormatTLedger']);
   const value = { charge: { id: 'c1', amount: 2 } };
   assert.deepEqual(generated.toWireFormatTLedger(value), { charge: 'c1:2' });
   assert.equal(generated.stringifyTLedger(value), '{"charge":"c1:2"}');
@@ -592,7 +589,7 @@ import { encodeCat, decodeCat } from './codecs.js';
 export type TKennel = IModel<{ pet: ((Cat & TSerde<typeof encodeCat, typeof decodeCat>) | { petType: 'fish'; fins: number }) & Discriminator<'petType'> }>;
 `,
     });
-    const generated = await loadFunctions(built(project.root, 'src/kennel.model.generated.js'), ['fromWireFormatTKennel', 'stringifyTKennel', 'toWireFormatTKennel']);
+    const generated = await loadFunctions(built(project.root, '.golem/models/src/kennel.model.generated.js'), ['fromWireFormatTKennel', 'stringifyTKennel', 'toWireFormatTKennel']);
     const value = { pet: { petType: 'cat', lives: 3 } };
     assert.equal(generated.stringifyTKennel(value), '{"pet":{"petType":"cat","livesLeft":3}}');
     assert.deepEqual(generated.toWireFormatTKennel(value), { pet: { petType: 'cat', livesLeft: 3 } });

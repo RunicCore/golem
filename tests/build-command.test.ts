@@ -65,7 +65,7 @@ export function load(t: string) { return parse<Payment>(t); }
 test('a project with no generated file builds in one golem build, and the built JavaScript runs', async (t) => {
   const root = sourceOnlyProject(t, 'build-generates');
   write(root, 'src/use.ts', USE);
-  const companion = path.join(root, 'src/money.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/money.model.generated.ts');
   assert.equal(fs.existsSync(companion), false, 'the fixture holds sources, golem.yaml and tsconfig only');
   assert.equal(fs.existsSync(path.join(root, '.golem')), false, 'the fixture holds no local state of golem');
   assert.deepEqual(await build(root), { exitCode: 0 });
@@ -83,7 +83,7 @@ test('a second build with no change runs no job and emits nothing again', async 
   const first = await buildAndListJobs(root);
   assert.equal(first.exitCode, 0);
   assert.deepEqual(first.ran, ['generator:out', 'model'], 'the first build ran every job');
-  const companion = path.join(root, 'src/money.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/money.model.generated.ts');
   const emitted = mtimes(path.join(root, 'build'), '.js');
   assert.ok(emitted.size > 0);
 
@@ -152,7 +152,7 @@ test('an argument golem build sets itself is rejected with the reason and the wo
     assert.throws(() => parseArguments(['build', flag, 'value']), (error: Error) => error.message.startsWith(`golem build sets ${flag} itself (`) && error.message.endsWith('); set it in tsconfig.json'), flag);
   }
   // outFile has no tsconfig way out: the message gives the reason and the bundle route instead.
-  assert.throws(() => parseArguments(['build', '--outFile', 'all.js']), { message: 'golem build sets --outFile itself (TypeScript 7 removed outFile and TypeScript 6 deprecates it, so one build cannot write the same files on both); emit one file for each source, then bundle with esbuild or Vite and the golem plugin' });
+  assert.throws(() => parseArguments(['build', '--outFile', 'all.js']), { message: 'golem build sets --outFile itself (TypeScript 7 removed outFile); emit one file for each source, then bundle with esbuild or Vite and the golem plugin' });
   const root = serdeProject(t, 'build-owned-flag');
   const result = await golemBuild(root, ['--noCheck']);
   assert.notEqual(result.code, 0);

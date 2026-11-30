@@ -18,7 +18,7 @@ The page has two tabs.
 A column is one setup of Golem. Each setup turns JSON text into a value and back.
 
 - **Golem (IObject)** uses an [`IObject` declaration](/guide/models#iobject-or-imodel). It gives plain objects, checks every rule, rejects unknown properties and converts [`TSerde` fields](/guide/serialization#change-the-json-form).
-- **Golem (IModel)** uses an [`IModel` declaration](/guide/models#iobject-or-imodel). It gives instances of the generated class, with validation off.
+- **Golem (IModel)** uses an [`IModel` declaration](/guide/models#iobject-or-imodel). It gives instances of the model class, with validation off.
 - **Golem (IModel, validated)** uses the same declaration with Golem's own generated [validators](/reference/config#validation-profiles) on.
 
 </template>
@@ -139,14 +139,22 @@ Hand-written code copies each field and converts each date, and checks nothing. 
 
 | Model | Decode | Encode | Parse | Stringify |
 | --- | --- | --- | --- | --- |
-| Flat | 0.43 | 0.79 | 0.65 | 1.01 |
-| Nested | 0.38 | 0.61 | 0.81 | 0.91 |
-| Union | 0.34 | 0.72 | 0.55 | 0.84 |
-| Array of 100 items | 0.44 | 0.81 | 0.68 | 0.83 |
-| Tuple | 0.39 | 0.74 | 0.64 | 0.86 |
-| Optional fields | 0.63 | 0.81 | 0.74 | 0.93 |
+| Flat | 0.44 | 0.75 | 0.69 | 0.99 |
+| Nested | 0.27 | 0.56 | 0.74 | 0.80 |
+| Union | 0.25 | 0.55 | 0.50 | 0.72 |
+| Array of 100 items | 0.43 | 0.78 | 0.70 | 0.81 |
+| Tuple | 0.37 | 0.73 | 0.61 | 0.78 |
+| Optional fields | 0.51 | 0.81 | 0.70 | 0.87 |
 
-They were measured at commit 76aedcb. To measure them on your machine, run `npm run bench:handwritten`.
+They are point-in-time v1.2.0 snapshots measured with `npm run bench:handwritten`. Golem uses a generated JSON string writer for `stringify`, while the hand-written baseline calls `JSON.stringify` without validation. Run `npm run bench:handwritten` to reproduce them on your machine.
+
+## Split SDK bundle size and build speed
+
+These figures are point-in-time v1.2.0 snapshots reproducible via `npm run bench:extras`, which measures three extra dimensions on your machine:
+
+- **Split SDK validator bundle size** (minified and gzipped with `esbuild`): one split standalone operation validator vs the full 5-operation SDK, Zod, and Ajv. On Golem 1.2.0, one split validator bundles to **4.98 KB gzip** (vs **19.3 KB** for the full 5-operation SDK, **38.6 KB** for Ajv, and **92.7 KB** for Zod).
+- **Full error collection (`failFast: false`)**: Golem's single-pass full validator vs Zod, Ajv (`allErrors: true`), and `class-validator` (`stopAtFirstError: false`).
+- **Direct TypeScript-to-IR generation speed**: wall time and emitted size across 10, 50, and 100 models (100 models generate in ~326 ms).
 
 ## What is measured
 
@@ -179,7 +187,7 @@ The run is short, so read the ratios between setups in one run and not the absol
 1. **The same JSON text.** Every setup gets the same JSON text for a case and parses it in its own way.
 2. **Proof before timing.** Each setup must turn its parsed value back into the original JSON. A setup that validates must reject each invalid variant of the payload. A setup that fails gets no number. These checks run in a separate process.
 3. **One process for each setup, valid input only.** Each setup is timed in its own process, on valid input only. A validator runs slower after it has rejected differently shaped input, because V8 optimizes its generated function again for the new object shapes. The cost tab times invalid input in a separate process.
-4. **A rotated order.** The run has two rounds, and the setup order reverses in the second round. The order of the cases rotates for each batch. In each round a case is warmed up for 120 ms and then timed in two batches of 90 ms, so the table shows the median of four batches.
+4. **A rotated order.** The run has four interleaved rounds with balanced rotation across setups. In each round a case is warmed up for 200 ms and then timed in two batches of 100 ms, so the table shows the median of eight batches.
 5. **Every result is consumed.** A checksum reads each result, so the engine cannot remove the timed call.
 6. **The spread is recorded.** Each case stores its minimum, median and maximum.
 
@@ -203,6 +211,6 @@ npm run bench -- --adapters golem-object --payloads simple
 ```
 
 - The payloads are `simple`, `nested`, `array`, `checkout`, `checkout-plain`, `serde-none`, `serde-many`, `union-tagged`, `union-class`, `temporal`, `recursive`, `unique-strings`, `unique-objects`, `unique-small`, `unique-nested`, `nest-query` and `client-call`.
-- The run prints its tables to the console and writes `.cache/benchmark/results.json`.
+- The run prints its tables to the console and writes `scripts/benchmark/results.json` for full runs (filtered runs write `.cache/benchmark/results.json`).
 - A name that is not valid stops the run before it starts, with exit code 2. The message lists the valid names.
 - The run stores the machine load with the numbers, so stop other work on the machine first.

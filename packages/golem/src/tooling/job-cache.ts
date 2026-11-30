@@ -144,7 +144,21 @@ export function insideAny(directories: readonly string[], filename: string): boo
  * The files of a directory, as sorted paths relative to it. Dot-directories (`.golem` among them) and node_modules are skipped, as the
  * output scan skips them, and so is a directory `excluded` names: the project's compiler output.
  */
-function listFiles(directory: string, excluded: (filename: string) => boolean, prefix = ''): string[] {
+function listFiles(
+  directory: string,
+  excluded: (filename: string) => boolean,
+  prefix = '',
+  visitedDirs: Set<string> = new Set(),
+): string[] {
+  let realDir: string;
+  try {
+    realDir = fs.realpathSync(directory);
+  } catch (error) {
+    if (hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'ELOOP') || hasErrorCode(error, 'ENOTDIR')) return [];
+    throw error;
+  }
+  if (visitedDirs.has(realDir)) return [];
+  visitedDirs.add(realDir);
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(directory, { withFileTypes: true });
@@ -155,9 +169,20 @@ function listFiles(directory: string, excluded: (filename: string) => boolean, p
   const listed: string[] = [];
   for (const entry of entries) {
     const filename = path.join(directory, entry.name);
-    if (entry.isDirectory()) {
+    let isDir = entry.isDirectory();
+    if (entry.isSymbolicLink()) {
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(filename);
+      } catch (error) {
+        if (hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'ELOOP')) continue;
+        throw error;
+      }
+      isDir = stat.isDirectory();
+    }
+    if (isDir) {
       if (entry.name.startsWith('.') || entry.name === 'node_modules' || excluded(filename)) continue;
-      listed.push(...listFiles(filename, excluded, `${prefix}${entry.name}/`));
+      listed.push(...listFiles(filename, excluded, `${prefix}${entry.name}/`, visitedDirs));
     } else if (!excluded(filename)) listed.push(`${prefix}${entry.name}`);
   }
   return listed.sort();
@@ -386,6 +411,8 @@ export class JobInputs {
 
   read(filename: string): void {
     const resolved = path.resolve(filename);
+    // `.golem` holds golem's own state and centralized generated models, never user inputs.
+    if (isInsideDirectory(path.join(this.root, '.golem'), resolved)) return;
     if (!this.digests.has(resolved)) this.digests.set(resolved, inputDigest(resolved, this.excluded, this.root));
   }
 
@@ -395,9 +422,10 @@ export class JobInputs {
    * the job read it: a write, or a restored modification time, sets that time to now), gets `untracked`, so the next run runs the job again. `own` are the job's own outputs, which are not inputs.
    */
   finish(config: GolemConfig, watchInputs: readonly string[], own: ReadonlySet<string>): Record<string, string> {
+    const golemDir = path.join(this.root, '.golem');
     for (const input of watchInputs) {
       const resolved = path.resolve(input);
-      if (own.has(resolved) || this.digests.has(resolved)) continue;
+      if (own.has(resolved) || this.digests.has(resolved) || isInsideDirectory(golemDir, resolved)) continue;
       if (this.isUntracked(resolved)) this.digests.set(resolved, UNTRACKED);
       else this.read(resolved);
     }

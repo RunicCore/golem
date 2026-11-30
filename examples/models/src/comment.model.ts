@@ -1,8 +1,7 @@
 // #region object-and-model
-import type { IModel, IObject } from '@exprtlabs/golem/model';
-import { TThreadBaseModel } from './comment.model.generated.js';
+import { model, type IModel, type IObject } from '@exprtlabs/golem/model';
 
 export type TComment = IObject<{ text: string }>;
 export type TThread = IModel<{ comments: TComment[] }>;
-export class Thread extends TThreadBaseModel {}
+export class Thread extends model<TThread>() {}
 // #endregion object-and-model

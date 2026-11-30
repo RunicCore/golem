@@ -188,7 +188,7 @@ export function generateOpenApiModelArtifacts(
     }
     return source;
   };
-  const validatorsSource = new ImportSource('../validators.generated.js', false, { sorted: true });
+  const validatorsSource = new ImportSource('../validators/_shared.generated.js', false, { sorted: true });
   const files = new Map<string, string>();
   // Every group's validation plan comes first: the companions of a group import their validators by the names the
   // SDK's one validators module gives, and that module compiles every model in one plan.
@@ -469,7 +469,7 @@ export function generateOperationCodecs(
 ): ReadonlyMap<string, string> {
   const files = new Map<string, string>();
   for (const operation of operations) {
-    const validatorsSource = new ImportSource('../validators.generated.js', false, { sorted: true });
+    const validatorsSource = new ImportSource(`../validators/${operation.name}.generated.js`, false, { sorted: true });
     const groupSources = new Map(analysis.grouping.groups.map((group) => [group.id, new ImportSource(`../models/_${group.id}.js`, false, { sorted: true })] as const));
     const checks = validators?.get(operation.name);
     const shape = operationCodecShape(operation, analysis, checks && {

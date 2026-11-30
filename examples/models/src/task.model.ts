@@ -1,7 +1,6 @@
 // #region model-definition
-import { TTaskBaseModel } from './task.model.generated.js';
 // #region task-declaration
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Integer, Maximum, MinLength, Minimum, TSerde } from '@exprtlabs/golem/tags';
 import type { fromPriorityWord, toPriorityWord } from './priority-word.js';
 
@@ -14,7 +13,7 @@ export type TTask = IModel<{
 // #endregion task-declaration
 
 // #region task-class
-export class Task extends TTaskBaseModel {
+export class Task extends model<TTask>() {
   public toggle(): void {
     this.done = !this.done;
   }

@@ -16,9 +16,15 @@ import { emitGraphStringify } from './support/stringify-graph.js';
 // array, the parameters of a function, the validators compiled into scope, the passes over a field. A change that adds
 // work and keeps the bytes of the output the same makes a count differ.
 
+if (!DATE_FIELD.serde) throw new Error('DATE_FIELD must define serde');
+const CUSTOM_DATE_FIELD: ModelTypeDescriptor = {
+  ...DATE_FIELD,
+  serde: { ...DATE_FIELD.serde, id: 'test-custom#date' },
+};
+
 const money: ModelTypeDescriptor = {
   kind: 'object',
-  properties: { currency: { kind: 'string' }, at: DATE_FIELD, tags: { kind: 'array', item: { kind: 'string' } } },
+  properties: { currency: { kind: 'string' }, at: CUSTOM_DATE_FIELD, tags: { kind: 'array', item: { kind: 'string' } } },
   required: ['currency', 'at', 'tags'],
   additionalProperties: false,
 };

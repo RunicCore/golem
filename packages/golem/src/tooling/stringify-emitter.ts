@@ -9,6 +9,7 @@ import type { DescriptorSerde, ModelTypeDescriptor, SerdeFunctions } from '../mo
 import type { ValidationLevel, ValidationPlane } from '../object-codec.js';
 import type { SchemaGraph, SchemaNode } from './schema-graph.js';
 import { codecShortName, nodeHoldsSequence, patternSchemas } from './schema-graph.js';
+import { isProvablyValidBuiltinSerde } from './builtin-classes.js';
 import { serdeWireDescriptor } from './schema.js';
 import { requireComposedObject, type ModelBases } from './composition.js';
 import { STRIP_PLAN, StripPlans, type StripPlanEnv } from './strip-plan.js';
@@ -127,11 +128,11 @@ export interface CodecRuntimeOptions {
    */
   readonly passCheckNames?: (id: string) => { readonly structure: Code; readonly predicates: Code } | undefined;
   readonly serde?: StringifySerdeResolver;
-  readonly nestedConstruct?: (name: string, className?: string) => Code;
+  readonly nestedConstruct?: (name: string, className?: string, classFile?: string) => Code;
   /** The name a class model's rejection of a non-object input carries (`<Name> expected an object.`); a node with no name keeps its text. */
   readonly modelClassName?: (node: SchemaNode) => string | undefined;
   /** The class an instance of the model `name` is tested against in a union, when the module binds it. */
-  readonly nestedBase?: (name: string) => Code | undefined;
+  readonly nestedBase?: (name: string, className?: string, classFile?: string) => Code | undefined;
   readonly nestedImportedSerde?: (id: string) => NestedImportedSerde | undefined;
   /** The name of the wire stringify that the companion of a sibling codec exports; without it, `wireStringifyExportName`. */
   readonly siblingWireName?: (codecId: string) => Code;
@@ -376,6 +377,22 @@ function accessRead(expression: Code, name: string, bare: boolean = isRecordExpr
 }
 
 /**
+ * Like `accessRead`, but for optional fields whose name exists on `Object.prototype`
+ * (`constructor`, `toString`, `valueOf`, `hasOwnProperty`, etc.), guards the read with
+ * `Object.prototype.propertyIsEnumerable.call` so inherited prototype members are never serialized or copied.
+ * Normal field names emit the exact same fast direct property read.
+ */
+function accessOptionalRead(expression: Code, name: string, bare: boolean = isRecordExpression(expression)): { readonly read: Code; readonly shape: ReadShape } {
+  const base = accessRead(expression, name, bare);
+  if (!(name in Object.prototype)) return base;
+  const target = bare ? expression : code`(${expression} as Record<string, unknown>)`;
+  return {
+    read: code`(Object.prototype.propertyIsEnumerable.call(${target}, ${literal(name)}) ? ${base.read} : undefined)`,
+    shape: 'other',
+  };
+}
+
+/**
  * The read of a property of a decoded expression, and its shape: the input of a read that a union above holds in a local, a
  * cast read of the root `wire`, or the read itself.
  */
@@ -434,7 +451,7 @@ function emitInlineObjectField(
   leadingComma: boolean,
   ctx: EmitCtx,
 ): Code {
-  const { read, shape } = accessRead(expression, name);
+  const { read, shape } = required ? accessRead(expression, name) : accessOptionalRead(expression, name);
   const input = inputSlot(name, shape);
   const piece = emitValue(property, inputOf(input), ctx);
   const local = localCode('inlineField', ctx.inlineLocals?.size ?? index);
@@ -574,7 +591,15 @@ function emitObjectInline(
   const hasExtras = extraKeyValues(descriptor) !== undefined;
   // An object with no declared field writes `{}`, unless it declares its other names as data.
   if (properties.length === 0 && !hasExtras) return code`'{}'`;
-  if (isPlainDataMap(descriptor)) return code`${rt.serde.stringifyJsonScalar}(${value} as never)`;
+  if (isPlainDataMap(descriptor)) {
+    const mapAdditional = extraKeyValues(descriptor);
+    const mapEntry = identifier('entry');
+    const writeEntry = mapAdditional !== undefined
+      ? emitValue(mapAdditional, mapEntry, ctx)
+      : code`${rt.serde.stringifyJsonScalar}(${mapEntry})`;
+    const fallback = code`((map: Record<string, unknown>) => { let out = '{', sep = false; for (const key of Object.keys(map)) { const ${mapEntry} = map[key]; if (${mapEntry} === undefined) continue; if (sep) out += ','; out += ${rt.serde.stringifyJsonString}(key) + ':' + ${writeEntry}; sep = true; } return out + '}'; })(${value} as Record<string, unknown>)`;
+    return code`(typeof (${value} as Record<string, unknown>)['toJSON'] !== 'function' ? ${rt.serde.stringifyJsonScalar}(${value} as never) : ${fallback})`;
+  }
   if (hasExtras) {
     // The other names are data: the encoded record keeps them, and a wire value is already encoded.
     return code`${rt.serde.stringifyJsonScalar}(${ctx.wireIdentity ? value : emitEncodedRecord(descriptor, value, ctx)} as never)`;
@@ -686,7 +711,7 @@ function emitLenientObjectStringify(
   const header = stringifyHeader(identifier(fn), code`Record<string, unknown>`, ctx);
   const lines: Code[] = [];
   const fields = properties.map(([name, property], index) => {
-    const { read } = accessRead(inputOf(value), name);
+    const { read } = accessOptionalRead(inputOf(value), name);
     const field = localCode('field', index);
     const piece = localCode('piece', index);
     lines.push(
@@ -703,8 +728,12 @@ function emitLenientObjectStringify(
     return code`(${field.piece} !== undefined ? ${member}${index < first ? code` + ","` : code``} : '')`;
   });
   const present = join(fields.filter((field) => field.required).map((field) => code`${field.piece} !== undefined`), code` && `);
+  lines.push(code`  if (${present}) return '{' + ${join(chunks, code` + `)} + '}';`);
+  if (fields.length === 1 && fields[0].required) {
+    lines.push(code`  return '{}';`);
+    return stringifyFunction(header, [...inlineLocalLines(ctx), ...lines], guard, value);
+  }
   lines.push(
-    code`  if (${present}) return '{' + ${join(chunks, code` + `)} + '}';`,
     code`  let out = '{';`,
     code`  let sep = false;`,
   );
@@ -738,9 +767,6 @@ function emitObjectStringify(
     return stringifyFunction(stringifyHeader(name, code`Record<string, unknown>`, ctx), [code`  return '{}';`], guard, valueSlot);
   }
   const header = stringifyHeader(name, code`Record<string, unknown>`, ctx);
-  if (isPlainDataMap(descriptor)) {
-    return stringifyFunction(header, [code`  return ${rt.serde.stringifyJsonScalar}(${value} as never);`], guard, valueSlot);
-  }
   if (!additional && properties.every(([property]) => required.has(property))) {
     const concatenated = emitRequiredObjectConcat(properties, value, ctx);
     return stringifyFunction(header, [...inlineLocalLines(ctx), code`  return '{' + ${concatenated};`], guard, valueSlot);
@@ -748,6 +774,9 @@ function emitObjectStringify(
   if (ctx.lenientRoot && !additional && properties.some(([property]) => descriptor.required.includes(property))) return emitLenientObjectStringify(fn, descriptor, ctx, guard, valueSlot);
   const lines: Code[] = [
     // The native writer calls a `toJSON` of the value, which the per-entry writer below never does: a value that has one takes that writer.
+    ...(isPlainDataMap(descriptor) ? [
+      code`  if (typeof ${value}['toJSON'] !== 'function') return ${rt.serde.stringifyJsonScalar}(${value} as never);`,
+    ] : []),
     ...(isNumberMap(descriptor) ? [
       code`  if (typeof ${value}['toJSON'] !== 'function') {`,
       code`    for (const entry of Object.values(${value})) {`,
@@ -760,7 +789,7 @@ function emitObjectStringify(
     code`  let sep = false;`,
   ];
   for (const [index, [property, schema]] of properties.entries()) {
-    const { read, shape } = accessRead(value, property);
+    const { read, shape } = required.has(property) ? accessRead(value, property) : accessOptionalRead(value, property);
     const input = inputSlot(property, shape);
     const piece = emitValue(schema, inputOf(input), ctx);
     const local = localCode('value', index);
@@ -875,7 +904,11 @@ function nestedFromWireOptions(descriptor: ModelTypeDescriptor, ctx: EmitCtx): C
   const id = node?.codecId
     ?? (descriptor.kind === 'reference' ? descriptor.name : descriptor.kind === 'generated-model' ? descriptor.id : undefined);
   if (!id) return trustedOptions(ctx);
-  const given = ctx.nestedConstruct?.(id, descriptor.kind === 'reference' ? descriptor.className : undefined);
+  const given = ctx.nestedConstruct?.(
+    id,
+    descriptor.kind === 'reference' ? descriptor.className : undefined,
+    descriptor.kind === 'reference' ? descriptor.classFile : undefined,
+  );
   const ctor = given === undefined ? code`${rt.serde.requireIModelClass}(${literal(id)})` : given;
   return code`{ validate: false, construct: ${ctor} }`;
 }
@@ -1184,7 +1217,16 @@ function modelBasesOf({ graph, modelBases }: EmitCtx): ModelBases {
       const declared = modelBases.basesOf(graph.nodeFor({ kind: 'reference', name: id })?.name ?? id);
       return declared.flatMap((base) => [base, ...[...graph.nodes.values()].filter((node) => node.name === base).map((node) => node.codecId)]);
     },
+    ...(modelBases.complete ? { complete: true as const } : {}),
   };
+}
+
+function variantModelId(variant: ModelTypeDescriptor, ctx: EmitCtx): string | undefined {
+  const node = ctx.graph.nodeFor(variant);
+  if (node) return node.codecId;
+  if (variant.kind === 'reference') return variant.name;
+  if (variant.kind === 'generated-model') return variant.id;
+  return undefined;
 }
 
 function resolveObjectDescriptor(
@@ -1269,16 +1311,18 @@ function emitTaggedVariantUnion(
     expression: value,
     property: dispatch.property,
     direction,
+    modelBases: modelBasesOf(ctx),
     // A branch that assigned a local of the writer's function (see `writerLocals`) cannot stand in a function of its own.
     ...(writerLocals(ctx) === options.localsBefore ? { standalone: true as const } : {}),
     ...(tagLocal === undefined ? {} : { tagLocal }),
     ...(direction === 'encode-json' ? { nullish: code`'null'` } : {}),
     ...(rest === undefined ? {} : { rest, restIsInstance }),
     ...(fallback === undefined ? {} : { fallback }),
-    ...(fallbackClass === undefined ? {} : { fallbackClass }),
+    ...(fallbackClass === undefined ? {} : { fallbackClass, fallbackModelId: fallbackVariant ? variantModelId(fallbackVariant, ctx) : undefined }),
     branches: variants.map((variant, position) => ({
       values: dispatch.values[position],
       className: variantClassName(variant, ctx, pickDirection),
+      modelId: variantModelId(variant, ctx),
       convert: conversions[position],
       writesTag: (() => {
         const object = objectFor(variant);
@@ -1306,9 +1350,13 @@ function writerLocals(ctx: EmitCtx): number {
  */
 function variantClassName(variant: ModelTypeDescriptor, ctx: EmitCtx, direction: VariantPick['direction']): Code | undefined {
   if (variant.kind !== 'reference') return undefined;
-  if (shouldConstructNested(variant, ctx)) return ctx.nestedConstruct?.(ctx.graph.nodeFor(variant)?.codecId ?? variant.name, variant.className);
+  const node = ctx.graph.nodeFor(variant);
+  const base = node
+    ? (ctx.nestedBase?.(node.codecId, variant.className, variant.classFile) ?? ctx.nestedBase?.(node.name, variant.className, variant.classFile))
+    : ctx.nestedBase?.(variant.name, variant.className, variant.classFile);
+  if (shouldConstructNested(variant, ctx)) return base ?? ctx.nestedConstruct?.(node?.codecId ?? variant.name, variant.className, variant.classFile);
   // A model of this module that a writer receives as an instance is told by its generated base class; a decoder and a wire write see plain data and have none.
-  return direction === 'encode' && !ctx.wireIdentity && !variant.projection ? ctx.nestedBase?.(ctx.graph.nodeFor(variant)?.name ?? variant.name) : undefined;
+  return direction === 'encode' && !ctx.wireIdentity && !variant.projection ? base : undefined;
 }
 
 /**
@@ -1561,7 +1609,7 @@ function emitDecodedRecord(
   if (fields.length === 0) return value;
   const required = new Set(descriptor.required);
   return emitComputedRecord(fields.map(([name, property]) => {
-    const { read, shape } = decodeRead(ctx, value, name);
+    const { read, shape } = required.has(name) ? decodeRead(ctx, value, name) : (name in Object.prototype ? accessOptionalRead(value, name) : decodeRead(ctx, value, name));
     const input = inputSlot(name, shape);
     const before = fallibleCount(ctx);
     const decoded = emitDecodeValue(property, inputOf(input), { ...ctx, decodeLocals: undefined });
@@ -1743,7 +1791,7 @@ function emitFillFunction(
       if (optional) captured.push([name, presentName]);
       if (!optional) {
         // A required field that is carried reads the wire itself, so it is written against that read.
-        const direct = accessRead(inputOf(wireRoot), name);
+        const direct = accessOptionalRead(inputOf(wireRoot), name);
         const carried = emitFillValue(property, direct.read, direct.shape, field, localCode('wire', index), ctx);
         const onWire = (piece: Code): Code => bindInput(piece, wireRoot, code`wire`);
         propertyWrites.push(...carried.statements.map((row) => indented(onWire(row), 2)), ...write(onWire(carried.value)));
@@ -1867,6 +1915,103 @@ function admitsUndefined(descriptor: ModelTypeDescriptor): boolean {
   return descriptor.kind === 'undefined' || (descriptor.kind === 'union' && descriptor.variants.some(admitsUndefined));
 }
 
+function emitEncodedPropertyWrite(out: Code, name: string, encoded: Code): Code {
+  return code`${rt.conversion.defineModelProperty}(${out}, ${literal(name)}, ${encoded});`;
+}
+
+/**
+ * Build an encoded wire record at statement level: one object literal for the leading contiguous prefix of
+ * always-present required fields, followed by statement-level writes in exact declaration order for all remaining
+ * fields (optional, undefinable, and subsequent required fields) and a key loop for additional properties.
+ */
+function emitEncodedRecordStatements(
+  descriptor: Extract<ModelTypeDescriptor, { kind: 'object' }>,
+  expression: Code,
+  out: Code,
+  ctx: EmitCtx,
+  indent: number,
+): Code[] {
+  const fields = Object.entries(descriptor.properties);
+  const required = new Set(descriptor.required);
+  const bare = isRecordExpression(expression);
+  const leadingRequiredEntries: Code[] = [];
+  const tailLines: Code[] = [];
+  let inTail = false;
+  for (const [index, [name, property]] of fields.entries()) {
+    const { read, shape } = !required.has(name) || admitsUndefined(property) ? accessOptionalRead(expression, name, bare) : accessRead(expression, name, bare);
+    const input = inputSlot(name, shape);
+    const encoded = emitEncodeValue(property, inputOf(input), ctx);
+    // A field whose value is undefined is omitted, as stringify and JSON.stringify do; a required field is omitted only when its type admits undefined.
+    if (!required.has(name) || admitsUndefined(property)) {
+      inTail = true;
+      const local = allocateInlineLocal(ctx, 'field');
+      if (local) {
+        tailLines.push(code`${indentation(indent)}if ((${local} = ${read}) !== undefined) ${emitEncodedPropertyWrite(out, name, bindInput(encoded, input, local))}`);
+      } else {
+        const fallbackLocal = localCode('field', index);
+        tailLines.push(
+          code`${indentation(indent)}const ${fallbackLocal} = ${read};`,
+          code`${indentation(indent)}if (${fallbackLocal} !== undefined) ${emitEncodedPropertyWrite(out, name, bindInput(encoded, input, fallbackLocal))}`,
+        );
+      }
+      continue;
+    }
+    if (!inTail) {
+      if (inputCount(encoded, input) <= 1) {
+        leadingRequiredEntries.push(code`[${literal(name)}]: ${bindInput(encoded, input, read)}`);
+      } else {
+        const allocated = allocateInlineLocal(ctx, 'field');
+        if (!allocated) {
+          const fallbackLocal = localCode('field', index);
+          leadingRequiredEntries.push(code`[${literal(name)}]: ((${fallbackLocal}) => ${bindInput(encoded, input, fallbackLocal)})(${read})`);
+        } else {
+          leadingRequiredEntries.push(code`[${literal(name)}]: (${allocated} = ${read}, ${bindInput(encoded, input, allocated)})`);
+        }
+      }
+      continue;
+    }
+    if (inputCount(encoded, input) <= 1) {
+      tailLines.push(code`${indentation(indent)}${emitEncodedPropertyWrite(out, name, bindInput(encoded, input, read))}`);
+    } else {
+      const allocated = allocateInlineLocal(ctx, 'field');
+      if (allocated) {
+        tailLines.push(
+          code`${indentation(indent)}${allocated} = ${read};`,
+          code`${indentation(indent)}${emitEncodedPropertyWrite(out, name, bindInput(encoded, input, allocated))}`,
+        );
+      } else {
+        const fallbackLocal = localCode('field', index);
+        tailLines.push(
+          code`${indentation(indent)}const ${fallbackLocal} = ${read};`,
+          code`${indentation(indent)}${emitEncodedPropertyWrite(out, name, bindInput(encoded, input, fallbackLocal))}`,
+        );
+      }
+    }
+  }
+  const init = leadingRequiredEntries.length === 0 ? code`{}` : code`{ ${join(leadingRequiredEntries, code`, `)} }`;
+  const lines: Code[] = [
+    code`${indentation(indent)}const ${out}: Record<string, unknown> = ${init};`,
+    ...tailLines,
+  ];
+  // A schema for the other names: they are kept and encoded by it. Without one, a declared `additionalProperties: true`
+  // keeps them as they are. Any other object writes its listed names only.
+  const additional = extraKeyValues(descriptor);
+  if (additional) {
+    const extra = inputSlot('extra', 'name');
+    const sourceRecord = bare ? expression : asRecordCode(expression);
+    const extraKey = localCode('key');
+    lines.push(
+      code`${indentation(indent)}for (const ${extraKey} of Object.keys(${sourceRecord})) {`,
+      ...(fields.length === 0 ? [] : [code`${indentation(indent + 2)}if (${keyIsListed(extraKey, fields.map(([name]) => name))}) continue;`]),
+      code`${indentation(indent + 2)}const ${EXTRA_VALUE} = ${sourceRecord}[${extraKey}];`,
+      code`${indentation(indent + 2)}if (${EXTRA_VALUE} === undefined) continue;`,
+      code`${indentation(indent + 2)}${rt.conversion.defineModelProperty}(${out}, ${extraKey}, ${bindInput(emitEncodeValue(additional, inputOf(extra), ctx), extra, EXTRA_VALUE)});`,
+      code`${indentation(indent)}}`,
+    );
+  }
+  return lines;
+}
+
 function emitEncodedRecord(
   descriptor: Extract<ModelTypeDescriptor, { kind: 'object' }>,
   expression: Code,
@@ -1875,37 +2020,36 @@ function emitEncodedRecord(
   const value = expression;
   const fields = Object.entries(descriptor.properties);
   const required = new Set(descriptor.required);
+  const additional = extraKeyValues(descriptor);
+  const hasOptional = fields.some(([name, property]) => !required.has(name) || admitsUndefined(property));
+  if (hasOptional || additional !== undefined) {
+    const out = localCode('wire');
+    const innerCtx: EmitCtx = { ...ctx, inlineLocals: undefined };
+    if (isRecordExpression(value) && readShape(value) === 'name') {
+      const statements = emitEncodedRecordStatements(descriptor, value, out, innerCtx, 0);
+      return code`(() => { ${join(statements, code` `)} return ${out}; })()`;
+    }
+    const recSlot = inputSlot('record', 'name', true);
+    const rec = localCode('record');
+    const statements = emitEncodedRecordStatements(descriptor, inputOf(recSlot), out, innerCtx, 0)
+      .map((line) => bindInput(line, recSlot, rec));
+    return code`((${rec}: Record<string, unknown>) => { ${join(statements, code` `)} return ${out}; })(${asRecordCode(value)})`;
+  }
   // The record reads its own input: the expression is read once per field, and bound to a local when that is more than once.
   const bare = isRecordExpression(value);
   const self = inputSlot('record', readShape(value));
-  const values = fields.map(([name, property], index): RecordField => {
+  const entries = fields.map(([name, property], index): Code => {
     const { read, shape } = accessRead(inputOf(self), name, bare);
     const input = inputSlot(name, shape);
     const encoded = emitEncodeValue(property, inputOf(input), ctx);
-    // A field whose value is undefined is omitted, as stringify and JSON.stringify do; a required field is omitted only when its type admits undefined.
-    if (!required.has(name) || admitsUndefined(property)) {
-      const local = allocateInlineLocal(ctx, 'field') ?? localCode('field', index);
-      const entry = code`(${local} !== undefined ? { [${literal(name)}]: ${bindInput(encoded, input, local)} } : undefined)`;
-      return { name, code: ctx.inlineLocals ? code`...(${local} = ${read}, ${entry})` : code`...((${local}) => ${entry})(${read})`, spread: true };
-    }
-    if (inputCount(encoded, input) <= 1) return { name, code: bindInput(encoded, input, read), spread: false };
+    if (inputCount(encoded, input) <= 1) return code`[${literal(name)}]: ${bindInput(encoded, input, read)}`;
     const allocated = allocateInlineLocal(ctx, 'field');
     if (!allocated) {
       const fallbackLocal = localCode('field', index);
-      return { name, code: code`((${fallbackLocal}) => ${bindInput(encoded, input, fallbackLocal)})(${read})`, spread: false };
+      return code`[${literal(name)}]: ((${fallbackLocal}) => ${bindInput(encoded, input, fallbackLocal)})(${read})`;
     }
-    return { name, code: code`(${allocated} = ${read}, ${bindInput(encoded, input, allocated)})`, spread: false };
+    return code`[${literal(name)}]: (${allocated} = ${read}, ${bindInput(encoded, input, allocated)})`;
   });
-  // A schema for the other names: they are kept and encoded by it. Without one, a declared `additionalProperties: true`
-  // keeps them as they are. Any other object writes its listed names only.
-  const additional = extraKeyValues(descriptor);
-  const extra = inputSlot('extra', 'name');
-  const keyParameter = fields.length === 0 ? code`` : code`key`;
-  const unlisted = fields.length === 0 ? code`` : code` && ${keyIsNotListed(identifier('key'), fields.map(([name]) => name))}`;
-  const extras = additional
-    ? [code`...Object.fromEntries(Object.entries(${asRecordCode(inputOf(self))}).filter(([${keyParameter}, extra]) => extra !== undefined${unlisted}).map(([key, extra]) => [key, ${bindInput(emitEncodeValue(additional, inputOf(extra), ctx), extra, code`extra`)}]))`]
-    : [];
-  const entries = [...extras, ...values.map((field) => field.spread ? field.code : code`[${literal(field.name)}]: ${field.code}`)];
   const record = entries.length === 0 ? code`{}` : code`{ ${join(entries, code`, `)} }`;
   // Inline nested records can receive a getter expression from their parent.
   // Bind that object only when its expression would otherwise be evaluated
@@ -2189,13 +2333,91 @@ function nodeRuntime(node: SchemaNode, moduleCtx: EmitCtx, levels: NodeLevels): 
   };
 }
 
+/** Whether a node's wire JSON value is already in exact model form with no conversions, class construction, or residual model-only checks. */
+function isIdentityWireDecode(node: SchemaNode, ctx: EmitCtx): boolean {
+  if (node.modelOnlyJsonSchema !== undefined || isExternalCodecNode(node)) return false;
+  const seen = new Set<ModelTypeDescriptor>();
+  const walk = (descriptor: ModelTypeDescriptor): boolean => {
+    if (seen.has(descriptor)) return true;
+    seen.add(descriptor);
+    if (descriptor.serde !== undefined) return false;
+    switch (descriptor.kind) {
+      case 'generated-model':
+      case 'bigint':
+      case 'class-value':
+        return false;
+      case 'reference': {
+        if (descriptor.construct === true) return false;
+        const refNode = ctx.graph.nodeFor(descriptor) ?? ctx.graph.nodeFor(descriptor, codecShortName(descriptor.name));
+        if (!refNode || refNode.emitClass || isExternalCodecNode(refNode) || importedSerdeOf(refNode, ctx) !== undefined || refNode.siblingCodec) return false;
+        return walk(refNode.descriptor);
+      }
+      case 'object':
+      case 'array':
+      case 'tuple':
+      case 'union':
+      case 'intersection':
+        return heldDescriptors(descriptor).every(walk);
+      case 'string':
+      case 'number':
+      case 'boolean':
+      case 'null':
+      case 'literal':
+      case 'undefined':
+      case 'any':
+      case 'unknown':
+      case 'never':
+        return true;
+      default:
+        return assertNever(descriptor);
+    }
+  };
+  return walk(node.descriptor);
+}
+
+/** Whether an encoded wire value still needs a post-encode wire-only validation pass (false when only provably wire-valid built-in Date/Temporal serdes are reached). */
+function needsWireCheckAfterEncode(node: SchemaNode, ctx: EmitCtx): boolean {
+  if (node.wireOnlyJsonSchema === undefined) return false;
+  const seen = new Set<ModelTypeDescriptor>();
+  const walk = (descriptor: ModelTypeDescriptor): boolean => {
+    if (seen.has(descriptor)) return false;
+    seen.add(descriptor);
+    if (descriptor.serde !== undefined && !isProvablyValidBuiltinSerde(descriptor.serde)) return true;
+    if (descriptor.kind === 'reference' || descriptor.kind === 'generated-model') {
+      const refNode = ctx.graph.nodeFor(descriptor)
+        ?? (descriptor.kind === 'reference' ? ctx.graph.nodeFor(descriptor, codecShortName(descriptor.name)) : undefined);
+      if (!refNode || isExternalCodecNode(refNode) || importedSerdeOf(refNode, ctx) !== undefined || refNode.siblingCodec) {
+        return refNode === undefined ? true : refNode.wireOnlyJsonSchema !== undefined;
+      }
+      return walk(refNode.descriptor);
+    }
+    return heldDescriptors(descriptor).some(walk);
+  };
+  return walk(node.descriptor);
+}
+
+/** The wire-plane validation lines shared by `convertFromWire*` and the zero-copy `parse*` fast path. */
+function emitWireAssertLines(runtime: NodeRuntime): Code[] {
+  const { node, ctx, levels, wireAssertId, reachesCycle } = runtime;
+  // The wire and model schemas are one validator, which a validation context is asked for as the wire plane.
+  const wireAssertCall = node.sameSchema
+    ? emitModelGuard(node, code`wire`, 'model', ctx, levels, false, `${node.codecId}#wire`)
+    : code`${wireAssertId}(wire, options);`;
+  // A validator walks a cyclic value under a recursive model until the stack ends. A valid value pays nothing: the
+  // cycle walk runs only after the validator failed, and reports the cycle in place of the failure.
+  return reachesCycle
+    ? [code`    try {`, code`      ${wireAssertCall}`, code`    } catch (error) {`, code`      ${rt.conversion.assertWireAcyclic}(wire);`, code`      throw error;`, code`    }`]
+    : [code`    ${wireAssertCall}`];
+}
+
 /** The stringify function of a node, with the lenient and wire copies it needs, and the checked wrapper that calls them. */
 function emitStringifySection(runtime: NodeRuntime): Code {
   const { node, ctx, levels, stringifyId, modelAssertId, wireOnlyAssertId, exported, objectDescriptor } = runtime;
   const validationEnabled = validatesByDefault(levels);
-  // The validated call of a codec whose wire and model schemas agree runs this function after its check, so it keeps the
-  // all-required fast path and a call with validation off runs a lenient copy. Any other call is lenient.
-  const checkedCore = validationEnabled && node.sameSchema;
+  const wireCheckNeeded = needsWireCheckAfterEncode(node, ctx);
+  // The validated call of a codec that needs no wire-only check streams directly through Core after model validation,
+  // keeping the all-required fast path while `{ validate: false }` runs the lenient copy.
+  const checkedCore = validationEnabled && (node.sameSchema || !wireCheckNeeded);
   const stringifyName = stringifyFunctionName(node.id);
   const coreId = identifier(`${stringifyName}Core`);
   const lenientId = identifier(`${stringifyName}Lenient`);
@@ -2206,7 +2428,9 @@ function emitStringifySection(runtime: NodeRuntime): Code {
     ? undefined
     : emitStringifyFunction(node, ctx.graph, ctx.serde, { ...ctx, withoutOptions: true, lenientRoot: true, functionName: `${stringifyName}Lenient` });
   const { modelType } = runtime.fields();
-  const emitsValidatedWire = writesWireStringify(node, levels.cap);
+  const emitsWireStringify = ctx.wireStringifyIds?.has(node.id) === true;
+  // Allocate and validate an intermediate wire object only when a wire-only schema must check the encoded JSON.
+  const emitsValidatedWire = emitsWireStringify && wireCheckNeeded;
   const encoded = encodedContext(runtime);
   const stringifyValue = inputSlot('value', 'name', true);
   // The validated wire write is the only reader of the encoding, and it fills the inline locals that `encoded` declares.
@@ -2216,7 +2440,7 @@ function emitStringifySection(runtime: NodeRuntime): Code {
       : onCastValue((cast) => emitEncodeValue(node.descriptor, cast, encoded))
     : undefined;
   const exportsWire = codecIsExported(node, ctx) && ctx.exportWireStringify?.(node) === true;
-  const wireStringifySrc = emitsValidatedWire
+  const wireStringifySrc = emitsWireStringify
     ? code`${emitStringifyFunction(node, ctx.graph, ctx.serde, { ...ctx, wireIdentity: true, withoutOptions: true, functionName: `${stringifyName}Wire` })}${exportsWire
       ? code`export { ${wireId} as ${identifier(wireStringifyExportName(node.codecId))} };\n`
       : code``}`
@@ -2235,7 +2459,7 @@ function emitStringifySection(runtime: NodeRuntime): Code {
       ...(encodedExpr ? [
         code`    const wire = ${encodedExpr};`,
         // The full model check already ran; check only the JSON encoding produced.
-        ...(node.wireOnlyJsonSchema !== undefined ? [code`    ${wireOnlyAssertId}(wire, options);`] : []),
+        code`    ${wireOnlyAssertId}(wire, options);`,
         code`    return ${wireId}(wire as never);`,
       ] : lenientStringify ? [code`    return ${coreId}(value as never);`] : []),
       code`  }`,
@@ -2251,8 +2475,8 @@ function emitStringifySection(runtime: NodeRuntime): Code {
 /** The decode section: the fill function of an object model, the conversion from the wire, and the exported fromWireFormat. */
 function emitDecodeSection(runtime: NodeRuntime): { readonly fill: Code; readonly convert: Code; readonly fromWire: Code } {
   const {
-    node, ctx, levels, names, wireAssertId, modelOnlyAssertId, convertId, exported,
-    objectDescriptor, reachesCycle,
+    node, ctx, levels, names, modelOnlyAssertId, convertId, exported,
+    objectDescriptor,
   } = runtime;
   const validationEnabled = validatesByDefault(levels);
   const fillId = identifier(fillFunctionName(node.id));
@@ -2272,17 +2496,9 @@ function emitDecodeSection(runtime: NodeRuntime): { readonly fill: Code; readonl
   // A recursive model's codec leaves the bound of a call with `strip` to this line, which bounds the wire that strip keeps.
   if (runtime.stripPlan) convertLines.push(code`  if (options?.strip) wire = ${rt.conversion.stripForDecode}(wire, ${identifier(stripPlanName(node.codecId))}, { maxDepth: options.maxDepth, bound: ${literal(runtime.reachesCycle)} });`);
   if (validationEnabled) {
-    // The wire and model schemas are one validator, which a validation context is asked for as the wire plane.
-    const wireAssertCall = node.sameSchema
-      ? emitModelGuard(node, code`wire`, 'model', ctx, levels, false, `${node.codecId}#wire`)
-      : code`${wireAssertId}(wire, options);`;
     convertLines.push(
       code`  if (validates) {`,
-      // A validator walks a cyclic value under a recursive model until the stack ends. A valid value pays nothing: the
-      // cycle walk runs only after the validator failed, and reports the cycle in place of the failure.
-      ...(reachesCycle
-        ? [code`    try {`, code`      ${wireAssertCall}`, code`    } catch (error) {`, code`      ${rt.conversion.assertWireAcyclic}(wire);`, code`      throw error;`, code`    }`]
-        : [code`    ${wireAssertCall}`]),
+      ...emitWireAssertLines(runtime),
       code`  }`,
     );
   }
@@ -2342,14 +2558,18 @@ function emitDecodeSection(runtime: NodeRuntime): { readonly fill: Code; readonl
 function emitToWireSection(runtime: NodeRuntime): Code {
   const { node, ctx, levels, names, modelAssertId, wireOnlyAssertId, exported, objectDescriptor, reachesCycle } = runtime;
   const validationEnabled = validatesByDefault(levels);
+  const wireCheckNeeded = needsWireCheckAfterEncode(node, ctx);
   const fieldsOrUnknown = runtime.fields().orUnknown;
   const toWireCoreId = identifier(`${toWireFunctionName(node.id)}Core`);
   const recursiveNode = reachesNode(node.descriptor, node.id, ctx) && !passesValueOn(node.descriptor, objectDescriptor !== undefined);
   const encoded = encodedContext(runtime);
   const toWireValue = inputSlot('value', 'name', true);
   const toWireRecord = inputSlot('record', 'name', true);
-  const encodedRecordExpr = objectDescriptor
-    ? emitEncodedRecord(objectDescriptor, inputOf(toWireRecord), encoded)
+  const encodedStatements = objectDescriptor
+    ? emitEncodedRecordStatements(objectDescriptor, inputOf(toWireRecord), code`wire`, encoded, 2)
+    : undefined;
+  const encodedValueExpr = objectDescriptor
+    ? undefined
     : onCastValue((cast) => emitEncodeValue(node.descriptor, cast, encoded), inputOf(toWireValue));
   const wireType = ctx.wireType?.(node);
   const wireOrUnknown = wireType ?? code`unknown`;
@@ -2357,11 +2577,13 @@ function emitToWireSection(runtime: NodeRuntime): Code {
   // The wire encoding without validation: nested trusted calls and the validating wrapper both run it.
   // A model with no field and no extra names writes `{}` and reads nothing from the value.
   // The function reads `record` only when an entry of the encoded record does, and `value` only when it or the guard does.
-  const readsRecord = inputCount(encodedRecordExpr, toWireRecord) > 0;
+  const readsRecord = encodedStatements !== undefined && encodedStatements.some((line) => inputCount(line, toWireRecord) > 0);
   const toWireCoreBody = [
     ...(readsRecord ? [code`  const record = ${inputOf(toWireValue)} as Record<string, unknown>;`] : []),
     ...inlineLocalLines(encoded),
-    code`  const wire = ${bindInput(encodedRecordExpr, toWireRecord, code`record`)};`,
+    ...(encodedStatements
+      ? encodedStatements.map((line) => bindInput(line, toWireRecord, code`record`))
+      : [code`  const wire = ${encodedValueExpr ?? code`undefined`};`]),
     wireType ? code`  return wire as ${wireType};` : code`  return wire;`,
   ];
   // A recursive node registers the value while the body writes it, so a value that holds itself throws at its first repeat.
@@ -2385,7 +2607,7 @@ function emitToWireSection(runtime: NodeRuntime): Code {
       code`    ${modelAssertId}(value, options);`,
       code`  }`,
     ] : []),
-    ...(validationEnabled && node.wireOnlyJsonSchema !== undefined ? [
+    ...(validationEnabled && wireCheckNeeded ? [
       code`  const wire = ${toWireCoreId}(value);`,
       code`  if (validates) {`,
       code`    ${wireOnlyAssertId}(wire, options);`,
@@ -2398,11 +2620,29 @@ function emitToWireSection(runtime: NodeRuntime): Code {
 }
 
 function emitParseSection(runtime: NodeRuntime): Code {
-  const { names, convertId, exported } = runtime;
+  const { node, ctx, levels, names, convertId, exported, objectDescriptor, stripPlan, reachesCycle } = runtime;
   const fields = runtime.fields();
+  const cast = fields.code ? code` as ${fields.code}` : code``;
+  const identityDecode = objectDescriptor !== undefined && isIdentityWireDecode(node, ctx);
+  if (identityDecode && validatesByDefault(levels)) {
+    return rowsToText([
+      code`${exported}function ${names.parse}(text: string, options?: ${DECODE_OPTIONS}): ${fields.orUnknown} {`,
+      code`  if (options?.construct) return ${rt.conversion.decodeDetachedInput}(${convertId}, ${rt.serde.parseJson}(text), options)${cast};`,
+      emitSerdeValidates(levels),
+      code`  ${stripPlan ? code`let` : code`const`} wire: unknown = ${rt.serde.parseJson}(text);`,
+      code`  if (validates) {`,
+      ...(stripPlan ? [code`    if (options?.strip) wire = ${rt.conversion.stripForDecode}(wire, ${identifier(stripPlanName(node.codecId))}, { maxDepth: options.maxDepth, bound: ${literal(reachesCycle)} });`] : []),
+      ...emitWireAssertLines(runtime),
+      code`    return wire${cast};`,
+      code`  }`,
+      code`  return ${rt.conversion.decodeDetachedInput}(${convertId}, wire, options)${cast};`,
+      code`}`,
+      code``,
+    ]);
+  }
   return rowsToText([
     code`${exported}function ${names.parse}(text: string, options?: ${DECODE_OPTIONS}): ${fields.orUnknown} {`,
-    code`  return ${rt.conversion.decodeDetachedInput}(${convertId}, ${rt.serde.parseJson}(text), options)${fields.code ? code` as ${fields.code}` : code``};`,
+    code`  return ${rt.conversion.decodeDetachedInput}(${convertId}, ${rt.serde.parseJson}(text), options)${cast};`,
     code`}`,
     code``,
   ]);
@@ -2441,6 +2681,7 @@ function emitValidateSection(runtime: NodeRuntime): Code {
 function emitPlaneAssertSection(runtime: NodeRuntime): Code {
   const { node, ctx, levels, wireAssertId, modelOnlyAssertId, wireOnlyAssertId } = runtime;
   const validationEnabled = validatesByDefault(levels);
+  const wireCheckNeeded = needsWireCheckAfterEncode(node, ctx);
   const planeAssert = (name: Code, plane: ValidationPlane): Code[] => [
     code`function ${name}(value: unknown, options?: ${SERDE_OPTIONS}): Record<string, unknown> {`,
     code`  ${emitModelGuard(node, VALUE_REF, plane, ctx, levels, false)}`,
@@ -2452,7 +2693,7 @@ function emitPlaneAssertSection(runtime: NodeRuntime): Code {
     ? [
       ...planeAssert(wireAssertId, 'wire'),
       ...(node.modelOnlyJsonSchema !== undefined ? planeAssert(modelOnlyAssertId, 'model-only') : []),
-      ...(node.wireOnlyJsonSchema !== undefined ? planeAssert(wireOnlyAssertId, 'wire-only') : []),
+      ...(wireCheckNeeded ? planeAssert(wireOnlyAssertId, 'wire-only') : []),
     ]
     : []);
 }
@@ -2525,6 +2766,8 @@ function stripPlanEnv(ctx: EmitCtx): StripPlanEnv {
     extraValues: mapValueDescriptor,
     // The class that the generated writer of the direction tests a value against, when it picks a model.
     classOf: (descriptor, direction) => variantClassName(descriptor, ctx, direction),
+    modelIdOf: (descriptor) => variantModelId(descriptor, ctx),
+    modelBases: modelBasesOf(ctx),
     external: (node) => isExternalCodecNode(node) || importedSerdeOf(node, ctx) !== undefined,
     holdsSequence: (variant) => holdsSequence(variant, ctx),
     importedPlan: (node) => ctx.importedStripPlan?.(node.codecId),
@@ -2541,13 +2784,13 @@ export function emitCodecRuntimeCode(
   const validates = (node: SchemaNode): boolean => validatesByDefault(nodeLevels(node, project));
   const nodes = [...graph.topo()];
   const patternConstants = new Map<string, Code>();
-  let ctx: EmitCtx = {
+  const neededWireIds = new Set<string>();
+  const baseCtx: EmitCtx = {
     graph,
-    // emitNodeRuntime emits stringify<Id>Wire exactly for these nodes.
-    wireStringifyIds: new Set(nodes.filter((node) => writesWireStringify(node, project)).map((node) => node.id)),
+    // emitNodeRuntime emits stringify<Id>Wire only for nodes that are needed (exported, wire-only validated, or transitively called by one).
+    wireStringifyIds: neededWireIds,
     // emitNodeRuntime emits stringify<Id>Core and toWireFormat<Id>Core for every node that is not external.
     localCoreIds: new Set(nodes.filter((node) => !isExternalCodecNode(node)).map((node) => node.id)),
-    strictCoreIds: new Set(nodes.filter((node) => !isExternalCodecNode(node) && validates(node) && node.sameSchema).map((node) => node.id)),
     trustedOptions: helperName(TRUSTED_HELPER),
     siblingWire: options.siblingWire,
     siblingRecursion: options.siblingRecursion,
@@ -2576,6 +2819,38 @@ export function emitCodecRuntimeCode(
     fillThrows: new Map(),
     patternConstants,
   };
+  let ctx: EmitCtx = {
+    ...baseCtx,
+    strictCoreIds: new Set(nodes.filter((node) => !isExternalCodecNode(node) && validates(node) && (node.sameSchema || !needsWireCheckAfterEncode(node, baseCtx))).map((node) => node.id)),
+  };
+  const localNodes = new Map(nodes.filter((node) => !isExternalCodecNode(node)).map((node) => [node.id, node]));
+  for (const node of localNodes.values()) {
+    if (writesWireStringify(node, project) && (needsWireCheckAfterEncode(node, ctx) || (codecIsExported(node, ctx) && options.exportWireStringify?.(node) === true))) {
+      neededWireIds.add(node.id);
+    }
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const visitWireDeps = (descriptor: ModelTypeDescriptor, seenDesc: Set<ModelTypeDescriptor>): void => {
+      if (seenDesc.has(descriptor)) return;
+      seenDesc.add(descriptor);
+      const dep = graph.nodeFor(descriptor) ?? (descriptor.kind === 'reference' ? graph.nodeFor(descriptor, codecShortName(descriptor.name)) : undefined);
+      const localDep = dep ? localNodes.get(dep.id) : undefined;
+      if (localDep && writesWireStringify(localDep, project) && !neededWireIds.has(localDep.id)) {
+        neededWireIds.add(localDep.id);
+        changed = true;
+      }
+      for (const held of heldDescriptors(descriptor)) {
+        visitWireDeps(held, seenDesc);
+      }
+    };
+    for (const node of localNodes.values()) {
+      if (neededWireIds.has(node.id)) {
+        visitWireDeps(node.descriptor, new Set());
+      }
+    }
+  }
   ctx = { ...ctx, stripPlans: new StripPlans(stripPlanEnv(ctx)) };
   const runtimes: Code[] = [];
   for (const node of nodes) {

@@ -204,7 +204,7 @@ test('a docs job must lie inside the directory of the yaml tsconfig, and the job
   for (const directory of ['app', 'other']) fs.mkdirSync(path.join(root, directory));
   fs.writeFileSync(path.join(root, 'app/tsconfig.json'), '{}');
   const otherConfig = path.join(root, 'other/golem.yaml');
-  writeConfig(otherConfig, `tsconfig: ../app/tsconfig.json\n${docs('api.json')}`);
+  writeConfig(otherConfig, `tsconfig: ../app/tsconfig.json\n${docs('api.json')}`, '');
   await assert.rejects(() => loadConfig(otherConfig), new RegExp(`Job docs:api\\.json: root ${path.relative(process.cwd(), path.join(root, 'other'))} is outside ${path.relative(process.cwd(), path.join(root, 'app'))}; use one golem.yaml per tsconfig\\.`));
 
   fs.writeFileSync(path.join(root, 'tsconfig.json'), '{}');

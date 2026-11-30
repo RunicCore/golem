@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { instanceToPlain, plainToInstance } from 'class-transformer';
-import { validateOrReject, ValidationError } from 'class-validator';
+import { validateSync, ValidationError } from 'class-validator';
 import { createClassValidatorFeatureFixtures } from './comparison-features-class-validator.js';
 import type { Adapter, ComparisonFixture } from './fixture-contract.js';
 import {
@@ -34,6 +34,13 @@ function isValidationFailure(error: unknown): boolean {
   return Array.isArray(error) && error.length > 0 && error.every(item => item instanceof ValidationError) && error.some(hasConstraint);
 }
 
+const VALIDATE_OPTIONS = { stopAtFirstError: true } as const;
+
+function assertValid(model: object): void {
+  const errors = validateSync(model, VALIDATE_OPTIONS);
+  if (errors.length > 0) throw errors;
+}
+
 type ValidatedModel = ObjectSimple | ConstrainedObjectHierarchical | Collection;
 
 function transform(input: FixtureInput, value: unknown): ValidatedModel {
@@ -45,18 +52,18 @@ function transform(input: FixtureInput, value: unknown): ValidatedModel {
   }
 }
 
-async function toModel(input: FixtureInput, value: unknown): Promise<ValidatedModel> {
+function toModel(input: FixtureInput, value: unknown): ValidatedModel {
   const model = transform(input, value);
-  await validateOrReject(model);
+  assertValid(model);
   return model;
 }
 
-async function toTextModel(input: FixtureInput, text: string): Promise<ValidatedModel> {
+function toTextModel(input: FixtureInput, text: string): ValidatedModel {
   return toModel(input, JSON.parse(text) as unknown);
 }
 
-async function toPlain(model: ValidatedModel): Promise<unknown> {
-  await validateOrReject(model);
+function toPlain(model: ValidatedModel): unknown {
+  assertValid(model);
   return instanceToPlain(model);
 }
 
@@ -95,14 +102,14 @@ function assertNestedInstances(input: FixtureInput, value: ValidatedModel): void
 
 async function verify(input: FixtureInput, model: ValidatedModel): Promise<void> {
   const original = structuredClone(input.payload);
-  const fromObject = await toModel(input, input.payload);
-  const fromText = await toModel(input, JSON.parse(input.text) as unknown);
+  const fromObject = toModel(input, input.payload);
+  const fromText = toModel(input, JSON.parse(input.text) as unknown);
   assertNestedInstances(input, fromObject);
   assertNestedInstances(input, fromText);
   assertDetached(input.payload, fromObject);
   assertDetached(fromObject, fromText);
 
-  const output = await toPlain(fromObject);
+  const output = toPlain(fromObject);
   assertValidWire(output, original);
   assertDetached(fromObject, output);
   assertDetached(input.payload, output);
@@ -112,42 +119,42 @@ async function verify(input: FixtureInput, model: ValidatedModel): Promise<void>
 
   const [invalidScalar, missingRequired, nestedInvalid] = invalidVariants(input);
   const withPayload = (payload: unknown): FixtureInput => ({ ...input, payload } as FixtureInput);
-  await assert.rejects(() => toModel(withPayload(invalidScalar), invalidScalar), isValidationFailure);
-  await assert.rejects(() => toModel(withPayload(missingRequired), missingRequired), isValidationFailure);
-  await assert.rejects(() => toModel(withPayload(nestedInvalid), nestedInvalid), isValidationFailure);
-  await assert.rejects(() => toModel(withPayload(invalidScalar), JSON.parse(JSON.stringify(invalidScalar)) as unknown), isValidationFailure);
-  await assert.rejects(() => toModel(withPayload(missingRequired), JSON.parse(JSON.stringify(missingRequired)) as unknown), isValidationFailure);
-  await assert.rejects(() => toModel(withPayload(nestedInvalid), JSON.parse(JSON.stringify(nestedInvalid)) as unknown), isValidationFailure);
-  await assert.rejects(() => toTextModel(input, '{"broken":'), SyntaxError);
+  assert.throws(() => toModel(withPayload(invalidScalar), invalidScalar), isValidationFailure);
+  assert.throws(() => toModel(withPayload(missingRequired), missingRequired), isValidationFailure);
+  assert.throws(() => toModel(withPayload(nestedInvalid), nestedInvalid), isValidationFailure);
+  assert.throws(() => toModel(withPayload(invalidScalar), JSON.parse(JSON.stringify(invalidScalar)) as unknown), isValidationFailure);
+  assert.throws(() => toModel(withPayload(missingRequired), JSON.parse(JSON.stringify(missingRequired)) as unknown), isValidationFailure);
+  assert.throws(() => toModel(withPayload(nestedInvalid), JSON.parse(JSON.stringify(nestedInvalid)) as unknown), isValidationFailure);
+  assert.throws(() => toTextModel(input, '{"broken":'), SyntaxError);
   const wrongIpLength = invalidIpLength(input);
   if (wrongIpLength !== undefined) {
-    await assert.rejects(() => toModel(withPayload(wrongIpLength), wrongIpLength), isValidationFailure);
-    await assert.rejects(() => toModel(withPayload(wrongIpLength), JSON.parse(JSON.stringify(wrongIpLength)) as unknown), isValidationFailure);
+    assert.throws(() => toModel(withPayload(wrongIpLength), wrongIpLength), isValidationFailure);
+    assert.throws(() => toModel(withPayload(wrongIpLength), JSON.parse(JSON.stringify(wrongIpLength)) as unknown), isValidationFailure);
   }
   const missingNullableField = missingNullable(input);
   if (missingNullableField !== undefined) {
-    await assert.rejects(() => toModel(withPayload(missingNullableField), missingNullableField), isValidationFailure);
-    await assert.rejects(() => toModel(withPayload(missingNullableField), JSON.parse(JSON.stringify(missingNullableField)) as unknown), isValidationFailure);
+    assert.throws(() => toModel(withPayload(missingNullableField), missingNullableField), isValidationFailure);
+    assert.throws(() => toModel(withPayload(missingNullableField), JSON.parse(JSON.stringify(missingNullableField)) as unknown), isValidationFailure);
   }
   const nullable = nullableVariant(input);
   if (nullable !== undefined) {
-    const nullableModel = await toModel(withPayload(nullable), nullable);
+    const nullableModel = toModel(withPayload(nullable), nullable);
     assert.ok(nullableModel instanceof ConstrainedObjectHierarchical);
     assert.equal(nullableModel.account, null);
     assert.ok(nullableModel.member !== null);
     assert.equal(nullableModel.member.enterprise, null);
   }
 
-  const invalidModel = await toModel(input, input.payload);
+  const invalidModel = toModel(input, input.payload);
   mutateInPlaceAt(invalidModel, input, 'invalid-number');
-  await assert.rejects(() => toPlain(invalidModel), isValidationFailure);
+  assert.throws(() => toPlain(invalidModel), isValidationFailure);
 }
 
 export async function createClassValidatorFixtures(adapter: Adapter): Promise<readonly ComparisonFixture[]> {
   if (adapter !== 'class-validator') throw new TypeError(`Unsupported class-validator adapter: ${adapter}`);
   const fixtures: ComparisonFixture[] = [];
   for (const input of createFixtureInputs()) {
-    const model = await toModel(input, input.payload);
+    const model = toModel(input, input.payload);
     fixtures.push({
       name: input.name,
       payload: input.payload,
@@ -155,9 +162,9 @@ export async function createClassValidatorFixtures(adapter: Adapter): Promise<re
         'object-to-model': () => toModel(input, input.payload),
         'model-to-object': () => toPlain(model),
         'text-to-model': () => toTextModel(input, input.text),
-        'model-to-text': async () => JSON.stringify(await toPlain(model)),
-        validate: async () => {
-          await validateOrReject(model);
+        'model-to-text': () => JSON.stringify(toPlain(model)),
+        validate: () => {
+          assertValid(model);
           return true;
         },
       },

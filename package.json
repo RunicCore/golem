@@ -1,7 +1,7 @@
 {
   "name": "golem-workspace",
   "private": true,
-  "version": "1.1.0-rc.1",
+  "version": "1.2.0",
   "type": "module",
   "workspaces": [
     "packages/*",
@@ -16,11 +16,11 @@
     "build:scripts": "tsc -p tsconfig.scripts.json",
     "vendor:openapi-schemas": "npm run build:scripts && node .build/scripts/vendor-openapi-schemas.js",
     "bench": "npm run build && npm run build:scripts && node .build/scripts/benchmark/run.js",
+    "bench:extras": "npm run build && npm run build:scripts && node .build/scripts/benchmark/v120-extras.js",
     "bench:handwritten": "npm run build && npm run build:scripts && node .build/scripts/benchmark/typia-validation.js",
     "bench:release": "npm run build && npm run build:scripts && node .build/scripts/benchmark/release-check.js",
     "test": "bash scripts/test-runner/run.sh focused",
     "test:full": "bash scripts/test-runner/run.sh full",
-    "test:full:ts6": "bash scripts/test-runner/run.sh full-ts6",
     "test:acceptance": "bash scripts/test-runner/run.sh acceptance",
     "test:examples": "bash scripts/test-runner/run.sh examples-check",
     "test:prepare": "bash scripts/test-runner/run.sh prepare",
@@ -88,6 +88,7 @@
           "scripts/benchmark/generation.ts",
           "scripts/benchmark/release-check.ts",
           "scripts/benchmark/run.ts",
+          "scripts/benchmark/v120-extras.ts",
           "scripts/benchmark/worker.ts",
           "scripts/benchmark/typia-validation.ts",
           "scripts/check-imports.ts",
@@ -105,8 +106,7 @@
           "scripts/verify-package.ts",
           "tests/**/*.{test,acceptance,site-test}.ts",
           "docs/.vitepress/config.ts",
-          "docs/.vitepress/theme/index.ts",
-          "tests/support/identity-generate.ts"
+          "docs/.vitepress/theme/index.ts"
         ],
         "project": [
           "scripts/**/*.ts",
@@ -115,9 +115,7 @@
         ],
         "ignoreDependencies": [
           "ttsc",
-          "ajv",
-          "typia",
-          "zod"
+          "typia"
         ]
       },
       "packages/*": {
@@ -127,7 +125,8 @@
       },
       "packages/golem": {
         "entry": [
-          "src/runtime-sdk.ts"
+          "src/runtime-sdk.ts",
+          "src/runtime-sdk-serde.ts"
         ],
         "project": [
           "src/**/*.ts"
@@ -155,10 +154,7 @@
         ]
       }
     },
-    "ignoreUnresolved": [
-      "\\.generated\\.js$",
-      "^\\.\\./shared/"
-    ]
+    "ignoreUnresolved": []
   },
   "jscpd": {
     "path": [

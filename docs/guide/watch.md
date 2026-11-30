@@ -22,7 +22,7 @@ npx golem generate
 
 Two more rules protect your work:
 
-- Put custom behavior in your classes or application code. Do not edit `*.generated.ts` files.
+- Put custom behavior in your classes or application code. Do not edit generated files in `.golem/models/`.
 - Ignore the `.golem/` folder.
 
 ## Watch
@@ -43,7 +43,6 @@ It regenerates everything that depends on the change. A model-only edit does not
 
 Type errors have these effects:
 
-- A type error that comes only from an outdated `.model.generated.ts` file does not block regeneration.
 - A type error in a model source stops the write.
 - A type error in another file is for `tsc` and `golem build` to report.
 

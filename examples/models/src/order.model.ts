@@ -1,9 +1,8 @@
 // #region order-declaration
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Integer, Maximum, Minimum, TSerde } from '@exprtlabs/golem/tags';
 import type { readAmount, writeAmount } from './decimal-text.js';
 import type { fromPriorityWord, toPriorityWord } from './priority-word.js';
-import { TOrderBaseModel } from './order.model.generated.js';
 
 export type TOrder = IModel<{
   // Your code adds cents; the JSON carries decimal text.
@@ -14,5 +13,5 @@ export type TOrder = IModel<{
   remindAt: Date;
 }>;
 
-export class Order extends TOrderBaseModel {}
+export class Order extends model<TOrder>() {}
 // #endregion order-declaration

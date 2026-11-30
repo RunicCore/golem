@@ -2,14 +2,11 @@ import assert from 'node:assert/strict';
 import * as nest from '@exprtlabs/golem-ts-openapi/nest';
 import { nestModelCodec } from '@exprtlabs/golem-ts-openapi/internal/nest-runtime';
 import { LibError } from '@exprtlabs/golem/errors';
-import { registerIModelClass, requireObjectCodec } from '@exprtlabs/golem/internal/model-runtime';
 import 'reflect-metadata';
 import { codecIdOf } from './codec-id.js';
 import type { ComparisonFixture } from './fixture-contract.js';
 import { NestQuery } from './http-paths.model.js';
 import { PaymentsClient } from './sdk/index.js';
-
-registerIModelClass(codecIdOf('TNestQuery'), NestQuery);
 
 type QueryDecoderOf = (metatype: unknown) => ((query: unknown) => unknown) | undefined;
 
@@ -19,7 +16,27 @@ type QueryDecoderOf = (metatype: unknown) => ((query: unknown) => unknown) | und
  */
 const nestQueryDecoder: QueryDecoderOf | undefined = 'nestQueryDecoder' in nest ? nest.nestQueryDecoder as QueryDecoderOf : undefined;
 
-const consume = (value: unknown): number => typeof value === 'object' && value !== null ? 1 : 0;
+const VALIDATE_OFF = { validate: false } as const;
+
+function consumeNestQuery(value: unknown): number {
+  if (typeof value !== 'object' || value === null) return 0;
+  const query = value as Partial<NestQuery>;
+  const limit = typeof query.limit === 'number' ? query.limit : 0;
+  const active = query.active ? 1 : 0;
+  const ids = Array.isArray(query.ids) ? query.ids.length : 0;
+  const tags = Array.isArray(query.tags) ? query.tags.length : 0;
+  const since = query.since instanceof Date ? query.since.getUTCFullYear() : 0;
+  return limit + active + ids + tags + since;
+}
+
+function consumeClientResponse(value: unknown): number {
+  if (typeof value !== 'object' || value === null) return 0;
+  const res = value as { status?: unknown; body?: { amount?: unknown; currency?: unknown } };
+  const status = typeof res.status === 'number' ? res.status : 0;
+  const amount = typeof res.body?.amount === 'number' ? res.body.amount : 0;
+  const currency = typeof res.body?.currency === 'string' ? res.body.currency.length : 0;
+  return status + amount + currency;
+}
 
 /** The query object that Express gives a handler for `?limit=25&active=true&ids=1&ids=2&ids=3&tags=a&tags=b&q=shoes&since=...`: strings, and a repeated key as an array of strings. */
 const queryWire = () => ({ limit: '25', active: 'true', ids: ['1', '2', '3'], tags: ['a', 'b'], q: 'shoes', since: '2026-01-01T00:00:00.000Z' });
@@ -39,9 +56,7 @@ function queryToken(codecId: string): unknown {
  * `model.codecData` hook, which project.ts turns on for the generated models, as a Nest app's build does.
  */
 function nestQueryFixture(validation: boolean, resolve: QueryDecoderOf): ComparisonFixture {
-  const codecId = codecIdOf('TNestQuery');
-  const codec = requireObjectCodec(codecId);
-  const token = queryToken(codecId);
+  const token = queryToken(codecIdOf('TNestQuery'));
   // The interceptor resolves the decoder on every request (a cache lookup in `queryWireDecoder`), so each timed call does too.
   const decodeQuery = (query: unknown): unknown => {
     const decoder = resolve(token);
@@ -50,20 +65,20 @@ function nestQueryFixture(validation: boolean, resolve: QueryDecoderOf): Compari
   };
   decodeQuery(queryWire());
   const payload = queryWire();
-  const decodeOptions = { ...(validation ? {} : { validate: false as const }), construct: NestQuery };
+  const options = validation ? undefined : VALIDATE_OFF;
   return {
-    name: 'nest-query', payload, consume,
-    operations: { 'object-to-model': () => codec.fromWireFormat(decodeQuery(payload), decodeOptions) },
+    name: 'nest-query', payload, consume: consumeNestQuery,
+    operations: { 'object-to-model': () => NestQuery.fromWireFormat(decodeQuery(payload), options) },
     verify: async () => {
       const original = structuredClone(payload);
-      const decoded = codec.fromWireFormat(decodeQuery(payload), decodeOptions) as NestQuery;
+      const decoded = NestQuery.fromWireFormat(decodeQuery(payload), options);
       assert.ok(decoded instanceof NestQuery);
       assert.deepEqual([decoded.limit, decoded.active, decoded.ids, decoded.tags, decoded.q], [25, true, [1, 2, 3], ['a', 'b'], 'shoes']);
       assert.ok(decoded.since instanceof Date);
       assert.deepEqual(payload, original);
       if (!validation) return;
       // A query that does not fit its type stays a string, so the validator rejects it, and the error blames the input.
-      assert.throws(() => codec.fromWireFormat(decodeQuery({ ...queryWire(), limit: 'many' }), decodeOptions), (error: unknown) => error instanceof LibError && error.causedByInput);
+      assert.throws(() => NestQuery.fromWireFormat(decodeQuery({ ...queryWire(), limit: 'many' })), (error: unknown) => error instanceof LibError && error.causedByInput);
     },
   };
 }
@@ -82,7 +97,7 @@ function clientCallFixture(): ComparisonFixture {
   const createPayment = new PaymentsClient({ baseUrl: 'http://bench.invalid', fetchImpl }).createPayment();
   const input = { body: MONEY };
   return {
-    name: 'client-call', payload: MONEY, consume,
+    name: 'client-call', payload: MONEY, consume: consumeClientResponse,
     operations: { call: () => createPayment.execute(input) },
     verify: async () => {
       const original = structuredClone(MONEY);

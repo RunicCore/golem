@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_DEPTH, defineModelProperty } from './conversion.js';
 import { conversionError } from './conversion-error.js';
 import { LibErrorKind } from './errors.js';
 import { MODEL_FIELDS_KEY } from './schema-keywords.js';
@@ -14,7 +15,7 @@ export function presentValue(value: object, key: string): unknown {
   return propertyIsEnumerable.call(value, key) ? Reflect.get(value, key) : undefined;
 }
 
-const fieldsKey = Symbol.for(MODEL_FIELDS_KEY);
+export const modelFieldsKey = Symbol.for(MODEL_FIELDS_KEY);
 
 /**
  * The names that the own model of a golem model instance declares, or `undefined` when the value holds no program
@@ -24,13 +25,22 @@ const fieldsKey = Symbol.for(MODEL_FIELDS_KEY);
 export function instanceFields(value: object): readonly string[] | undefined {
   const prototype = Object.getPrototypeOf(value);
   if (prototype === Object.prototype || prototype === null) return undefined;
-  const declared: unknown = prototype[fieldsKey];
+  const declared: unknown = prototype[modelFieldsKey];
   return Array.isArray(declared) ? declared as readonly string[] : undefined;
 }
 
+const fieldSetCache = new WeakMap<readonly string[], ReadonlySet<string>>();
+
 /** True when `key` is program state of a value whose own model names are `fields` (`undefined`: the value holds none). The one rule: the generated validators import it. */
 export function isStateKey(fields: readonly string[] | undefined, key: string): boolean {
-  return fields !== undefined && !fields.includes(key);
+  if (fields === undefined) return false;
+  if (fields.length <= 6) return !fields.includes(key);
+  let set = fieldSetCache.get(fields);
+  if (set === undefined) {
+    set = new Set(fields);
+    fieldSetCache.set(fields, set);
+  }
+  return !set.has(key);
 }
 
 /**
@@ -41,36 +51,58 @@ export function isStateKey(fields: readonly string[] | undefined, key: string): 
  */
 export function withoutInstanceState<Value>(value: Value): Value {
   if (value === null || typeof value !== 'object') return value;
-  return withoutInstanceStateAt(value, new Set()) as Value;
+  return withoutInstanceStateAt(value, new Set(), new Map(), 0) as Value;
 }
 
-function withoutInstanceStateAt(value: object, ancestors: Set<object>): object {
+function withoutInstanceStateAt(value: object, ancestors: Set<object>, memo: Map<object, object>, depth: number): object {
   if (ancestors.has(value)) throw conversionError(LibErrorKind.Serialization, 'Cyclic values cannot be encoded.');
+  const cached = memo.get(value);
+  if (cached !== undefined) return cached;
+  if (depth > DEFAULT_MAX_DEPTH) throw conversionError(LibErrorKind.Serialization, 'Maximum nesting depth exceeded.');
   if (Array.isArray(value)) {
     ancestors.add(value);
     let copy: unknown[] | undefined;
     for (let index = 0; index < value.length; index += 1) {
       const element: unknown = value[index];
-      const written = element !== null && typeof element === 'object' ? withoutInstanceStateAt(element, ancestors) : element;
+      const written = element !== null && typeof element === 'object' ? withoutInstanceStateAt(element, ancestors, memo, depth + 1) : element;
       if (written !== element) copy ??= value.slice();
       if (copy !== undefined) copy[index] = written;
     }
     ancestors.delete(value);
-    return copy ?? value;
+    const result = copy ?? value;
+    memo.set(value, result);
+    return result;
   }
   const declared = instanceFields(value);
   if (declared === undefined && (ArrayBuffer.isView(value) || typeof Reflect.get(value, 'toJSON') === 'function')) return value;
   ancestors.add(value);
-  let copy: Record<string, unknown> | undefined = declared === undefined
-    ? undefined
-    : Object.fromEntries(Object.keys(value).filter(key => !isStateKey(declared, key)).map(key => [key, Reflect.get(value, key)]));
-  for (const [key, child] of Object.entries(copy ?? value)) {
-    if (child === null || typeof child !== 'object') continue;
-    const written = withoutInstanceStateAt(child, ancestors);
-    if (written === child) continue;
-    copy ??= { ...value };
-    copy[key] = written;
+  const keys = Object.keys(value);
+  let copy: Record<string, unknown> | undefined;
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index] as string;
+    if (isStateKey(declared, key)) {
+      if (copy === undefined) {
+        copy = {};
+        for (let earlier = 0; earlier < index; earlier += 1) {
+          const earlierKey = keys[earlier] as string;
+          defineModelProperty(copy, earlierKey, Reflect.get(value, earlierKey));
+        }
+      }
+      continue;
+    }
+    const child: unknown = Reflect.get(value, key);
+    const written = child !== null && typeof child === 'object' ? withoutInstanceStateAt(child, ancestors, memo, depth + 1) : child;
+    if (written !== child && copy === undefined) {
+      copy = {};
+      for (let earlier = 0; earlier < index; earlier += 1) {
+        const earlierKey = keys[earlier] as string;
+        defineModelProperty(copy, earlierKey, Reflect.get(value, earlierKey));
+      }
+    }
+    if (copy !== undefined) defineModelProperty(copy, key, written);
   }
   ancestors.delete(value);
-  return copy ?? value;
+  const result = copy ?? value;
+  memo.set(value, result);
+  return result;
 }

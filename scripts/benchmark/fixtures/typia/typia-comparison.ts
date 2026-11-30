@@ -3,7 +3,7 @@ import { isObservableObject } from 'mobx';
 import typia from 'typia';
 import { requireObjectCodec } from '@exprtlabs/golem/internal/model-runtime';
 import { codecIdOf } from './codec-id.js';
-import './typia-comparison.model.generated.js';
+import { golemCompareOps, type GolemCompareOps } from './typia-golem.js';
 import type { Agreement, CompareCase, CompareTask, MobxTwins, Subject, TwinFactories, TwinKind } from './compare-case.js';
 import { imodelTwins } from './typia-imodel.model.js';
 import type {
@@ -24,7 +24,7 @@ const MISSING = Symbol('missing');
 interface Mutation { readonly path: readonly (string | number)[]; readonly value: unknown; readonly onValue?: true }
 
 interface ModelSpec<T extends { id: number }> {
-  readonly name: string;
+  readonly name: keyof typeof golemCompareOps;
   readonly codecId: string;
   readonly model: T;
   /** Values that both libraries must reject: a wrong type at the top level and one deeper. */
@@ -273,7 +273,7 @@ export function agreements(subjects: readonly Subject[]): Agreement[] {
 }
 
 function check<T extends { id: number }>(spec: ModelSpec<T>): void {
-  const codec = requireObjectCodec<T>(codecIdOf(spec.codecId));
+  const codec = golemCompareOps[spec.name] as unknown as GolemCompareOps<T>;
   const wire = wireOf(spec.model);
   const where = (what: string) => `${spec.name}: ${what}`;
   // Valid input: every validator accepts it and returns the same value.
@@ -311,12 +311,11 @@ function check<T extends { id: number }>(spec: ModelSpec<T>): void {
 }
 
 function casesOf<T extends { id: number }>(spec: ModelSpec<T>): CompareCase[] {
-  // Resolve the codec once, as the other fixtures do; timed calls do only the work.
-  const codec = requireObjectCodec<T>(codecIdOf(spec.codecId));
+  const codec = golemCompareOps[spec.name] as unknown as GolemCompareOps<T>;
   const { model } = spec;
   const wire = wireOf(model);
   const text = JSON.stringify(wire);
-  const off = { validate: false };
+  const off = { validate: false } as const;
   const entry = (task: CompareTask, side: string, run: () => unknown): CompareCase => ({ model: spec.name, twin: 'plain', task, side, run });
   return [
     entry('validate', 'golem validate', () => codec.validate(model)),

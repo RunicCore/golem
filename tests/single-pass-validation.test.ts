@@ -20,10 +20,9 @@ export function encodeHex(value: number): Hex { return value.toString(16); }
 export function decodeHex(value: Hex): number { return parseInt(value, 16); }
 `;
 
-const ORDER = `import type { IModel, IObject } from '@exprtlabs/golem/model';
+const ORDER = `import { model, type IModel, type IObject } from '@exprtlabs/golem/model';
 import type { Minimum, TSerde, TValidation } from '@exprtlabs/golem/tags';
 import { decodeHex, encodeHex, notBlank } from './counter.js';
-import { TOrderBaseModel, TRuleOnlyBaseModel } from './order.model.generated.js';
 export type TFields = {
   note: string & TValidation<typeof notBlank>;
   code: number & Minimum<1> & TSerde<typeof encodeHex, typeof decodeHex>;
@@ -31,10 +30,10 @@ export type TFields = {
   sku: string;
 };
 export type TOrder = IModel<TFields>;
-export class Order extends TOrderBaseModel {}
+export class Order extends model<TOrder>() {}
 export type TPlainOrder = IObject<TFields>;
 export type TRuleOnly = IModel<{ note: string & TValidation<typeof notBlank>; sku: string }>;
-export class RuleOnly extends TRuleOnlyBaseModel {}
+export class RuleOnly extends model<TRuleOnly>() {}
 `;
 
 /** The module `file` that counts calls in the number it exports as `name`: a live reader of the count, and the module's `reset`. */
@@ -123,27 +122,26 @@ test('a rule on an SDK model runs once per parse and IObject enforces it', async
 /** The toggle models every project declares. A model never raises the level of its project, so only a project that validates declares the models in `VALIDATING_ONLY_MODELS`. */
 const TOGGLE_MODELS = `type Fields = { note: string & TValidation<typeof notBlank>; when: Date };
 export type TInherit = IModel<Fields>;
-export class Inherit extends TInheritBaseModel {}
+export class Inherit extends model<TInherit>() {}
 export type TOff = IModel<Fields, { validation: false }>;
-export class Off extends TOffBaseModel {}
+export class Off extends model<TOff>() {}
 export type TChild = IObject<{ secret: string }, { validation: false }>;
 export type TParent = IModel<{ child: TChild; note: string & TValidation<typeof notBlank>; when: Date }>;
-export class Parent extends TParentBaseModel {}
+export class Parent extends model<TParent>() {}
 `;
 const VALIDATING_ONLY_MODELS = `export type TOn = IModel<Fields, { validation: true }>;
-export class On extends TOnBaseModel {}
+export class On extends model<TOn>() {}
 export type TVChild = IModel<{ note: string & TValidation<typeof notBlank>; when: Date }, { validation: true }>;
-export class VChild extends TVChildBaseModel {}
+export class VChild extends model<TVChild>() {}
 export type TUParent = IModel<{ child: VChild; when: Date }, { validation: false }>;
-export class UParent extends TUParentBaseModel {}
+export class UParent extends model<TUParent>() {}
 `;
-const toggleSource = (generatedNames: string, models: string): string => `import type { IModel, IObject } from '@exprtlabs/golem/model';
+const toggleSource = (models: string): string => `import { model, type IModel, type IObject } from '@exprtlabs/golem/model';
 import type { TValidation } from '@exprtlabs/golem/tags';
 import { notBlank } from './counter.js';
-import { ${generatedNames} } from './toggles.model.generated.js';
 ${models}`;
-const TOGGLES_VALIDATING = toggleSource('TInheritBaseModel, TOffBaseModel, TParentBaseModel, TOnBaseModel, TVChildBaseModel, TUParentBaseModel', TOGGLE_MODELS + VALIDATING_ONLY_MODELS);
-const TOGGLES_OFF = toggleSource('TInheritBaseModel, TOffBaseModel, TParentBaseModel', TOGGLE_MODELS);
+const TOGGLES_VALIDATING = toggleSource(TOGGLE_MODELS + VALIDATING_ONLY_MODELS);
+const TOGGLES_OFF = toggleSource(TOGGLE_MODELS);
 
 type ToggleCall = 'omitted' | 'true' | 'false';
 /**
@@ -253,19 +251,18 @@ test('rules inside constraints the wire drops (Contains, Not) still run once on 
 
 test('a context of the generated validators validates parse and stringify, nested residual references included', async t => {
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-single-pass-context-', name: 'single-pass-context' });
-  writeModelSources(sourceRoot, { 'visit.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TStopBaseModel, TTripBaseModel } from './visit.model.generated.js';
+  writeModelSources(sourceRoot, { 'visit.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TStop = IModel<{ at: Date; name: string }>;
-export class Stop extends TStopBaseModel {}
+export class Stop extends model<TStop>() {}
 export type TTrip = IModel<{ at: Date; stop: Stop }>;
-export class Trip extends TTripBaseModel {}
+export class Trip extends model<TTrip>() {}
 ` });
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
   const { Trip } = await loadModelClasses(path.join(root, 'build/visit.model.js'), ['Trip']);
   const validatorsFile = generatedModelFiles(root).find(item => item.path.endsWith('/models.validators.generated.ts'));
   assert.ok(validatorsFile);
-  const validatorsModule = path.join('build', path.relative(sourceRoot, validatorsFile.path).replace(/\.ts$/, '.js'));
+  const validatorsModule = 'build/__golem__/models/models.validators.generated.js';
   const validatorNames = Object.keys(await importGeneratedModule(root, 'the validators module', validatorsModule)).filter(name => name.startsWith('validate_'));
   const validators = new Map(await Promise.all(validatorNames.map(async (name): Promise<[string, Validator]> => [name, await loadValidator(path.join(root, validatorsModule), name)])));
   const requested: string[] = [];

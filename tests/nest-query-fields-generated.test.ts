@@ -44,7 +44,7 @@ async function queryFieldsOf(root: string, modules: readonly string[], ids: read
 /** The nest data of the `TFilter` model that `src/filter.model.ts` declares, after the pipeline ran. */
 async function filterQueryFields(root: string): Promise<unknown> {
   const id = (JSON.parse(fs.readFileSync(path.join(root, '.golem/codec-keys.json'), 'utf8')) as { keys: Record<string, string> }).keys['src/filter.model.ts#TFilter'];
-  return (await queryFieldsOf(root, ['./build/src/filter.model.generated.js'], [id])).TFilter;
+  return (await queryFieldsOf(root, ['./build/.golem/models/src/filter.model.generated.js'], [id])).TFilter;
 }
 
 function project(t: test.TestContext, prefix: string, yaml: readonly string[], document: object = openApiDocument): string {
@@ -71,7 +71,7 @@ test('an app model over SDK types lists the query fields of their aliases and of
   ].join('\n'));
   await runPipeline(path.join(root, 'golem.yaml'));
   const keys = (JSON.parse(fs.readFileSync(path.join(root, '.golem/codec-keys.json'), 'utf8')) as { keys: Record<string, string> }).keys;
-  const tables = await queryFieldsOf(root, ['./build/src/page.model.generated.js'], [keys['src/page.model.ts#TPage']!, keys['src/page.model.ts#TPage2']!]);
+  const tables = await queryFieldsOf(root, ['./build/.golem/models/src/page.model.generated.js'], [keys['src/page.model.ts#TPage']!, keys['src/page.model.ts#TPage2']!]);
   const page = {
     // A boolean enum alias lists its two literals, as the SDK's enum does.
     flags: { types: [], item: { types: [], literals: [true, false] } },
@@ -105,7 +105,7 @@ test('a model that golem-model generates lists the query fields of its named and
 });
 
 // protects: T-640 a golem-model @Query() field typed by an SDK alias or an SDK model needs the SDK's wire schema at build time
-test('a model that golem-model generates lists the query fields of an SDK alias and ignores an SDK object', async (t) => {
+test('a model that golem-model generates lists the query fields of an SDK alias and an SDK object', async (t) => {
   const sdkDocument = {
     openapi: '3.1.0',
     info: { title: 'QuerySdkFields', version: '1' },
@@ -126,7 +126,7 @@ test('a model that golem-model generates lists the query fields of an SDK alias 
     '',
   ].join('\n'));
   await runPipeline(path.join(root, 'golem.yaml'));
-  assert.deepEqual(await filterQueryFields(root), { lv: { types: [], literals: [1, 2, 3] } });
+  assert.deepEqual(await filterQueryFields(root), { lv: { types: [], literals: [1, 2, 3] }, r: { types: [], properties: { min: { types: ['number'] } } } });
 });
 
 // protects: T-640 a field that only the SDK base declares as a number arrived at the handler as a string

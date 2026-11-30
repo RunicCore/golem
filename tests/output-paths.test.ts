@@ -55,7 +55,7 @@ function pipelineFixture(t: TestContext): { root: string; config: string; extern
 }
 
 function modelJob(root: string, source: string): GolemJob {
-  return jobWithFacts('model', '@exprtlabs/golem-model', { ownedRoots: [path.join(root, 'src/generated/models'), path.dirname(source), root] });
+  return jobWithFacts('model', '@exprtlabs/golem-model', { ownedRoots: [path.join(root, '.golem/models'), path.dirname(source), root] });
 }
 
 function modelContent(value: number): string {
@@ -71,7 +71,7 @@ test('YAML pipeline supports a tsconfig above the project and OpenAPI and model 
   // the inventory) it writes the validators.
   const modelOutput = path.join(root, '.golem/codec-keys.json');
   const validatorsOutput = path.join(external, 'models-output/models.validators.generated.ts');
-  const companion = path.join(path.dirname(source), 'cart.model.generated.ts');
+  const companion = path.join(external, 'models-output/src/cart.model.generated.ts');
   assert.equal(fs.existsSync(sdkClient), true);
   assert.equal(fs.existsSync(modelOutput), true);
   assert.equal(fs.existsSync(validatorsOutput), true);
@@ -87,7 +87,7 @@ test('YAML pipeline supports a tsconfig above the project and OpenAPI and model 
   assert.equal(inventory.files[relative(sdkClient)]?.destination, relative(path.join(external, 'sdk')));
   // The codec key table is core's own record: the inventory does not list it.
   assert.equal(inventory.files[relative(modelOutput)], undefined);
-  assert.equal(inventory.files[relative(companion)]?.destination, relative(path.dirname(source)));
+  assert.equal(inventory.files[relative(companion)]?.destination, relative(path.join(external, 'models-output')));
 
   await runPipeline(config, { check: true });
   assert.deepEqual(fs.readFileSync(inventoryFile), before);

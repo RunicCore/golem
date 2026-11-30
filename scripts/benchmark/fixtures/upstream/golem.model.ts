@@ -1,17 +1,4 @@
-import type { IModel } from '@exprtlabs/golem/model';
-import {
-  TAccountBaseModel,
-  TChannelBaseModel,
-  TCollectionBaseModel,
-  TCompanyBaseModel,
-  TDepartmentBaseModel,
-  TEmployeeBaseModel,
-  TEnterpriseBaseModel,
-  TMemberBaseModel,
-  TObjectSimpleBaseModel,
-  TPoint3DBaseModel,
-  TTimestampBaseModel,
-} from './golem.model.generated.js';
+import { model, type IModel } from '@exprtlabs/golem/model';
 
 // #region simple
 export type TPoint3D = IModel<{
@@ -19,7 +6,7 @@ export type TPoint3D = IModel<{
   y: number;
   z: number;
 }>;
-export class Point3D extends TPoint3DBaseModel {}
+export class Point3D extends model<TPoint3D>() {}
 
 export type TObjectSimple = IModel<{
   scale: Point3D;
@@ -27,7 +14,7 @@ export type TObjectSimple = IModel<{
   rotate: Point3D;
   pivot: Point3D;
 }>;
-export class ObjectSimple extends TObjectSimpleBaseModel {}
+export class ObjectSimple extends model<TObjectSimple>() {}
 // #endregion simple
 
 export type TAccount = IModel<{
@@ -35,7 +22,7 @@ export type TAccount = IModel<{
   code: string;
   created_at: Timestamp;
 }>;
-export class Account extends TAccountBaseModel {}
+export class Account extends model<TAccount>() {}
 
 export type TEnterprise = IModel<{
   id: number;
@@ -44,7 +31,7 @@ export type TEnterprise = IModel<{
   grade: number;
   created_at: Timestamp;
 }>;
-export class Enterprise extends TEnterpriseBaseModel {}
+export class Enterprise extends model<TEnterprise>() {}
 
 export type TChannel = IModel<{
   id: number;
@@ -55,7 +42,7 @@ export type TChannel = IModel<{
   priority: number;
   created_at: Timestamp;
 }>;
-export class Channel extends TChannelBaseModel {}
+export class Channel extends model<TChannel>() {}
 
 export type TMember = IModel<{
   id: number;
@@ -65,14 +52,14 @@ export type TMember = IModel<{
   created_at: Timestamp;
   authorized: boolean;
 }>;
-export class Member extends TMemberBaseModel {}
+export class Member extends model<TMember>() {}
 
 // #region array
 export type TTimestamp = IModel<{
   time: number;
   zone: number;
 }>;
-export class Timestamp extends TTimestampBaseModel {}
+export class Timestamp extends model<TTimestamp>() {}
 
 export type TEmployee = IModel<{
   id: number;
@@ -81,7 +68,7 @@ export type TEmployee = IModel<{
   grade: number;
   employed_at: Timestamp;
 }>;
-export class Employee extends TEmployeeBaseModel {}
+export class Employee extends model<TEmployee>() {}
 
 export type TDepartment = IModel<{
   id: number;
@@ -90,7 +77,7 @@ export type TDepartment = IModel<{
   created_at: Timestamp;
   employees: Employee[];
 }>;
-export class Department extends TDepartmentBaseModel {}
+export class Department extends model<TDepartment>() {}
 
 export type TCompany = IModel<{
   id: number;
@@ -99,10 +86,10 @@ export type TCompany = IModel<{
   established_at: Timestamp;
   departments: Department[];
 }>;
-export class Company extends TCompanyBaseModel {}
+export class Company extends model<TCompany>() {}
 
 export type TCollection = IModel<{
   data: Company[];
 }>;
-export class Collection extends TCollectionBaseModel {}
+export class Collection extends model<TCollection>() {}
 // #endregion array

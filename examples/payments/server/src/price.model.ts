@@ -10,8 +10,6 @@ export type TPrice = IModel<{
 // #endregion decimal-price
 
 import { toWireFormat } from '@exprtlabs/golem/serde';
-// Registers the generated codec; the type above has no class that imports it.
-import './price.model.generated.js';
 
 export function writePrice(money: { amount: number; currency: string }) {
   return toWireFormat<TPrice>(money);

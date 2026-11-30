@@ -240,6 +240,18 @@ export function assertDetached(source: unknown, result: unknown): void {
   for (const key of Object.keys(original)) assertDetached(original[key], target[key]);
 }
 
+function consumeDepartment(department: unknown): number {
+  if (!isRecord(department)) return 0;
+  const id = typeof department.id === 'number' ? department.id : 0;
+  if (!Array.isArray(department.employees) || department.employees.length === 0) return id;
+  const employees = department.employees;
+  const first = employees[0];
+  const middle = employees[employees.length >> 1];
+  const last = employees[employees.length - 1];
+  const idOf = (employee: unknown): number => isRecord(employee) && typeof employee.id === 'number' ? employee.id : 0;
+  return id + employees.length + idOf(first) + idOf(middle) + idOf(last);
+}
+
 export function consumeValue(value: unknown): number {
   if (typeof value === 'boolean') return value ? 1 : 0;
   if (typeof value === 'string') return value.length;
@@ -249,7 +261,11 @@ export function consumeValue(value: unknown): number {
     return consumeValue(first) + value.length;
   }
   if (!isRecord(value)) return 1;
-  if (Array.isArray(value.data)) return value.data.length + consumeValue(value.data[0]);
+  if (Array.isArray(value.data)) {
+    const first = value.data[0];
+    const last = value.data[value.data.length - 1];
+    return value.data.length + consumeValue(first) + (last !== first ? consumeValue(last) : 0);
+  }
   if (isRecord(value.scale)
     && typeof value.scale.x === 'number'
     && typeof value.scale.y === 'number'
@@ -263,7 +279,14 @@ export function consumeValue(value: unknown): number {
     const memberId = isRecord(member) && typeof member.id === 'number' ? member.id : 0;
     return id + channelId + memberId;
   }
-  if (Array.isArray(value.departments)) return value.departments.length;
+  if (Array.isArray(value.departments)) {
+    const departments = value.departments;
+    if (departments.length === 0) return 0;
+    const first = departments[0];
+    const middle = departments[departments.length >> 1];
+    const last = departments[departments.length - 1];
+    return departments.length + consumeDepartment(first) + consumeDepartment(middle) + consumeDepartment(last);
+  }
   if (typeof value.id === 'number' && Number.isFinite(value.id)) return value.id;
   return Object.keys(value).length;
 }

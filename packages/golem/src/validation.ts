@@ -1,6 +1,6 @@
 import { findGeneratedModelDefinition, findGeneratedModelDefinitionForConstructor } from './model-registry.js';
 import { escapeJsonPointerToken } from './json-pointer.js';
-import { presentValue } from './presence.js';
+import { instanceFields, isStateKey, presentValue } from './presence.js';
 import type { generatedModelFieldsBrand, GeneratedModelConstructor, ModelField, ModelValidationContext } from './model.js';
 import type { ModelTypeDescriptor, RegisteredGeneratedModelDefinition } from './model-registry.js';
 export type { Evaluation, JsonValue, SchemaIssue, SchemaIssueDetail, Validator } from './validation-runtime.js';
@@ -12,8 +12,8 @@ import {
   defineModelProperty,
 } from './conversion.js';
 import {
-  IssueSource, IssueRepresentation, LibError, LibErrorKind,
-  snapshotIssues, toIssue,
+  copyIssueMeta, IssueSource, IssueRepresentation, LibError, LibErrorKind,
+  markIssueFinal, snapshotIssues, toIssue,
   type Issue, type IssueCode, type IssuePath,
 } from './errors.js';
 export type { Issue, IssuePath } from './errors.js';
@@ -199,7 +199,9 @@ function ownersForIssue(model: object, issue: Issue): { model: object; offset: n
   let current: unknown = model;
   for (let index = 0; index < issue.path.length; index++) {
     if (current === null || typeof current !== 'object') break;
-    current = Reflect.get(current, issue.path[index] as PropertyKey);
+    const segment = issue.path[index] as PropertyKey;
+    if (!Object.hasOwn(current, segment)) break;
+    current = Reflect.get(current, segment);
     if (current !== null && typeof current === 'object' && findGeneratedModelDefinition(current)) {
       owners.push({ model: current, offset: index + 1 });
     }
@@ -218,8 +220,8 @@ function formatIssues(model: object, issues: readonly Issue[]): readonly Issue[]
       const registration = instanceRuleRegistration(owner.model);
       if (!registration) continue;
       try {
-        const local = registration.format({ ...formatted, path: issue.path.slice(owner.offset) }, explicit);
-        formatted = { ...local, path: issue.path };
+        const local = registration.format(copyIssueMeta({ ...formatted, path: issue.path.slice(owner.offset) }, formatted), explicit);
+        formatted = copyIssueMeta({ ...local, path: issue.path }, local);
       } catch (cause) {
         if (cause instanceof LibError) throw cause;
         throw new LibError(LibErrorKind.Validation, 'A validation message could not be formatted.', [{ ...issue, source: IssueSource.Custom }], { cause, causedByInput: false });
@@ -329,7 +331,9 @@ function evaluateInstanceRules(root: object, mode: ValidationMode, generated: re
       const visitFields = (container: object, fields: readonly (string | number)[], index: number): ValidationStep<void> => {
         for (let fieldIndex = index; fieldIndex < fields.length; fieldIndex++) {
           const field = fields[fieldIndex];
-          const child = visit(Reflect.get(container, field), [...path, field], owners);
+          const childValue = presentValue(container, String(field));
+          if (childValue === undefined) continue;
+          const child = visit(childValue, [...path, field], owners);
           if (isNativeValidationPromise(child)) return child.then(() => visitFields(container, fields, fieldIndex + 1));
         }
       };
@@ -342,14 +346,14 @@ function evaluateInstanceRules(root: object, mode: ValidationMode, generated: re
       const finishModel = (definition: RegisteredGeneratedModelDefinition, local: readonly LocalRuleIssue[]): ValidationStep<void> => {
         for (const entry of local) {
           const fullPath = [...path, ...entry.issue.path];
-          let issue = { ...entry.issue, path: fullPath };
+          let issue = copyIssueMeta({ ...entry.issue, path: fullPath }, entry.issue);
           for (let ownerIndex = owners.length - 1; ownerIndex >= 0; ownerIndex--) {
             const owner = owners[ownerIndex];
             const registration = instanceRuleRegistration(owner.model);
             if (registration) {
               try {
-                const formatted = registration.format({ ...issue, path: fullPath.slice(owner.offset) }, entry.explicit);
-                issue = { ...formatted, path: fullPath };
+                const formatted = registration.format(copyIssueMeta({ ...issue, path: fullPath.slice(owner.offset) }, issue), entry.explicit);
+                issue = copyIssueMeta({ ...formatted, path: fullPath }, formatted);
               } catch (cause) {
                 if (cause instanceof LibError) throw cause;
                 throw new LibError(LibErrorKind.Validation, 'A validation message could not be formatted.', [issue], { cause, causedByInput: false });
@@ -359,8 +363,9 @@ function evaluateInstanceRules(root: object, mode: ValidationMode, generated: re
           issues.push(issue);
           if (mode === 'first') return;
         }
+        const declared = instanceFields(value);
         const fields = definition.additionalProperties
-          ? [...new Set([...definition.fields, ...Object.keys(value)])]
+          ? [...new Set([...definition.fields, ...Object.keys(value).filter(key => !isStateKey(declared, key))])]
           : definition.fields;
         return visitFields(value, fields, 0);
       };
@@ -583,10 +588,9 @@ export class ModelValidator<Fields extends object, Owner extends object = Fields
     } else {
       for (const [key, message] of Object.entries(messages)) {
         if (!message) continue;
-        // Existing shorthand identifies a literal top-level field; nested paths use entries.
         const split = key.lastIndexOf('.');
         const code = split < 0 ? key : key.slice(split + 1);
-        const path = split < 0 ? null : [key.slice(0, split)];
+        const path = split < 0 ? null : key.slice(0, split).split('.');
         this.messageOverrides.set(messageOverrideKey(path, code), message as ValidationMessage);
       }
     }
@@ -600,7 +604,7 @@ export class ModelValidator<Fields extends object, Owner extends object = Fields
     if (configured === undefined) return issue;
     const message = typeof configured === 'function' ? configured(issue) : configured;
     if (typeof message !== 'string') throw new TypeError('Validation messages must be strings.');
-    return { ...issue, message };
+    return markIssueFinal({ ...issue, message }, issue);
   }
 
   /** Internal formatting seam used by stateless nested evaluation. */
@@ -630,7 +634,7 @@ export class ModelValidator<Fields extends object, Owner extends object = Fields
   public setErrors(errors: Partial<Record<ModelField<Fields>, string | readonly string[]>> | readonly ExternalFieldError[]): void {
     const entries: readonly ExternalFieldError[] = Array.isArray(errors) ? errors as readonly ExternalFieldError[]
       : Object.entries(errors).filter(([, message]) => message !== undefined).map(([field, message]) => ({ path: [field], message: message as string | readonly string[] }));
-    const issues = entries.flatMap(entry => (typeof entry.message === 'string' ? [entry.message] : entry.message).map((message): Issue => ({
+    const issues = entries.flatMap(entry => (typeof entry.message === 'string' ? [entry.message] : entry.message).map((message): Issue => markIssueFinal({
       code: 'external', message, path: entry.path, source: IssueSource.External, representation: IssueRepresentation.Model,
     })));
     ++this.validationId;

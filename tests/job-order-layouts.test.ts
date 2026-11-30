@@ -64,15 +64,15 @@ const LAYOUTS: readonly Layout[] = [
     name: 'a generator outside the app',
     protects: 'round 3: a generator that no job reads runs first and its output never reaches a program',
     blocks: DOCS + MODEL + acme({ output: '../elsewhere/gen' }),
-    jobs: ['acme', DOC_JOB, 'model'],
-    views: { [DOC_JOB]: { laterOutputs: [] }, model: { laterOutputs: [] } },
+    jobs: ['acme', 'model', DOC_JOB],
+    views: { model: { laterOutputs: [DOC_FILE] }, [DOC_JOB]: { laterOutputs: [] } },
   },
   {
     name: 'a generator listed after the doc block',
     protects: 'round 3: the doc job needs no list position to run after a generator whose files the app imports',
     blocks: DOCS + acme({ output: 'src/generated/acme' }) + MODEL,
-    jobs: ['acme', DOC_JOB, 'model'],
-    views: { [DOC_JOB]: { laterOutputs: [] }, model: { laterOutputs: [] } },
+    jobs: ['acme', 'model', DOC_JOB],
+    views: { model: { laterOutputs: [DOC_FILE] }, [DOC_JOB]: { laterOutputs: [] } },
   },
   {
     name: 'a generator that the models job reads',
@@ -97,10 +97,10 @@ const LAYOUTS: readonly Layout[] = [
   },
   {
     name: 'a controller that imports a companion',
-    protects: 'round 3: the doc job runs first and sees the companions of the models job as stubs, so it keeps its controllers',
+    protects: 'round 3: providers link first so the models job runs before the doc job when no file edge orders them',
     blocks: DOCS + MODEL,
-    jobs: [DOC_JOB, 'model'],
-    views: { [DOC_JOB]: { laterOutputs: [] }, model: { laterOutputs: [] } },
+    jobs: ['model', DOC_JOB],
+    views: { model: { laterOutputs: [DOC_FILE] }, [DOC_JOB]: { laterOutputs: [] } },
   },
   {
     name: 'a controller that imports a companion, models block listed first',
@@ -137,7 +137,7 @@ test('a doc job whose program view changes runs again, with its options and inpu
   const controller = "import { Controller, Get } from '@nestjs/common';\n@Controller('ping')\nexport class PingController {\n  @Get()\n  ping(): void {}\n}\n";
   const folder = createControllerFixture(t, { prefix: 'golem-view-cache-', packageName: 'view-cache', sourceFile: 'src/ping.controller.ts', source: controller, files: { 'golem.yaml': `version: 1\n${DOCS + MODEL}` } });
   const config = path.join(folder, 'golem.yaml');
-  assert.deepEqual([...(await runPipeline(config)).ran], [DOC_JOB, 'model']);
+  assert.deepEqual([...(await runPipeline(config)).ran], ['model', DOC_JOB]);
   assert.deepEqual([...(await runPipeline(config)).ran], [], 'nothing changed, so every job is skipped');
 
   fs.writeFileSync(config, `version: 1\n${DOCS + MODEL + sdks('sdk', 'golem')}`);

@@ -198,7 +198,7 @@ const CONVERSIONS: readonly {
     descriptor: WITH_DATE,
     model: { id: 'a', at: new Date(0) },
     wire: { id: 'a', at: '1970-01-01T00:00:00.000Z' },
-    fast: { toWireFormat: ['model', 'wire-only'], fromWireFormat: ['wire', 'model-only'], parse: ['wire', 'model-only'], stringify: ['model', 'wire-only'] },
+    fast: { toWireFormat: ['model'], fromWireFormat: ['wire', 'model-only'], parse: ['wire', 'model-only'], stringify: ['model'] },
   },
   {
     name: 'a TSerde number with a rule on each plane',

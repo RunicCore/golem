@@ -1,5 +1,7 @@
 import { instanceFields, isStateKey, presentValue } from './presence.js';
 
+const dateGetTime = Date.prototype.getTime;
+
 /**
  * JSON Schema equality over the JSON view, as `JSON.stringify` writes a value: numbers by value; arrays by position,
  * with an `undefined` item and a hole equal to `null`; objects by their own enumerable keys whose value is not
@@ -9,7 +11,12 @@ export function jsonEqual(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) return false;
   if (left instanceof Date || right instanceof Date) {
-    return left instanceof Date && right instanceof Date && left.getTime() === right.getTime();
+    if (!(left instanceof Date) || !(right instanceof Date)) return false;
+    try {
+      return dateGetTime.call(left) === dateGetTime.call(right);
+    } catch {
+      return false;
+    }
   }
   if (Array.isArray(left) || Array.isArray(right)) {
     if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;

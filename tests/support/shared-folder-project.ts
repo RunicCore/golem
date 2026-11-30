@@ -26,14 +26,13 @@ export type TMoneyFields = { currency: string & MinLength<3>; value: string };
 `;
 
 /** App A: the order has a `TMoney` field and a `TPayment` field, and both are the app's own models over the shared plain type. */
-const ORDER = (toShared: string): string => `import type { IModel, IObject } from '@exprtlabs/golem/model';
+const ORDER = (toShared: string): string => `import { model, type IModel, type IObject } from '@exprtlabs/golem/model';
 import type { TMoneyFields } from '${toShared}/src/money.js';
-import { TOrderBaseModel } from './order.model.generated.js';
 
 export type TMoney = IObject<TMoneyFields>;
 export type TPayment = IModel<{ id: string; amount: TMoney; priced: Omit<TMoney, 'value'> }>;
 export type TOrder = IModel<{ total: TMoney; payment: TPayment }>;
-export class Order extends TOrderBaseModel {}
+export class Order extends model<TOrder>() {}
 `;
 
 function relativeSpecifier(from: string, to: string): string {
@@ -62,7 +61,6 @@ export type TMoney = IObject<TMoneyFields>;
 
 const SITE_B = `import { parse } from '@exprtlabs/golem/serde';
 import type { TMoney } from './money.model.js';
-import './money.model.generated.js';
 
 export const parseShortCurrency = (): TMoney => parse<TMoney>('{"currency":"US","value":"5"}');
 `;

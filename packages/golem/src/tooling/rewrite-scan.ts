@@ -7,11 +7,11 @@ import { REWRITE_IMPORT_PREFIX } from './rewrite.js';
 import { ExtensionFaultError, checkedResult, editsOverlap } from './rewrite-participant.js';
 import type { LoadedParticipant, RewriteCore } from './rewrite-participant.js';
 import type { FileRewrite, RewriteEdit, RewriteImport } from './rewrite.js';
-import { inNodeModules, isInstalledFile, relativeSpecifierOf } from './path-identity.js';
+import { inNodeModules, isInstalledFile, portableRelativeFilename, relativeSpecifierOf } from './path-identity.js';
 import { createProjectProgram, canonicalFilename, companionFilename, isGeneratedCompanion, modelBoundary, retainedProgramSession, type ModelBoundary } from './type-analysis/project.js';
 import { packageSpecifier } from './package-specifier.js';
 import { fieldProvenance } from './type-analysis/projections.js';
-import { declaredModelAlias, foreignModelReason, modelDeclarationKind, resolvedSymbolAt, serdeTypeName, symbolAt } from './type-analysis/symbols.js';
+import { declaredModelAlias, foreignModelReason, modelBaseCall, modelClassRegistrationKey, modelDeclarationKind, resolvedSymbolAt, serdeTypeName, symbolAt } from './type-analysis/symbols.js';
 
 interface ScanInput {
   /** Absolute project root; file paths in results are relative to it. */
@@ -24,10 +24,11 @@ interface ScanInput {
   readonly codecKeysFile: string;
   /** The rewrite participants of the extensions that golem.yaml turns on, already loaded, in the order of golem.yaml. */
   readonly participants?: readonly LoadedParticipant[] | undefined;
+  /** Optional remapper for side-effect codec module imports (used by `golem build` when `model.output` lies outside `rootDir`). */
+  readonly codecImportSpecifier?: ((fromFile: string, moduleFile: string) => string | undefined) | undefined;
 }
 
 const MODEL_RUNTIME_MODULE = '@exprtlabs/golem/internal/model-runtime';
-const BASE_MODEL_SUFFIX = 'BaseModel';
 
 const CODE_TYPE_ARGUMENT = 'RUNM1066';
 const CODE_NO_CODEC = 'RUNM1067';
@@ -50,8 +51,7 @@ const SERDE_METHODS: ReadonlyMap<string, string> = new Map([
   ['fromWireFormat', 'fromWireFormat'],
 ]);
 
-/** Any `*.generated.<ext>` module, such as `x.entity.generated.ts` or `models.generated.ts`, and its emitted JavaScript and declarations. */
-const GENERATED_MODEL_MODULE = /\.generated\.(?:d\.)?[cm]?[jt]s$/;
+
 
 function portable(root: string, filename: string): string {
   return path.relative(root, filename).split(path.sep).join('/');
@@ -59,13 +59,32 @@ function portable(root: string, filename: string): string {
 
 // Codec keys
 
+const codecKeysCache = new Map<string, { readonly ino: number; readonly ctimeMs: number; readonly mtimeMs: number; readonly size: number; readonly keys: Readonly<Record<string, string>> }>();
+
 /** The `<source>#<name>` keys of a project's `.golem/codec-keys.json`, absent when `golem generate` has not written it. */
 function readCodecKeysFile(filename: string): Readonly<Record<string, string>> {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filename);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      codecKeysCache.delete(filename);
+      return {};
+    }
+    throw error;
+  }
+  const cached = codecKeysCache.get(filename);
+  if (cached !== undefined && cached.ino === stat.ino && cached.ctimeMs === stat.ctimeMs && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.keys;
+  }
   let text: string;
   try {
     text = fs.readFileSync(filename, 'utf8');
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return {};
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      codecKeysCache.delete(filename);
+      return {};
+    }
     throw error;
   }
   let parsed: unknown;
@@ -76,9 +95,12 @@ function readCodecKeysFile(filename: string): Readonly<Record<string, string>> {
   }
   const keys = isRecord(parsed) && parsed.version === 1 ? parsed.keys : undefined;
   if (!isRecord(keys) || !Object.values(keys).every((id) => typeof id === 'string')) {
+    codecKeysCache.delete(filename);
     throw new Error(`${displayPath(filename)} is not a golem codec key file; run golem generate.`);
   }
-  return keys as Readonly<Record<string, string>>;
+  const validated = keys as Readonly<Record<string, string>>;
+  codecKeysCache.set(filename, { ino: stat.ino, ctimeMs: stat.ctimeMs, mtimeMs: stat.mtimeMs, size: stat.size, keys: validated });
+  return validated;
 }
 
 /** The codec id of every declaration a rewrite can name, from the project's `.golem/codec-keys.json`. */
@@ -87,8 +109,6 @@ class CodecKeys {
   private readonly byDeclaration = new Map<string, Map<string, Set<string>>>();
   /** The key file's declarations of each codec id, in file order: the model file of one is where the generated module that registers the id is looked up. */
   private readonly keyDeclarations = new Map<string, string[]>();
-  /** The key file's entries by model name: a class that extends `<Name>BaseModel` is a class of the model with that name whose companion declares the base. */
-  private readonly keysByName = new Map<string, { readonly declaration: string; readonly id: string; readonly table: string }[]>();
   /** The companion of each model file of a key, found on first use: a scan asks for few of them. */
   private readonly companions = new Map<string, string | undefined>();
   /** The generated companions of the program by real path, built when a companion is not found under its real path (a project reached through a folder link). */
@@ -106,8 +126,6 @@ class CodecKeys {
         const key = declaration.replace(/\\/g, '/');
         this.add(key, id, table);
         this.keyDeclarations.set(id, [...(this.keyDeclarations.get(id) ?? []), key]);
-        const name = key.slice(key.lastIndexOf('#') + 1);
-        this.keysByName.set(name, [...(this.keysByName.get(name) ?? []), { declaration: key, id, table }]);
       }
     }
   }
@@ -120,8 +138,7 @@ class CodecKeys {
   }
 
   /**
-   * The program's own name for the generated companion of the model file a key names, when the program holds it: beside an own file, in
-   * the models output for a shared one. A key is a real path, and a program reached through a folder link spells its files by the link.
+   * The generated companion of the model file a key names, from the program or from disk (when `model.output` lies outside `tsconfig.include`).
    */
   private companionOf(declaration: string): string | undefined {
     const modelFile = path.resolve(this.base, declaration.slice(0, declaration.lastIndexOf('#')));
@@ -129,7 +146,9 @@ class CodecKeys {
       let companion: string | undefined;
       if (/\.[cm]?ts$/.test(modelFile)) {
         const real = companionFilename(this.boundary, modelFile);
-        companion = this.program.getSourceFile(canonicalFilename(real))?.fileName ?? this.programCompanions().get(canonicalPath(real));
+        companion = this.program.getSourceFile(canonicalFilename(real))?.fileName
+          ?? this.programCompanions().get(canonicalPath(real))
+          ?? (fs.existsSync(real) ? canonicalFilename(real) : undefined);
       }
       this.companions.set(modelFile, companion);
     }
@@ -169,18 +188,6 @@ class CodecKeys {
     const [[id, tables]] = [...ids];
     for (const table of tables) dependencies.add(table);
     return id;
-  }
-
-  /** The id of the model whose generated base class `base` is, from the key file of this project. */
-  idForBase(base: GeneratedBase, dependencies: Set<string>): string {
-    // The last key whose companion declares the base wins.
-    const file = canonicalFilename(base.file);
-    const found = (this.keysByName.get(base.name.slice(0, -BASE_MODEL_SUFFIX.length)) ?? []).filter(({ declaration }) => {
-      const companion = this.companionOf(declaration);
-      return companion !== undefined && canonicalFilename(companion) === file;
-    }).at(-1);
-    if (found !== undefined) dependencies.add(found.table);
-    return found?.id ?? '';
   }
 
   idForSymbol(symbol: ts.Symbol, dependencies: Set<string>): string {
@@ -267,13 +274,13 @@ function serdeMethod(checker: ts.TypeChecker, callee: ts.Expression): { readonly
   return declaredInGolem(symbol, owners) ? { name: symbol.name, method } : undefined;
 }
 
-/** The generated base class a model class extends: its name, and the generated module that declares it. */
-interface GeneratedBase {
-  readonly file: string;
-  readonly name: string;
+/** Whether `callee` is `model` from `@exprtlabs/golem/model`. */
+function isModelHocCallee(checker: ts.TypeChecker, callee: ts.Expression): boolean {
+  const symbol = resolvedSymbolAt(checker, unwrapParentheses(callee));
+  return symbol !== undefined && symbol.name === 'model' && declaredInGolem(symbol, ['model.ts', 'model.d.ts']);
 }
 
-/** The classes `declaration` extends by name; `Mixin(YBaseModel)` and any other base expression have none. */
+/** The classes `declaration` extends by name; `Mixin(Base)` and any other base expression have none. */
 function extendedClasses(checker: ts.TypeChecker, declaration: ts.ClassDeclaration): ts.Symbol[] {
   return (declaration.heritageClauses ?? [])
     .filter((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)
@@ -285,40 +292,43 @@ function extendedClasses(checker: ts.TypeChecker, declaration: ts.ClassDeclarati
     });
 }
 
-/** The generated model module that declares `YBaseModel` in `class X extends YBaseModel`. */
-function generatedBase(checker: ts.TypeChecker, declaration: ts.ClassDeclaration): GeneratedBase | undefined {
-  for (const symbol of extendedClasses(checker, declaration)) {
-    if (!symbol.name.endsWith(BASE_MODEL_SUFFIX)) continue;
-    const generated = (symbol.declarations ?? []).find((candidate) => ts.isClassDeclaration(candidate)
-      && GENERATED_MODEL_MODULE.test(candidate.getSourceFile().fileName));
-    if (generated) return { file: generated.getSourceFile().fileName, name: symbol.name };
+/** The type argument `T` of a direct `extends model<T>()` clause on `declaration`. */
+function modelHocTypeNode(checker: ts.TypeChecker, declaration: ts.ClassDeclaration): ts.TypeNode | undefined {
+  for (const clause of declaration.heritageClauses ?? []) {
+    if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
+    for (const base of clause.types) {
+      const typeNode = modelBaseCall(checker, base.expression);
+      if (typeNode !== undefined) return typeNode;
+    }
   }
   return undefined;
 }
 
-/** As `generatedBase`, also through the classes between: `class C extends A` where `A extends YBaseModel`. */
-function generatedBaseThrough(checker: ts.TypeChecker, declaration: ts.ClassDeclaration, seen = new Set<ts.ClassDeclaration>()): GeneratedBase | undefined {
+/** As `modelHocTypeNode`, also through the classes between: `class C extends A` where `A extends model<T>()`. */
+function modelHocTypeNodeThrough(checker: ts.TypeChecker, declaration: ts.ClassDeclaration, seen = new Set<ts.ClassDeclaration>()): ts.TypeNode | undefined {
   if (seen.has(declaration)) return undefined;
   seen.add(declaration);
-  const direct = generatedBase(checker, declaration);
+  const direct = modelHocTypeNode(checker, declaration);
   if (direct !== undefined) return direct;
   for (const symbol of extendedClasses(checker, declaration)) {
     for (const candidate of symbol.declarations ?? []) {
-      const found = ts.isClassDeclaration(candidate) ? generatedBaseThrough(checker, candidate, seen) : undefined;
+      const found = ts.isClassDeclaration(candidate) ? modelHocTypeNodeThrough(checker, candidate, seen) : undefined;
       if (found !== undefined) return found;
     }
   }
   return undefined;
 }
 
-/** The id of the model whose generated base `declaration` extends, directly or through other classes, wherever the class is written: a shared model's class is the app's own. A default export has none. */
+/** The id of the model whose `model<T>()` base `declaration` extends, directly or through other classes. */
 function idOfBaseOf(checker: ts.TypeChecker, keys: CodecKeys, declaration: ts.ClassDeclaration, dependencies: Set<string>): string {
-  const isDefault = declaration.name !== undefined && checker.getSymbolAtLocation(declaration.name)?.name === 'default';
-  const base = isDefault ? undefined : generatedBaseThrough(checker, declaration);
-  return base === undefined ? '' : keys.idForBase(base, dependencies);
+  const typeNode = modelHocTypeNodeThrough(checker, declaration);
+  if (typeNode === undefined) return '';
+  const typeName = serdeTypeName(typeNode);
+  const symbol = typeName ? resolvedSymbolAt(checker, typeName) : undefined;
+  return symbol ? keys.idForSymbol(symbol, dependencies) : '';
 }
 
-/** The codec id of a symbol: its own key, or, for a class, the id of the model whose generated base it extends. */
+/** The codec id of a symbol: its own key, or, for a class, the id of the model whose `model<T>()` base it extends. */
 function codecIdOf(checker: ts.TypeChecker, keys: CodecKeys, symbol: ts.Symbol, dependencies: Set<string>): string {
   const own = keys.idForSymbol(symbol, dependencies);
   if (own !== '') return own;
@@ -329,30 +339,44 @@ function codecIdOf(checker: ts.TypeChecker, keys: CodecKeys, symbol: ts.Symbol, 
   return '';
 }
 
-/** The model a class registers for: its id from its own key or from the generated base it extends directly. A subclass of such a class registers for nothing. */
+/** The model a class registers for: its id from its own key or from the `model<T>()` base it extends directly. A subclass of such a class registers for nothing. */
 function registeredModelOf(
   input: { readonly checker: ts.TypeChecker; readonly keys: CodecKeys },
   file: ts.SourceFile,
   node: ts.ClassDeclaration & { readonly name: ts.Identifier },
   dependencies: Set<string>,
-): { readonly id: string; readonly base: GeneratedBase } | undefined {
-  const base = generatedBase(input.checker, node);
-  const id = base === undefined ? '' : input.keys.idFor(file.fileName, node.name.text, dependencies) || idOfBaseOf(input.checker, input.keys, node, dependencies);
-  return base !== undefined && id !== '' ? { id, base } : undefined;
+): { readonly id: string; readonly typeNode: ts.TypeNode } | undefined {
+  const typeNode = modelHocTypeNode(input.checker, node);
+  if (typeNode === undefined) return undefined;
+  const typeName = serdeTypeName(typeNode);
+  const symbol = typeName ? resolvedSymbolAt(input.checker, typeName) : undefined;
+  const id = input.keys.idFor(file.fileName, node.name.text, dependencies)
+    || (symbol ? input.keys.idForSymbol(symbol, dependencies) : '');
+  return id !== '' ? { id, typeNode } : undefined;
 }
 
-/** How many classes register for each model across `files`: with several, none is the default and each registers under `<id>#<class>`. */
-function countModelClasses(input: { readonly checker: ts.TypeChecker; readonly keys: CodecKeys }, files: readonly ts.SourceFile[]): ReadonlyMap<string, number> {
-  const counts = new Map<string, number>();
+interface ModelClassStats {
+  readonly byId: ReadonlyMap<string, number>;
+  readonly byIdAndName: ReadonlyMap<string, number>;
+}
+
+/** How many classes register for each model across `files`: with several, none is the default and each registers under `<id>#<class>` (or `<id>#<fileHash>:<class>` when two files share the same class name for one model). */
+function countModelClasses(input: { readonly checker: ts.TypeChecker; readonly keys: CodecKeys }, files: readonly ts.SourceFile[]): ModelClassStats {
+  const byId = new Map<string, number>();
+  const byIdAndName = new Map<string, number>();
   const visit = (file: ts.SourceFile, node: ts.Node): void => {
     if (ts.isClassDeclaration(node) && node.name) {
       const found = registeredModelOf(input, file, node as ts.ClassDeclaration & { readonly name: ts.Identifier }, new Set());
-      if (found !== undefined) counts.set(found.id, (counts.get(found.id) ?? 0) + 1);
+      if (found !== undefined) {
+        byId.set(found.id, (byId.get(found.id) ?? 0) + 1);
+        const pairKey = `${found.id}\0${node.name.text}`;
+        byIdAndName.set(pairKey, (byIdAndName.get(pairKey) ?? 0) + 1);
+      }
     }
     ts.forEachChild(node, (child) => { visit(file, child); return undefined; });
   };
   for (const file of files) visit(file, file);
-  return counts;
+  return { byId, byIdAndName };
 }
 
 function insertion(at: number, text: string): RewriteEdit {
@@ -368,13 +392,13 @@ function locate(root: string, file: ts.SourceFile, node: ts.Node, code: string, 
 
 /**
  * Whether the symbol is a golem model by its declaration, not by a key table that a new model may not be in yet: an alias of
- * `IModel<…>` or `IObject<…>`, through other aliases, or a class that extends a `*BaseModel` of a generated module.
+ * `IModel<…>` or `IObject<…>`, through other aliases, or a class that extends `model<T>()`, directly or through subclasses.
  */
 function isGolemModel(checker: ts.TypeChecker, symbol: ts.Symbol, seen = new Set<ts.Symbol>()): boolean {
   if (seen.has(symbol)) return false;
   seen.add(symbol);
   return (symbol.declarations ?? []).some((declaration) => {
-    if (ts.isClassDeclaration(declaration)) return generatedBaseThrough(checker, declaration) !== undefined;
+    if (ts.isClassDeclaration(declaration)) return modelHocTypeNodeThrough(checker, declaration) !== undefined;
     if (!ts.isTypeAliasDeclaration(declaration)) return false;
     if (modelDeclarationKind(checker, declaration.type) !== undefined) return true;
     const target = ts.isTypeReferenceNode(declaration.type) ? resolvedSymbolAt(checker, declaration.type.typeName) : undefined;
@@ -437,16 +461,16 @@ function relativeSpecifier(from: string, target: string): string {
  */
 function loadCodecModule(
   scan: FileScan,
-  input: { readonly root: string; readonly checker: ts.TypeChecker; readonly keys: CodecKeys; readonly file: ts.SourceFile },
+  input: { readonly root: string; readonly checker: ts.TypeChecker; readonly keys: CodecKeys; readonly file: ts.SourceFile; readonly codecImportSpecifier?: ((fromFile: string, moduleFile: string) => string | undefined) | undefined },
   id: string,
   typeName: ts.EntityName | undefined,
 ): void {
-  const { root, checker, keys, file } = input;
+  const { root, checker, keys, file, codecImportSpecifier } = input;
   const module = keys.moduleOf(id);
   if (module === file.fileName) return;
   const project = module !== undefined && !inNodeModules(module) && !/\.d\.[cm]?ts$/.test(module);
   const installed = module === undefined || project ? undefined : packageSpecifier(module, file.fileName, root);
-  const specifier = project ? relativeSpecifier(file.fileName, module)
+  const specifier = project ? (codecImportSpecifier?.(file.fileName, module) ?? relativeSpecifier(file.fileName, module))
     : installed?.kind === 'package' ? installed.specifier
       : typeName && importSpecifierOf(checker, typeName);
   if (specifier) scan.loads.add(specifier);
@@ -552,14 +576,14 @@ function pendingGeneration(boundary: ModelBoundary, alias: ts.TypeAliasDeclarati
 /** The participant of each extension that golem.yaml turns on adds its edits, imports, reads and diagnostics to the scan of `file`, in the order of golem.yaml. */
 function runParticipants(
   scan: FileScan,
-  input: { readonly root: string; readonly checker: ts.TypeChecker; readonly keys: CodecKeys; readonly boundaryValue: ModelBoundaryValue | undefined; readonly modelClasses: () => ReadonlyMap<string, number>; readonly participants: readonly LoadedParticipant[] },
+  input: { readonly root: string; readonly checker: ts.TypeChecker; readonly keys: CodecKeys; readonly boundaryValue: ModelBoundaryValue | undefined; readonly modelClasses: () => ReadonlyMap<string, number>; readonly participants: readonly LoadedParticipant[]; readonly codecImportSpecifier?: ((fromFile: string, moduleFile: string) => string | undefined) | undefined },
   file: ts.SourceFile,
 ): void {
-  const { root, checker, keys } = input;
+  const { root, checker, keys, codecImportSpecifier } = input;
   const core: RewriteCore = {
     root,
     importName: (node, name, from) => importOf(scan, root, file, node, name, from),
-    loadCodecModule: (id, typeName) => loadCodecModule(scan, { root, checker, keys, file }, id, typeName),
+    loadCodecModule: (id, typeName) => loadCodecModule(scan, { root, checker, keys, file, codecImportSpecifier }, id, typeName),
     codecIdOf: (symbol) => codecIdOf(checker, keys, symbol, scan.dependencies),
     isGolemModel: (symbol) => isGolemModel(checker, symbol),
     readAliasChain: (name) => addAliasChainFiles(checker, { root, from: file, dependencies: scan.dependencies }, name),
@@ -607,28 +631,83 @@ function positionOf(file: ts.SourceFile, offset: number): { readonly line: numbe
   return { line: line + 1, column: character + 1 };
 }
 
+/** Whether `file` already has a top-level `registerIModelClass(key, className)` statement (plain or prefixed). */
+function hasRegisterIModelClassStatement(file: ts.SourceFile, key: string, className: string): boolean {
+  for (const statement of file.statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) continue;
+    const call = statement.expression;
+    if (call.arguments.length !== 2) continue;
+    const callee = call.expression;
+    const calleeName = ts.isIdentifier(callee) ? callee.text
+      : ts.isPropertyAccessExpression(callee) ? callee.name.text
+        : undefined;
+    if (calleeName !== 'registerIModelClass' && calleeName !== `${REWRITE_IMPORT_PREFIX}registerIModelClass`) continue;
+    const [first, second] = call.arguments;
+    if (ts.isStringLiteral(first) && first.text === key && ts.isIdentifier(second) && second.text === className) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function scanFile(
-  input: { readonly root: string; readonly checker: ts.TypeChecker; readonly keys: CodecKeys; readonly boundary: ModelBoundary | undefined; readonly modelClasses: () => ReadonlyMap<string, number>; readonly boundaryValue: ModelBoundaryValue | undefined; readonly participants: readonly LoadedParticipant[] },
+  input: { readonly root: string; readonly checker: ts.TypeChecker; readonly keys: CodecKeys; readonly boundary: ModelBoundary | undefined; readonly modelClassStats: () => ModelClassStats; readonly boundaryValue: ModelBoundaryValue | undefined; readonly participants: readonly LoadedParticipant[]; readonly codecImportSpecifier?: ((fromFile: string, moduleFile: string) => string | undefined) | undefined },
   file: ts.SourceFile,
 ): FileScan {
-  const { root, checker, keys, boundary } = input;
+  const { root, checker, keys, boundary, codecImportSpecifier } = input;
   const text = file.text;
   const scan: FileScan = { edits: [], imports: new Map(), loads: new Set(), diagnostics: [], dependencies: new Set() };
   const classes: { readonly name: string; readonly id: string; readonly end: number }[] = [];
   let reserved: ts.Identifier | undefined;
 
-  /** A serde function with type arguments that is not the callee of a plain call stays as written, and throws at run time. */
+  /** A serde function or `model<T>` with type arguments that is not the callee of a plain call stays as written, and throws at run time. */
   const reportNotRewritten = (node: ts.CallExpression | ts.ExpressionWithTypeArguments, typeArguments: ts.NodeArray<ts.TypeNode>, callee: ts.Expression): void => {
     const serde = serdeMethod(checker, callee);
-    if (!serde) return;
+    const name = serde ? serde.name : isModelHocCallee(checker, callee) ? 'model' : undefined;
+    if (name === undefined) return;
     const types = typeArguments.map((argument) => argument.getText(file)).join(', ');
-    scan.diagnostics.push(locate(root, file, node, CODE_NOT_A_CALL, `${serde.name}${ts.isCallExpression(node) ? '?.' : ''}<${types}>${ts.isCallExpression(node) ? '(...) is an optional call' : ' is used as a value'}, which golem cannot rewrite. Call ${serde.name}<${types}>(...) directly.`));
+    const suffix = name === 'model' ? '()' : '(...)';
+    scan.diagnostics.push(locate(root, file, node, CODE_NOT_A_CALL, `${name}${ts.isCallExpression(node) ? '?.' : ''}<${types}>${ts.isCallExpression(node) ? `${suffix} is an optional call` : ' is used as a value'}, which golem cannot rewrite. Call ${name}<${types}>${suffix} directly.`));
+  };
+
+  const reportMissingCodec = (call: ts.CallExpression, label: string, typeArg: ts.TypeNode): void => {
+    const model = fieldProvenance(checker, typeArg, []).anonymous;
+    const alias = model && declaredModelAlias(model);
+    const foreign = alias ? foreignModelReason(alias, boundary) : undefined;
+    const pending = alias && foreign === undefined && boundary ? pendingGeneration(boundary, alias) : undefined;
+    scan.diagnostics.push(foreign !== undefined
+      ? locate(root, file, call, CODE_FOREIGN_MODEL, foreign)
+      : locate(root, file, call, CODE_NO_CODEC, `${label}<${typeArg.getText(file)}> has no unique codec id${pending === undefined ? '' : `. ${pending}`}`));
   };
 
   const visitCall = (call: ts.CallExpression): void => {
     if (!call.typeArguments?.length) return;
     if (call.questionDotToken) {
       reportNotRewritten(call, call.typeArguments, call.expression);
+      return;
+    }
+    if (isModelHocCallee(checker, call.expression)) {
+      const typeName = call.typeArguments.length === 1 && call.arguments.length === 0 ? serdeTypeName(call.typeArguments[0]) : undefined;
+      if (!typeName) {
+        scan.diagnostics.push(locate(root, file, call, CODE_TYPE_ARGUMENT, 'model type argument must be a single type name or typeof expression with no arguments'));
+        return;
+      }
+      const symbol = resolvedSymbolAt(checker, typeName);
+      addAliasChainFiles(checker, { root, from: file, dependencies: scan.dependencies }, typeName);
+      const id = symbol ? codecIdOf(checker, keys, symbol, scan.dependencies) : '';
+      if (id === '') {
+        reportMissingCodec(call, 'model', call.typeArguments[0]);
+        return;
+      }
+      const start = call.getStart(file);
+      scan.edits.push({
+        start,
+        end: call.end,
+        expect: text.slice(start, call.end),
+        text: `${REWRITE_IMPORT_PREFIX}modelBase(${JSON.stringify(id)})`,
+      });
+      importOf(scan, root, file, call, 'modelBase', MODEL_RUNTIME_MODULE);
+      loadCodecModule(scan, { root, checker, keys, file, codecImportSpecifier }, id, typeName);
       return;
     }
     const serde = serdeMethod(checker, call.expression);
@@ -643,13 +722,7 @@ function scanFile(
     addAliasChainFiles(checker, { root, from: file, dependencies: scan.dependencies }, typeName);
     const id = symbol ? codecIdOf(checker, keys, symbol, scan.dependencies) : '';
     if (id === '') {
-      const model = fieldProvenance(checker, call.typeArguments[0], []).anonymous;
-      const alias = model && declaredModelAlias(model);
-      const foreign = alias ? foreignModelReason(alias, boundary) : undefined;
-      const pending = alias && foreign === undefined && boundary ? pendingGeneration(boundary, alias) : undefined;
-      scan.diagnostics.push(foreign !== undefined
-        ? locate(root, file, call, CODE_FOREIGN_MODEL, foreign)
-        : locate(root, file, call, CODE_NO_CODEC, `${method}<${call.typeArguments[0].getText(file)}> has no unique codec id${pending === undefined ? '' : `. ${pending}`}`));
+      reportMissingCodec(call, method, call.typeArguments[0]);
       return;
     }
     const start = call.expression.getStart(file);
@@ -662,7 +735,7 @@ function scanFile(
       text: `${REWRITE_IMPORT_PREFIX}requireObjectCodec(${JSON.stringify(id)}).${method}(`,
     });
     importOf(scan, root, file, call, 'requireObjectCodec', MODEL_RUNTIME_MODULE);
-    loadCodecModule(scan, { root, checker, keys, file }, id, typeName);
+    loadCodecModule(scan, { root, checker, keys, file, codecImportSpecifier }, id, typeName);
     if (method === 'parse' || method === 'fromWireFormat') {
       const target = constructTarget(scan, { root, checker, file }, typeName);
       // The construct option is the second argument; a spread in the first or second place hides how many arguments come before it.
@@ -678,29 +751,36 @@ function scanFile(
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) visitCall(node);
     else if (ts.isExpressionWithTypeArguments(node) && node.typeArguments?.length) reportNotRewritten(node, node.typeArguments, node.expression);
-    else if (ts.isClassDeclaration(node) && node.name) {
-      const found = registeredModelOf({ checker, keys }, file, node as ts.ClassDeclaration & { readonly name: ts.Identifier }, scan.dependencies);
-      if (found !== undefined) {
-        classes.push({ name: node.name.text, id: found.id, end: node.end });
-        scan.dependencies.add(portable(root, found.base.file));
+    else if (ts.isClassDeclaration(node)) {
+      if (node.name) {
+        const found = registeredModelOf({ checker, keys }, file, node as ts.ClassDeclaration & { readonly name: ts.Identifier }, scan.dependencies);
+        if (found !== undefined) {
+          classes.push({ name: node.name.text, id: found.id, end: node.end });
+          const companion = keys.moduleOf(found.id);
+          if (companion !== undefined) scan.dependencies.add(portable(root, companion));
+        }
+      } else if (modelHocTypeNode(checker, node) !== undefined) {
+        scan.diagnostics.push(locate(root, file, node, CODE_NOT_A_CALL,
+          'An anonymous default class extending model<T>() cannot be registered. Name the class: export default class Name extends model<T>() {}.'));
       }
     } else if (ts.isIdentifier(node) && !reserved && node.text.startsWith(REWRITE_IMPORT_PREFIX)) reserved = node;
     ts.forEachChild(node, (child) => { visit(child); return undefined; });
   };
   visit(file);
 
-  // One class registers as its model's class; with several, in this file or in others, each registers as <id>#<class> and the model has no default.
-  const linked = classes.length > 0 ? input.modelClasses() : new Map<string, number>();
+  // One class registers as its model's class; with several, in this file or in others, each registers as <id>#<class> (or <id>#<fileHash>:<class> on name collision) and the model has no default.
+  const stats = classes.length > 0 ? input.modelClassStats() : undefined;
   for (const { name, id, end } of classes) {
-    const key = (linked.get(id) ?? 0) > 1 ? `${id}#${name}` : id;
+    const totalForId = stats?.byId.get(id) ?? 0;
+    const sameNameCount = stats?.byIdAndName.get(`${id}\0${name}`) ?? 0;
+    const key = modelClassRegistrationKey(id, name, portableRelativeFilename(canonicalPath(file.fileName), canonicalPath(root)), { totalForId, sameNameCount });
+    if (hasRegisterIModelClassStatement(file, key, name)) continue;
     const statement = `registerIModelClass(${JSON.stringify(key)}, ${name});`;
-    // This also matches the aliased statement an earlier rewrite wrote.
-    if (text.includes(statement)) continue;
     scan.edits.push(insertion(end, `\n${REWRITE_IMPORT_PREFIX}${statement}`));
     importOf(scan, root, file, file, 'registerIModelClass', MODEL_RUNTIME_MODULE);
   }
 
-  runParticipants(scan, input, file);
+  runParticipants(scan, { ...input, modelClasses: () => input.modelClassStats().byId }, file);
 
   // A user binding of the reserved prefix would capture the call the rewrite inserts, so a file that is rewritten may not use one.
   if (reserved && scan.edits.length > 0) {
@@ -809,13 +889,15 @@ export class RewriteScanner {
   private readonly boundary: ModelBoundary | undefined;
   private readonly boundaryValue: ModelBoundaryValue | undefined;
   private readonly participants: readonly LoadedParticipant[];
-  private modelClassCounts: ReadonlyMap<string, number> | undefined;
+  private readonly codecImportSpecifier: ((fromFile: string, moduleFile: string) => string | undefined) | undefined;
+  private cachedModelClassStats: ModelClassStats | undefined;
 
   constructor(input: ScanInput) {
     this.root = input.root;
     this.boundary = input.boundary && modelBoundary(input.boundary.root, input.boundary.suffixes, { directory: input.boundary.directory, output: input.boundary.output });
     this.boundaryValue = input.boundary;
     this.participants = input.participants ?? [];
+    this.codecImportSpecifier = input.codecImportSpecifier;
     this.program = input.program;
     this.checker = input.checker;
     this.keys = new CodecKeys(input.program, input.root, input.codecKeysFile, this.boundary);
@@ -832,12 +914,12 @@ export class RewriteScanner {
    * The model classes of every candidate file of the program: a class registers by how many classes its model has in all of them.
    * A model class extends a base, which a renamed re-export may rename, so only a file whose text has both `class` and `extends` is walked: `extends` alone is in almost every file (generics, interfaces), and each edit makes a new scanner.
    */
-  private modelClasses(): ReadonlyMap<string, number> {
-    return this.modelClassCounts ??= countModelClasses({ checker: this.checker, keys: this.keys }, this.program.getSourceFiles().filter((file) => this.candidate(file) && file.text.includes('class') && file.text.includes('extends')));
+  private modelClassStats(): ModelClassStats {
+    return this.cachedModelClassStats ??= countModelClasses({ checker: this.checker, keys: this.keys }, this.program.getSourceFiles().filter((file) => this.candidate(file) && file.text.includes('class') && file.text.includes('extends')));
   }
 
   private scan(file: ts.SourceFile): FileScanResult {
-    return resultOf(scanFile({ root: this.root, checker: this.checker, keys: this.keys, boundary: this.boundary, modelClasses: () => this.modelClasses(), boundaryValue: this.boundaryValue, participants: this.participants }, file), file);
+    return resultOf(scanFile({ root: this.root, checker: this.checker, keys: this.keys, boundary: this.boundary, modelClassStats: () => this.modelClassStats(), boundaryValue: this.boundaryValue, participants: this.participants, codecImportSpecifier: this.codecImportSpecifier }, file), file);
   }
 
   /**

@@ -11,7 +11,7 @@ import { aliased, code, identifier, join, literal, type Code } from './code.js';
 import { rtType } from './rt.js';
 import { patternSchemas, type SchemaNode } from './schema-graph.js';
 import { serdeWireDescriptor } from './schema.js';
-import { restHoldsInstance, variantPick, type NamedVariants, type ObjectTypeDescriptor, type VariantPick } from './union-conversion.js';
+import { restHoldsInstance, variantPick, type NamedVariants, type ObjectTypeDescriptor, type VariantModelBases, type VariantPick } from './union-conversion.js';
 
 /** The type of a plan, which a generated module imports under this name. */
 export const STRIP_PLAN = aliased(rtType.serde.StripPlan, '__GolemStripPlan');
@@ -30,6 +30,10 @@ export interface StripPlanEnv {
   readonly holdsSequence: NamedVariants;
   /** The class the variant is picked by in the direction, when the generated writer of that direction picks by one; undefined when it has none. */
   readonly classOf: (descriptor: ModelTypeDescriptor, direction: VariantPick['direction']) => Code | undefined;
+  /** Optional model identifier of a variant for compile-time subclass guard pruning. */
+  readonly modelIdOf?: (descriptor: ModelTypeDescriptor) => string | undefined;
+  /** Declared inheritance hierarchy for compile-time subclass guard pruning. */
+  readonly modelBases?: VariantModelBases;
   /** The name this module imports the plan of another module's node under; undefined when that module offers none, so the node is left as it is. */
   readonly importedPlan: (node: SchemaNode) => Code | undefined;
   /** The name of the constant that holds the plan of a node this module emits. */
@@ -157,10 +161,11 @@ export class StripPlans {
       const pick = (direction: VariantPick['direction']): Code => variantPick({
         property: table.propertyName,
         direction,
-        branches: branches.map(({ variant, values }) => ({ values, className: this.env.classOf(variant, direction) })),
+        branches: branches.map(({ variant, values }) => ({ values, className: this.env.classOf(variant, direction), modelId: this.env.modelIdOf?.(variant) })),
         hasRest: rest.length > 0,
         restIsInstance: restHoldsInstance(rest, this.env.holdsSequence),
-        fallback: fallback === undefined ? undefined : { className: this.env.classOf(fallback.variant, direction) },
+        fallback: fallback === undefined ? undefined : { className: this.env.classOf(fallback.variant, direction), modelId: this.env.modelIdOf?.(fallback.variant) },
+        modelBases: this.env.modelBases,
       });
       // The plan of each branch in the order of the pick, and the plan of the default after them.
       const variants = [...branches, ...(fallback === undefined ? [] : [fallback])].map(({ plan }) => plan ?? code`undefined`);

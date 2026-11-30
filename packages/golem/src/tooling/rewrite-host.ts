@@ -17,7 +17,7 @@ import { requestTypeScriptRoot } from './typescript-selection.js';
 import { loadRewriteParticipants } from './rewrite-participant.js';
 import type { LoadedParticipant } from './rewrite-participant.js';
 import type { FileScanResult, RewriteScanner } from './rewrite-scan.js';
-import { composeSourceMaps, decodeMappings } from './source-map.js';
+import { composeSourceMaps, decodeMappings, lineOf, lineStarts } from './source-map.js';
 import type { SourceMapV3 } from './source-map.js';
 import type * as ts from './typescript-ns.js';
 
@@ -103,9 +103,21 @@ function isCommonJsOnlyForm(compiler: typeof ts, node: ts.Node): boolean {
     || compiler.isExportAssignment(node) && node.isExportEquals;
 }
 
+/**
+ * Whether `node` or any descendant holds a syntax form that core `RewriteScanner` can rewrite or diagnose:
+ * a call with type arguments (`parse<T>(...)`, `model<T>()`, `parse?.<T>(...)`), an instantiation expression
+ * (`parse<T>` as a value), or a named class with a heritage clause (`class Task extends ...`).
+ */
+export function hasCoreRewriteSyntax(compiler: typeof ts, node: ts.Node): boolean {
+  if (compiler.isCallExpression(node) && (node.typeArguments?.length ?? 0) > 0) return true;
+  if (compiler.isExpressionWithTypeArguments(node) && (node.typeArguments?.length ?? 0) > 0) return true;
+  if (compiler.isClassDeclaration(node) && node.name !== undefined && (node.heritageClauses?.length ?? 0) > 0) return true;
+  return compiler.forEachChild(node, (child) => hasCoreRewriteSyntax(compiler, child) || undefined) === true;
+}
+
 /** The 1-based line of `position` in `text`; with `map`, the line of the original file that the line maps to, or undefined when it maps to none. */
-function lineAt(text: string, position: number, map: SourceMapV3 | undefined): number | undefined {
-  const line = text.slice(0, position).split('\n').length - 1;
+export function lineAt(text: string, position: number, map: SourceMapV3 | undefined): number | undefined {
+  const { line } = lineOf(lineStarts(text), position);
   if (map === undefined) return line + 1;
   const original = decodeMappings(map.mappings)[line]?.[0]?.[2];
   return original === undefined ? undefined : original + 1;
@@ -206,6 +218,13 @@ class ScanningProject {
     this.configFile = config.configFile;
     this.generatedWatchFiles = config.contracts.ModelBoundary === undefined ? [] : [codecKeysPath(config.directory)];
     this.session = new compiler.ts.ProgramSession({ cwd: this.root });
+    try {
+      // Refuse a solution tsconfig up front even when the pre-filter skips the first file.
+      assertNotSolutionTsconfig(this.config.tsconfig, this.session.parseConfigFile(this.config.tsconfig), 'yaml');
+    } catch (error) {
+      this.session[Symbol.dispose]();
+      throw error;
+    }
   }
 
   /** The files the generation record lists, as absolute paths. */
@@ -256,7 +275,16 @@ class ScanningProject {
   /** The scan of a file with the host's `text`, and its errors; undefined when the file is no rewrite candidate. */
   private scan(filename: string, text: string): { readonly file: string; readonly scanned: FileScanResult; readonly errors: readonly GolemDiagnostic[] } | undefined {
     const file = this.compiler.canonicalFilename(filename);
-    const { scanner } = this.holds(file, withoutByteOrderMark(text));
+    const stripped = withoutByteOrderMark(text);
+    if (this.compiler.participants.length === 0) {
+      if (!stripped.includes('<') && !(stripped.includes('class') && stripped.includes('extends'))) return undefined;
+      const held = this.opened !== undefined && !this.stale ? this.opened.program.getSourceFile(file) : undefined;
+      if (held === undefined || held.text !== stripped) {
+        const parsed = this.session.parseSourceFile(file, stripped);
+        if (!hasCoreRewriteSyntax(this.compiler.ts, parsed)) return undefined;
+      }
+    }
+    const { scanner } = this.holds(file, stripped);
     const scanned = scanner.scanFile(file);
     return scanned && { file, scanned, errors: scanned.diagnostics.filter((diagnostic) => diagnostic.severity === GolemDiagnosticSeverity.Error) };
   }

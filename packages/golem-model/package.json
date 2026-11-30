@@ -1,7 +1,7 @@
 {
   "name": "@exprtlabs/golem-model",
-  "version": "1.1.0-rc.1",
-  "description": "Generate TypeScript model bases from IModel definitions",
+  "version": "1.2.0",
+  "description": "Generate TypeScript codecs, validators, and model<T>() runtime metadata from IModel and IObject definitions",
   "keywords": [
     "typescript",
     "golem",
@@ -24,7 +24,7 @@
   },
   "publishConfig": {
     "access": "public",
-    "tag": "rc"
+    "tag": "latest"
   },
   "type": "module",
   "engines": {
@@ -56,10 +56,10 @@
     }
   },
   "dependencies": {
-    "@exprtlabs/golem": "1.1.0-rc.1"
+    "@exprtlabs/golem": "1.2.0"
   },
   "peerDependencies": {
-    "typescript": ">=6.0.0 <7 || >=7.1.0-0 <8"
+    "typescript": ">=7.1.0-0 <8"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

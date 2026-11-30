@@ -4,7 +4,7 @@ An offline task tracker built from golem models: one TypeScript declaration per 
 
 ## What it shows
 
-- `Task`: `IModel` fields, a generated base class with your own `toggle()`, and a priority that is a number from 1 to 3 in code and a word in JSON (`TSerde`).
+- `Task`: `IModel` fields, `extends model<TTask>()` with your own `toggle()`, and a priority that is a number from 1 to 3 in code and a word in JSON (`TSerde`).
 - Tags and rules: built-in and generic tags, collection tags, a custom field rule, instance rules, server errors and a permission bit mask that is hexadecimal in JSON.
 - Composition: nested and derived models, an assignee contact union, an open metadata model, and an attachment whose `Uint8Array` is base64 in JSON.
 - Dates: a `Date` reminder and Temporal schedule fields.
@@ -12,12 +12,12 @@ An offline task tracker built from golem models: one TypeScript declaration per 
 - Errors: a `LibError` of bad input lists the failed checks by path.
 - Money is a decimal string with an ISO 4217 currency code, never a float.
 
-The example depends on `1.1.0-rc.1` of `@exprtlabs/golem*`. Run it from this repository checkout: it resolves the packages from the root `node_modules`, so run `npm install` at the repository root first.
+The example depends on `1.2.0` of `@exprtlabs/golem*`. Run it from this repository checkout: it resolves the packages from the root `node_modules`, so run `npm install` at the repository root first.
 
 ## Install and run
 
 ```sh
-npm run generate   # write the generated model classes, for your editor
+npm run generate   # write the generated model codecs into .golem/models
 npm run check      # generate, check the generated outputs and type-check
 npm test           # offline: one case per feature; golem build generates first
 npm start          # the walkthrough below
@@ -60,4 +60,4 @@ blank title: Enter a title.
 
 ## Edit and regenerate
 
-Change a model, then run `npm run generate`. The `*.model.generated.ts` files and `src/generated/` are replaced. They are not committed: `.gitignore` lists them with `.golem/`, and `npm run check` generates them before it type-checks.
+Change a model, then run `npm run generate`. Files under `.golem/models/` are replaced. They are not committed: `.gitignore` lists `.golem/`, and `npm run check` generates them before it type-checks.

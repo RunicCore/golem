@@ -1,5 +1,4 @@
 
-import type { IModel } from '@exprtlabs/golem/model';
-import { TItemBaseModel as Base } from '#generated/item';
+import { model, type IModel } from '@exprtlabs/golem/model';
 export type TItem = IModel<{ id: string }>;
-export class Item extends Base { get label() { return this.id; } }
+export class Item extends model<TItem>() { get label() { return this.id; } }

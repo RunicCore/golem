@@ -1,4 +1,3 @@
-// lane: typescript6 ProgramSession in the `golem build --watch` driver, where users run it
 // golem build --watch: one build per edit, an error, and recovery.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -59,8 +58,8 @@ test('golem build --watch rebuilds once per edit, reports an error, recovers, an
   // A model edit regenerates the companion, and the rebuild that follows reads the regenerated file, not the one it read before.
   write(root, 'src/money.model.ts', fs.readFileSync(path.join(root, 'src/money.model.ts'), 'utf8').replace('note: string', 'note: string; edited: number'));
   await until(() => built() === 5, 'the rebuild after a model edit');
-  assert.match(fs.readFileSync(path.join(root, 'src/money.model.generated.ts'), 'utf8'), /\bedited\b/);
-  assert.match(fs.readFileSync(path.join(root, 'build/money.model.generated.js'), 'utf8'), /\bedited\b/);
+  assert.match(fs.readFileSync(path.join(root, '.golem/models/src/money.model.generated.ts'), 'utf8'), /\bedited\b/);
+  assert.match(fs.readFileSync(path.join(root, 'build/__golem__/models/src/money.model.generated.js'), 'utf8'), /\bedited\b/);
 
   // Deleting the output starts one rebuild that writes it again; writing it is not a change.
   fs.rmSync(path.join(root, 'build'), { recursive: true });
@@ -74,7 +73,7 @@ test('golem build --watch rebuilds once per edit, reports an error, recovers, an
   assert.equal(failed(), 1, 'the failed edit is the only failed build');
 
   // The edited model, the new files and the files the model edit regenerated are the changes this test made or caused.
-  const changed = new Set(['src/added.ts', 'src/use.ts', 'src/money.model.ts', 'src/money.model.generated.ts', 'src/generated/models/models.validators.generated.ts']);
+  const changed = new Set(['src/added.ts', 'src/use.ts', 'src/money.model.ts']);
   const withoutChanged = (files: ReadonlyMap<string, string>): Map<string, string> => new Map([...files].filter(([file]) => !changed.has(file)));
   const after = withoutChanged(snapshot(root));
   const expected = withoutChanged(before);

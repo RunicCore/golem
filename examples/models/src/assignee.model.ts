@@ -1,21 +1,20 @@
 // #region nested-and-derived
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import { fromWireFormat } from '@exprtlabs/golem/serde';
-import { TAssigneeBaseModel, TPlaceBaseModel } from './assignee.model.generated.js';
 
 export type TPlace = IModel<{
   id: string;
   city: string;
   country: string;
 }>;
-export class Place extends TPlaceBaseModel {}
+export class Place extends model<TPlace>() {}
 
 export type TAssignee = IModel<{
   office: Place;
   site: Omit<TPlace, 'id'>;
   draft: Partial<Pick<TPlace, 'city' | 'country'>>;
 }>;
-export class Assignee extends TAssigneeBaseModel {}
+export class Assignee extends model<TAssignee>() {}
 
 export function loadAssignee(): Assignee {
   // -> an Assignee: office is a Place, and site is a plain object

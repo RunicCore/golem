@@ -4,7 +4,7 @@ Find every `@exprtlabs/golem` subpath that your application or build tool import
 
 | Subpath | Use | Extra dependency |
 | --- | --- | --- |
-| [`model`](#model) | `IModel`, `IObject` and generated-model types | none |
+| [`model`](#model) | `model<T>()`, `IModel`, `IObject`, `ModelClass` and model helper types | none |
 | [`validation`](#validation) | `validate<T>`, `validateInstance`, `getValidator`, `ModelValidator` | none |
 | [`@exprtlabs/golem-openapi-ts/mobx`](#mobx) | `asGenObservable` and observable API operations | `@exprtlabs/golem-openapi-ts`, `mobx` |
 | [`@exprtlabs/golem-openapi-ts/mobx-validation`](#mobx-validation) | Observable validator state | `@exprtlabs/golem-openapi-ts`, `mobx` |
@@ -30,18 +30,20 @@ With `validation: true` or `validation: sanity`, generated files import their ow
 ## `@exprtlabs/golem/model` {#model}
 
 ```ts
-import type { IModel, IObject } from '@exprtlabs/golem/model';
+import { model, type IModel, type IObject, type ModelInit } from '@exprtlabs/golem/model';
 ```
 
 <<< ../../examples/models/src/task.model.ts#model-definition
 
 | Member | Signature | Behavior |
 | --- | --- | --- |
+| `model` | `model<T>(): ModelClass<Fields>` | Returns the model base for `export class Task extends model<TTask>()`. Rewritten at build time to `modelBase(...)` plus a side-effect import of the generated codec. Calling `model<T>()` without a [build tool](/guide/build) throws `LibError` of kind `ValidationUnavailable`. |
+| `ModelClass` | `ModelClass<Fields>` | Constructor accepting `ModelInit<Fields>`, plus static `parse(text, options?)`, `fromWireFormat(wire, options?)`, `stringify(value, options?)`, `toWireFormat(value, options?)`, `validate(value, options?)` and `assert(value, options?)` methods bound to the subclass. |
 | `IObject` | `IObject<Fields, Options = {}>` | Declares fields whose values stay plain objects. The type is `Fields`. |
-| `IModel` | `IModel<Fields, Options = {}>` | An `IObject` plus a generated class, such as `TTaskBaseModel`, that your class extends. |
+| `IModel` | `IModel<Fields, Options = {}>` | Declares fields for a model class that extends `model<T>()`. |
 | `IModelOptions` | `{ exact?, allowAny?, validation? }` | The second type argument of `IObject` and `IModel`. |
 | `ModelInit` | `ModelInit<Value>` | Constructor values: nested models or their initializers. |
-| `WireFormat` | `WireFormat<Value>` | The JSON shape `toWireFormat<Value>` returns, such as `TTaskJSON` for `Task`. |
+| `WireFormat` | `WireFormat<Value>` | The JSON shape `toWireFormat<Value>` returns. |
 | `ModelField` | `ModelField<Model>` | String field names, without methods and `$`-prefixed keys. |
 | `ModelValidationContext` | `{ resolve }` | Validator source for one call ([validation context](#validation-context)). |
 
@@ -51,13 +53,13 @@ import type { IModel, IObject } from '@exprtlabs/golem/model';
 | `allowAny` | root `allowAny`, `false` | Controls `any` and `unknown` fields ([`any` and `unknown`](/guide/field-types#any-and-unknown)). |
 | `validation` | root `validation`, `true` | Default level of the checks for this named `IObject` or `IModel`: `true`, `'sanity'` or `false`. It is at or below the root level; a higher level stops generation with [`RUNM1089`](/reference/diagnostics#runm1089). `false` generates no validators for the model. A nested model is checked at the level of the call that reaches it; only `false` (no validators) belongs to the nested model ([validation profiles](/reference/config#validation-profiles)). |
 
-Generation also writes [derived type names](/reference/generated-files#derived-type-names), such as `TTaskFields`, `TTaskJSON` and `TTaskInit`.
+For `IModel` types, use `WireFormat<T>` and `ModelInit<T>` directly. `IObject` declarations also emit `<Alias>Fields`, `<Alias>Init` and `<Alias>JSON` in their generated file inside `model.output` ([derived type names](/reference/generated-files#derived-type-names)).
 
-Types of generated models:
+Types of model classes:
 
 | Type | Describes |
 | --- | --- |
-| `GeneratedModelResult<Constructor>` | The instance type of a generated class. |
+| `GeneratedModelResult<Constructor>` | The instance type of a model class constructor. |
 
 ## `@exprtlabs/golem/validation` {#validation}
 
@@ -211,7 +213,23 @@ import { LibError, LibErrorKind } from '@exprtlabs/golem/errors';
 
 The default `message` is golem's English text built from these fields. `messages()` overrides replace it by code.
 
-Other exports: `toIssue(issue, source, representation?)` adds the default message to a validator's issue. `snapshotIssues(issues)` freezes a list of issues. `LibErrorOptions`, `IssueDetail`, `JsonValue` and the enums `IssueSource` and `IssueRepresentation` are exported too.
+### Translating issues {#issue-translators}
+
+```ts
+import {
+  setIssueTranslator,
+  translateIssues,
+  type IssueTranslate,
+} from '@exprtlabs/golem/errors';
+```
+
+| Member | Signature | Behavior |
+| --- | --- | --- |
+| `IssueTranslate` | `(key: string, options: { readonly defaultValue: string } & Readonly<Record<string, unknown>>) => string` | Translator function shape compatible with `i18next.t`. Returning a non-string throws `TypeError`. |
+| `setIssueTranslator` | `(translate: IssueTranslate \| undefined) => void` | Sets or clears the process-wide issue translator used when issues are created. Intended for single-locale environments such as browsers ([Translate messages](/guide/validation#translate-messages)). |
+| `translateIssues` | `(issues: readonly Issue[], translate: IssueTranslate) => readonly Issue[]` | Returns a frozen copy of `issues` translated with `translate` for per-request localization on servers. Preserves `setErrors()`, `messages()`, `TValidation` string reasons and `extend()` rule reasons unchanged. |
+
+Other exports: `toIssue(issue, source, representation?)` adds the default or translated message to a validator's issue. `snapshotIssues(issues)` freezes a list of issues while preserving internal field-owner and final-message metadata. `LibErrorOptions`, `IssueDetail`, `JsonValue` and the enums `IssueSource` and `IssueRepresentation` are exported too.
 
 ## `@exprtlabs/golem/client` {#client}
 

@@ -63,13 +63,14 @@ export type TBox = IModel<{ value: (TCat | TDog) & Tag }>;
 test('a tag in a generic wrapper alias still decodes the variants to their models', async t => {
   // protects: finding 1 (bug-sweep 3) the supported alias form `type Tagged<U> = U & Discriminator<'kind'>` drives conversion
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-sweep3a-', name: 'tag-wrapper', linkWorkspaceNodeModules: true });
-  writeModelSources(sourceRoot, { 'a.model.ts': `${HEAD}import { TABaseModel, TCatBaseModel } from './a.model.generated.js';
+  writeModelSources(sourceRoot, { 'a.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
+import type { Discriminator } from '@exprtlabs/golem/tags';
 type Tagged<U> = U & Discriminator<'kind'>;
 export type TCat = IModel<{ kind: 'cat'; lives: number }>;
 export type TDog = IModel<{ kind: 'dog'; bark: string }>;
 export type TA = IModel<{ value: Tagged<TCat | TDog> }>;
-export class Cat extends TCatBaseModel {}
-export class A extends TABaseModel {}
+export class Cat extends model<TCat>() {}
+export class A extends model<TA>() {}
 ` });
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
@@ -85,13 +86,14 @@ test('a serde scalar beside null decodes null as null, with and without a tagged
     'codecs.ts': `export const writeAmount = (amount: number): string => amount.toFixed(2);
 export const readAmount = (text: string): number => Number(text);
 `,
-    'a.model.ts': `${HEAD}import { TABaseModel } from './a.model.generated.js';
+    'a.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
+import type { Discriminator, TSerde } from '@exprtlabs/golem/tags';
 import type { writeAmount, readAmount } from './codecs.js';
 type Amount = number & TSerde<typeof writeAmount, typeof readAmount>;
 export type TCat = IModel<{ kind: 'cat'; lives: number }>;
 export type TDog = IModel<{ kind: 'dog'; bark: string }>;
 export type TA = IModel<{ plain: Amount | boolean[] | null; tagged: ((TCat | TDog) & Discriminator<'kind'>) | Amount | null }>;
-export class A extends TABaseModel {}
+export class A extends model<TA>() {}
 ` });
   writeModelGolemYaml(root, { validation: false });
   await buildModelProject(root);

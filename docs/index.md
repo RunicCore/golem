@@ -34,7 +34,7 @@ hero:
 <article class="home-card">
 <code class="home-card-name">@exprtlabs/golem-model</code>
 <h3>You have TypeScript fields</h3>
-<p>You get a generated class with validation and JSON conversion. Your class extends it and keeps its methods.</p>
+<p>You get validation and JSON conversion for your models. Your class extends <code>model&lt;T&gt;()</code> and keeps its methods.</p>
 <span class="home-card-foot">devDependencies</span>
 </article>
 <article class="home-card">
@@ -63,7 +63,7 @@ hero:
 </article>
 <article class="home-card">
 <h3>Compiled validators</h3>
-<p>Golem compiles validators into TypeScript files beside your code. Nothing reads decorator metadata at runtime. Validation is on by default, and a valid value takes the fast path.</p>
+<p>Golem compiles validators directly into TypeScript files under <code>.golem/models/</code>. Nothing reads decorator metadata at runtime. Validation is on by default, and a valid value takes the fast path.</p>
 <code class="home-card-proof">validation: true   # default</code>
 </article>
 <article class="home-card">
@@ -78,8 +78,8 @@ hero:
 </article>
 <article class="home-card">
 <h3>Your code survives regeneration</h3>
-<p>Golem owns the generated class. Your class extends it. When you add a field and generate again, only the generated file changes.</p>
-<code class="home-card-proof">class Task extends TTaskBaseModel</code>
+<p>Golem writes generated files into <code>.golem/models/</code>, leaving <code>src/</code> clean. Your class extends <code>model&lt;T&gt;()</code> with zero imports from generated files.</p>
+<code class="home-card-proof">class Task extends model&lt;TTask&gt;()</code>
 </article>
 <article class="home-card">
 <h3>Types end to end</h3>
@@ -93,7 +93,7 @@ hero:
 </article>
 <article class="home-card">
 <h3>Any build tool</h3>
-<p>A build tool rewrites <code>parse&lt;T&gt;()</code> and the other serde calls to generated code. Use golem build with tsc, the Vite plugin, the esbuild plugin or the Node loader.</p>
+<p>A build tool rewrites <code>model&lt;T&gt;()</code>, <code>parse&lt;T&gt;()</code> and the other serde calls to generated code. Use <code>golem build</code>, the Vite plugin, the esbuild plugin or the Node loader.</p>
 <code class="home-card-proof">npx golem build</code>
 </article>
 </div>
@@ -131,7 +131,7 @@ hero:
 <p>Run TypeScript files directly. The loader rewrites serde calls as Node.js loads each file.</p>
 </article>
 <article class="home-card">
-<div class="home-card-head"><h3>Your own generator</h3><span class="home-card-peer">apiVersion 1</span></div>
+<div class="home-card-head"><h3>Your own generator</h3><span class="home-card-peer">apiVersion 2</span></div>
 <code class="home-card-path">"golem": { "block": "…" }</code>
 <p>A package exports <code>generate(context)</code> and returns files. Golem writes them. Your package registers its own <code>golem.yaml</code> block.</p>
 </article>
@@ -213,7 +213,7 @@ Golem reads the types you already write and generates each piece from them. You 
 
 <div class="home-grid home-versions">
 <div class="home-ver"><b>≥ 22.15.0</b><span>Node.js</span></div>
-<div class="home-ver"><b>6.x · 7.1+</b><span>TypeScript, same output on both</span></div>
+<div class="home-ver"><b>7.1+</b><span>TypeScript</span></div>
 <div class="home-ver"><b>3.1 · 3.2</b><span>OpenAPI input</span></div>
 <div class="home-ver"><b>3.2.0 · 3.1.2</b><span>OpenAPI output</span></div>
 <div class="home-ver"><b>all optional</b><span>NestJS ^11 · MobX ^6.13 · Vite ≥5 · esbuild ^0.25 · ESLint ^9 or ^10</span></div>

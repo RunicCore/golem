@@ -120,7 +120,7 @@ Every failure and its result are in the [generated client reference](/reference/
 The SDK has no model classes. Put your rules in a model of your own, over the SDK type:
 
 - `IModel<Charge>` makes a model with the fields of `Charge`.
-- Your class extends the generated base class of your model and adds methods.
+- Your class extends `model<T>()` from `@exprtlabs/golem/model` and adds methods with zero imports from generated files.
 - The model is yours. The client still returns the plain `Charge`.
 
 <<< ../../examples/payments/server/provider/charge-record.model.ts#charge-record-declaration
@@ -130,8 +130,8 @@ The SDK has no model classes. Put your rules in a model of your own, over the SD
 - The field `charge: Charge` holds a plain `Charge`. Its `settlesOn` is a `Temporal.PlainDate`.
 - `isOverdue` takes today's date as an argument, so a test can fix the date. The settlement day itself is not overdue.
 - The `temporal-polyfill/global` import gives the global `Temporal` ([Step 6](/guide/partner-client#step-6-read-dates-as-temporal-values)).
-- Golem links a class to its model through `extends <Alias>BaseModel` ([generated names](/reference/generated-files#generated-names)). Keep methods in that class.
-- Run `golem generate` before you write the class. It writes the base class that the class extends.
+- Golem links a class to its model through `extends model<T>()` ([generated names](/reference/generated-files#generated-names)). Keep methods in that class.
+- Because `extends model<T>()` needs no generated import, your editor type-checks the class before you run `golem generate`.
 
 Build the model from the body of a response with the constructor. The client has checked the body, so the constructor runs no second check:
 

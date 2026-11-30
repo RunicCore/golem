@@ -12,5 +12,5 @@
     "outDir": "build",
     "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "include": ["src/**/*.ts", "src/**/*.js", "sdk/**/*.ts", "sdk/**/*.js"]
+  "include": ["src/**/*.ts", "src/**/*.js", "sdk/**/*.ts", "sdk/**/*.js", ".golem/models/**/*.ts"]
 }

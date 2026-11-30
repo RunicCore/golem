@@ -1,8 +1,7 @@
 // #region builtin-tags
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type { MaxLength, MinLength } from '@exprtlabs/golem/tags';
 import { validateInstance } from '@exprtlabs/golem/validation';
-import { TTaggedTaskBaseModel } from './builtin-tags.model.generated.js';
 
 type TaggedTitle = string & MinLength<3> & MaxLength<80>;
 
@@ -11,7 +10,7 @@ export type TTaggedTask = IModel<{
   done: boolean;
 }>;
 
-export class TaggedTask extends TTaggedTaskBaseModel {}
+export class TaggedTask extends model<TTaggedTask>() {}
 
 export async function validateTaskTitles(): Promise<[boolean, boolean, boolean]> {
   const short = new TaggedTask({ title: 'x', done: false });

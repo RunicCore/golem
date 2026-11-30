@@ -1,5 +1,4 @@
-import type { IModel, IObject } from '@exprtlabs/golem/model';
-import { TBagBaseModel, TBoardBaseModel, TEmptyBaseModel, TFreeBaseModel, TNoteBaseModel, TStampsBaseModel, TTallyBaseModel, TTaskBaseModel, type TBagFields, type TBoardFields, type TEmptyFields, type TFreeFields, type TNoteFields, type TStampsFields, type TTallyFields, type TTaskFields } from './state.model.generated.js';
+import { model, type IModel, type IObject, type ModelInit } from '@exprtlabs/golem/model';
 export type TSmall = IObject<{ title: string }>;
 export type TTask = IModel<{ title: string; done?: boolean }>;
 export type TBoard = IModel<{ lead: TTask }>;
@@ -11,30 +10,30 @@ export type TTally = IModel<{ id: string; [key: string]: string }>;
 export type TEmpty = IModel<{}>;
 export type TNote = IModel<{ title: string; data: unknown }, { allowAny: true }>;
 export type TFree = IModel<{ [key: string]: unknown }, { allowAny: true }>;
-export class Task extends TTaskBaseModel {
+export class Task extends model<TTask>() {
   cache = new Map<string, string>();
   hits: number;
-  constructor(values: Partial<TTaskFields> = {}) { super(values); this.hits = 3; }
+  constructor(values: Partial<ModelInit<TTask>> = {}) { super(values); this.hits = 3; }
   get label(): string { return `task:${this.title}`; }
 }
-export class Board extends TBoardBaseModel {
-  constructor(values: Partial<TBoardFields> = {}) { super(values); }
+export class Board extends model<TBoard>() {
+  constructor(values: Partial<ModelInit<TBoard>> = {}) { super(values); }
 }
-export class Bag extends TBagBaseModel {
-  constructor(values: Partial<TBagFields> = {}) { super(values); }
+export class Bag extends model<TBag>() {
+  constructor(values: Partial<ModelInit<TBag>> = {}) { super(values); }
 }
-export class Tally extends TTallyBaseModel {
-  constructor(values: Partial<TTallyFields> = {}) { super(values); }
+export class Tally extends model<TTally>() {
+  constructor(values: Partial<ModelInit<TTally>> = {}) { super(values); }
 }
-export class Empty extends TEmptyBaseModel {
-  constructor(values: Partial<TEmptyFields> = {}) { super(values); }
+export class Empty extends model<TEmpty>() {
+  constructor(values: Partial<ModelInit<TEmpty>> = {}) { super(values); }
 }
-export class Free extends TFreeBaseModel {
-  constructor(values: Partial<TFreeFields> = {}) { super(values); }
+export class Free extends model<TFree>() {
+  constructor(values: Partial<ModelInit<TFree>> = {}) { super(values); }
 }
-export class Note extends TNoteBaseModel {
-  constructor(values: Partial<TNoteFields> = {}) { super(values); }
+export class Note extends model<TNote>() {
+  constructor(values: Partial<ModelInit<TNote>> = {}) { super(values); }
 }
-export class Stamps extends TStampsBaseModel {
-  constructor(values: Partial<TStampsFields> = {}) { super(values); }
+export class Stamps extends model<TStamps>() {
+  constructor(values: Partial<ModelInit<TStamps>> = {}) { super(values); }
 }

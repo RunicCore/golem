@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { estimateWall, splitForCeiling, type CostedFile } from '../scripts/test-split.js';
-import { groupArguments, selectFocused, splitTypescriptLane } from '../scripts/test-tier.js';
+import { groupArguments, selectFocused } from '../scripts/test-tier.js';
 
 const costed = (...seconds: number[]): CostedFile[] => seconds.map((value, index) => ({ file: `.build/tests/f${String(index).padStart(2, '0')}.test.js`, seconds: value }));
 const names = (groups: readonly (readonly CostedFile[])[]): string[] => groups.flat().map(item => item.file).sort();
@@ -29,15 +29,9 @@ test('a file that alone passes its share of the ceiling runs alone and does not 
   assert.deepEqual(groups.map(group => group.map(item => item.seconds)), [[1200], [10, 10]]);
 });
 
-test('the lane and the flags of a focused call go to each run, and the files of the run are the only files it selects', () => {
-  const original = splitTypescriptLane(['--typescript', '6', '--test-name-pattern', 'rows', 'tests/a.test.ts', 'tests/b.test.ts']);
-  assert.equal(original.lane6, true);
-  const { files, passThrough } = selectFocused(original.rest, original.lane6);
+test('the flags of a focused call go to each run, and the files of the run are the only files it selects', () => {
+  const { files, passThrough } = selectFocused(['--test-name-pattern', 'rows', 'tests/a.test.ts', 'tests/b.test.ts']);
   assert.deepEqual(files, ['.build/tests/a.test.js', '.build/tests/b.test.js']);
 
-  const run = splitTypescriptLane(groupArguments(original.lane6, passThrough, ['.build/tests/b.test.js']));
-  assert.equal(run.lane6, true);
-  assert.deepEqual(selectFocused(run.rest, run.lane6), { files: ['.build/tests/b.test.js'], passThrough, needsPack: false });
-
-  assert.equal(splitTypescriptLane(groupArguments(false, [], ['.build/tests/b.test.js'])).lane6, false);
+  assert.deepEqual(selectFocused(groupArguments(passThrough, ['.build/tests/b.test.js'])), { files: ['.build/tests/b.test.js'], passThrough, needsPack: false });
 });

@@ -122,7 +122,7 @@ export type TAddress = IObject<{ street: string }>;
   assert.deepEqual(result.diagnostics?.map(({ code, severity, file }) => ({ code, severity, file })), [{ code: 'RUNM1076', severity: 'warning', file: yaml }]);
   const shown = path.relative(process.cwd(), yaml);
   assert.match(result.diagnostics?.[0].message ?? '', new RegExp(`^${shown.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} is a golem.yaml in the shared folder of the model file .*Golem does not read it. A shared package holds no golem.yaml. Delete it.$`));
-  assert.ok(result.artifacts.some((artifact) => artifact.path === path.join(root, 'src/order.model.generated.ts')));
+  assert.ok(result.artifacts.some((artifact) => artifact.path === path.join(root, '.golem/models/src/order.model.generated.ts')));
 });
 
 test('a golem.yaml of another app beside a shared model file gives a warning that says to move the model', (t: TestContext) => {
@@ -148,7 +148,7 @@ test('a generated file beside a shared model file gives one warning each, and ge
   const result = generate({ root, profile: PROFILE });
 
   assert.deepEqual(result.diagnostics?.map(({ code, file }) => ({ code, file })), ['d.ts', 'js', 'ts'].map((form) => ({ code: 'RUNM1076', file: path.join(shared, `customer.model.generated.${form}`) })));
-  assert.ok(result.artifacts.some((artifact) => artifact.path === path.join(root, 'src/order.model.generated.ts')));
+  assert.ok(result.artifacts.some((artifact) => artifact.path === path.join(root, '.golem/models/src/order.model.generated.ts')));
 });
 
 /** `outer/shared` (package `@acme/shared`, `customer.model.ts`) and an app `outer/<name>` that includes the shared folder, with the given source files. */
@@ -162,7 +162,7 @@ function appWithShared(outer: string, name: string, validation: boolean, files: 
   return fs.realpathSync(root);
 }
 
-const SHARED_CUSTOMER_BASE = "import { TCustomerBaseModel } from './generated/models/@acme/shared/customer.model.generated.js';\nexport class Customer extends TCustomerBaseModel {}\n";
+const SHARED_CUSTOMER_BASE = "import { model } from '@exprtlabs/golem/model';\nimport type { TCustomer } from '../../shared/customer.model.js';\nexport class Customer extends model<TCustomer>() {}\n";
 const SHARED_ORDER = (from: string): string => `import type { IModel } from '@exprtlabs/golem/model';\nimport type { TCustomer } from '${from}';\nexport type TOrder = IModel<{ customer: TCustomer }>;\n`;
 
 function sharedFolder(t: TestContext): string {
@@ -183,13 +183,12 @@ test('two apps with different profiles each write the companion of a shared alia
   }
 
   assert.deepEqual(fs.readdirSync(path.join(outer, 'shared')).sort(), ['customer.model.ts', 'package.json']);
-  // Each app's own class extends the shared companion's base, so the compile proves that the base is exported and resolves.
   for (const root of [web, worker]) {
-    assert.ok(fs.existsSync(path.join(root, 'src/generated/models/@acme/shared/customer.model.generated.ts')));
+    assert.ok(fs.existsSync(path.join(root, '.golem/models/@acme/shared/customer.model.generated.ts')));
     await command(root, process.execPath, [TSC, '-p', 'tsconfig.json', '--noEmit']);
   }
   // Only the validating profile writes the validators module the companion imports.
-  assert.deepEqual([web, worker].map((root) => fs.existsSync(path.join(root, 'src/generated/models/models.validators.generated.ts'))), [true, false]);
+  assert.deepEqual([web, worker].map((root) => fs.existsSync(path.join(root, '.golem/models/models.validators.generated.ts'))), [true, false]);
 });
 
 test('a field typed with an app class of a shared model generates, imports the shared companion and compiles', async (t: TestContext) => {
@@ -199,24 +198,24 @@ test('a field typed with an app class of a shared model generates, imports the s
   const order = "import type { IModel } from '@exprtlabs/golem/model';\nimport type { Customer } from './customer.js';\nexport type TOrder = IModel<{ customer: Customer }>;\n";
   const app = appWithShared(outer, 'web', false, { 'src/order.model.ts': order, 'src/customer.ts': SHARED_CUSTOMER_BASE, 'golem.yaml': 'version: 1\nmodel: {}\n' });
 
-  fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', skipLibCheck: true, outDir: 'build', rootDir: '..' }, include: ['src/**/*.ts', '../shared/**/*.ts'] }));
+  fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', skipLibCheck: true, outDir: 'build', rootDir: '..' }, include: ['src/**/*.ts', '../shared/**/*.ts', '.golem/models/**/*.ts'] }));
 
   await command(app, process.execPath, [golem, 'build']);
 
   // The build type-checks the order companion, which imports the shared companion for the class of the field.
-  assert.ok(fs.existsSync(path.join(app, 'src/order.model.generated.ts')));
-  assert.ok(fs.existsSync(path.join(app, 'src/generated/models/@acme/shared/customer.model.generated.ts')));
+  assert.ok(fs.existsSync(path.join(app, '.golem/models/src/order.model.generated.ts')));
+  assert.ok(fs.existsSync(path.join(app, '.golem/models/@acme/shared/customer.model.generated.ts')));
 });
 
-test('on the first run an app class that imports the shared base through a paths alias is the class of the shared model', (t: TestContext) => {
+test('on the first run an app class that imports the shared model through a paths alias is the class of the shared model', (t: TestContext) => {
   // protects: T-197 final review: module resolution of an expected companion works for any import form, not only a relative one
   const outer = sharedFolder(t);
   const app = appWithShared(outer, 'web', false, {
     'src/order.model.ts': SHARED_ORDER('../../shared/customer.model.js'),
-    'src/customer.ts': SHARED_CUSTOMER_BASE.replace('./generated/models/', '#models/'),
+    'src/customer.ts': SHARED_CUSTOMER_BASE.replace('../../shared/', '#shared/'),
   });
-  fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', skipLibCheck: true, noEmit: true, paths: { '#models/*': ['./src/generated/models/*'] } }, include: ['src/**/*.ts', '../shared/**/*.ts'] }));
-  const boundary = modelBoundary(app, ['.model.ts', '.models.ts'], { directory: app, output: path.join(app, 'src/generated/models') });
+  fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', skipLibCheck: true, noEmit: true, paths: { '#shared/*': ['../shared/*'] } }, include: ['src/**/*.ts', '../shared/**/*.ts'] }));
+  const boundary = modelBoundary(app, ['.model.ts', '.models.ts'], { directory: app, output: path.join(app, '.golem/models') });
   const customer = path.join(app, 'src/customer.ts');
   const info = createProgram([path.join(app, 'src/order.model.ts'), customer], app);
   const { checker, specifications } = collectSpecifications(info.program, [path.join(outer, 'shared/customer.model.ts')], undefined, (file) => companionFilename(boundary, file));
@@ -234,7 +233,7 @@ test('an app with no model file of its own generates the companion of the shared
 
   const { artifacts } = generate({ root: app, profile: PROFILE });
 
-  assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, 'src/generated/models/@acme/shared/customer.model.generated.ts')));
+  assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, '.golem/models/@acme/shared/customer.model.generated.ts')));
 });
 
 test('two shared model files with one companion path stop generation with an error that names both', (t: TestContext) => {
@@ -257,7 +256,7 @@ test('an alias in an installed package generates like a shared-folder alias, and
 
   const { artifacts } = generate({ root: app, profile: PROFILE });
 
-  const companion = artifacts.find((artifact) => artifact.path === path.join(app, 'src/generated/models/@acme/shared/customer.model.generated.ts'));
+  const companion = artifacts.find((artifact) => artifact.path === path.join(app, '.golem/models/@acme/shared/customer.model.generated.ts'));
   assert.match(companion?.content ?? '', /from "@acme\/shared\/codecs";/);
 });
 
@@ -276,13 +275,13 @@ for (const preserveSymlinks of [false, true]) {
     const id = keys.keys['../shared/customer.model.ts#TCustomer'];
     assert.match(id ?? '', /^TCustomer_[0-9a-f]{8}$/);
 
-    const scan = scanProject({ root: app, boundary: { root: app, directory: app, output: path.join(app, 'src/generated/models'), suffixes: ['.model.ts', '.models.ts'] }, configFile: path.join(app, 'tsconfig.json'), codecKeysFile: path.join(app, '.golem/codec-keys.json') });
+    const scan = scanProject({ root: app, boundary: { root: app, directory: app, output: path.join(app, '.golem/models'), suffixes: ['.model.ts', '.models.ts'] }, configFile: path.join(app, 'tsconfig.json'), codecKeysFile: path.join(app, '.golem/codec-keys.json') });
 
     assert.deepEqual(scan.diagnostics, []);
     const code = applyRewrites(fs.readFileSync(path.join(app, 'src/use.ts'), 'utf8'), scan.files.get('src/use.ts')!).code;
     const run = runRewritten(code);
     assert.deepEqual(run.codecIds, [id]);
-    assert.ok(run.imports.includes('./generated/models/@acme/shared/customer.model.generated.js'), run.imports.join('\n'));
+    assert.ok(run.imports.includes('../.golem/models/@acme/shared/customer.model.generated.js'), run.imports.join('\n'));
   });
 }
 
@@ -314,7 +313,7 @@ test('a nameless package.json under a shared package only scopes the module form
 
   const { artifacts } = generate({ root: app, profile: PROFILE });
 
-  assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, 'src/generated/models/@acme/shared/dist/esm/order.model.generated.ts')));
+  assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, '.golem/models/@acme/shared/dist/esm/order.model.generated.ts')));
 });
 
 test('a shared model file of the program is a watch input, and a model file of node_modules is not', (t: TestContext) => {
@@ -374,7 +373,7 @@ for (const form of ['d.ts', 'ts'] as const) {
     const artifacts = generateToDisk(app);
 
     // The compile below resolves the order companion's import of the shared companion at this path.
-    assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, 'src/generated/models/@acme/shared/customer.model.generated.ts')));
+    assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, '.golem/models/@acme/shared/customer.model.generated.ts')));
     await compileApp(app);
   });
 }
@@ -397,7 +396,7 @@ for (const [variant, entry] of [
     const artifacts = generateToDisk(app);
 
     // The compile below resolves the order companion's import of the shared companion at this path.
-    assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, 'src/generated/models/@acme/shared/dist/customer.model.generated.ts')));
+    assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, '.golem/models/@acme/shared/dist/customer.model.generated.ts')));
     await compileApp(app);
   });
 }
@@ -422,7 +421,7 @@ for (const [importer, appType, resolved] of [['a CommonJS app', undefined, 'cjs'
     const artifacts = generateToDisk(app);
 
     // The compile below resolves the order companion's import of the shared companion at this path.
-    assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, `src/generated/models/@acme/shared/dist/${resolved}/customer.model.generated.ts`)));
+    assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, `.golem/models/@acme/shared/dist/${resolved}/customer.model.generated.ts`)));
     await compileApp(app);
   });
 }
@@ -443,7 +442,7 @@ for (const [importer, appType, form] of [['a CommonJS app', undefined, 'd.cts'],
 
     const artifacts = generateToDisk(app);
 
-    assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, 'src/generated/models/@acme/shared/dist/customer.model.generated.ts')));
+    assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, '.golem/models/@acme/shared/dist/customer.model.generated.ts')));
     await compileApp(app);
   });
 }
@@ -462,7 +461,7 @@ test('a generated .d.ts beside the .model.d.ts file of an installed package give
 
   assert.deepEqual(diagnostics?.map(({ code, file }) => ({ code, file })), [{ code: 'RUNM1076', file: published }]);
   assert.ok(diagnostics?.[0].message.startsWith(`${path.relative(process.cwd(), published)} is a generated file beside the shared model file ${path.relative(process.cwd(), declaration)}. Golem does not use it`));
-  assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, 'src/generated/models/@acme/shared/customer.model.generated.ts')));
+  assert.ok(artifacts.some((artifact) => artifact.path === path.join(app, '.golem/models/@acme/shared/customer.model.generated.ts')));
 });
 
 const SDK_ORDER = "import type { IModel } from '@exprtlabs/golem/model';\nimport type { Money } from '@acme/sdk/money.model';\nexport type TOrder = IModel<{ total: Money }>;\n";
@@ -501,7 +500,7 @@ for (const place of ['installed', 'linked'] as const) {
 
     assert.equal(diagnostics, undefined);
     assert.deepEqual(artifacts.map((artifact) => path.relative(app, artifact.path)).filter((file) => file.includes('@acme')), []);
-    assert.match(artifacts.find((artifact) => artifact.path === path.join(app, 'src/order.model.generated.ts'))?.content ?? '', /currency: string/);
+    assert.match(artifacts.find((artifact) => artifact.path === path.join(app, '.golem/models/src/order.model.generated.ts'))?.content ?? '', /currency/);
   });
 }
 
@@ -513,7 +512,7 @@ test('a .model.d.ts file of an installed package whose manifest names the .ts fi
 
   assert.equal(diagnostics, undefined);
   assert.deepEqual(artifacts.map((artifact) => path.relative(app, artifact.path)).filter((file) => file.includes('@acme')), []);
-  assert.match(artifacts.find((artifact) => artifact.path === path.join(app, 'src/order.model.generated.ts'))?.content ?? '', /currency: string/);
+  assert.match(artifacts.find((artifact) => artifact.path === path.join(app, '.golem/models/src/order.model.generated.ts'))?.content ?? '', /currency/);
 });
 
 for (const [kind, yaml] of [['model', 'version: 1\nmodel: {}\n'], ['ts-openapi', 'version: 1\nts-openapi:\n  docs:\n    - output: api.json\n      info: { title: Api, version: "1" }\n'], ['openapi-ts', 'version: 1\nopenapi-ts:\n  sdks:\n    - input: api.json\n      output: sdk\n']] as const) {
@@ -538,7 +537,7 @@ for (const [shape, golemYaml] of [['is not YAML', 'models: [unclosed\n'], ['cann
 
     assert.deepEqual(diagnostics?.map(({ code, file }) => ({ code, file })), [{ code: 'RUNM1076', file: yaml }]);
     assert.match(diagnostics?.[0].message ?? '', /Golem does not read it\. A shared package holds no golem\.yaml\. Delete it\.$/);
-    assert.ok(artifacts.some((artifact) => artifact.path === path.join(root, 'src/order.model.generated.ts')));
+    assert.ok(artifacts.some((artifact) => artifact.path === path.join(root, '.golem/models/src/order.model.generated.ts')));
   });
 }
 

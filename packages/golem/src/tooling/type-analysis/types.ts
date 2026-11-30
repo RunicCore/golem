@@ -978,11 +978,12 @@ function describeModelReference(scope: DescribeScope, call: DescribeCall, found:
   const generatedName = localModel ? modelNames.get(localModel.declaration) : undefined;
   if (generatedName) {
     const className = type.getSymbol()?.getName();
+    const classDecl = classMatch ? resolveSymbol(scope.checker, type.getSymbol())?.declarations?.find(ts.isClassDeclaration) : undefined;
     return withMetadata({
       kind: 'reference',
       name: generatedName,
       ...(!localModel?.emitClass ? { projection: true as const } : {}),
-      ...(classMatch ? { construct: true as const, ...(className ? { className } : {}) } : {}),
+      ...(classMatch ? { construct: true as const, ...(className ? { className } : {}), ...(classDecl ? { classFile: canonicalFilename(classDecl.getSourceFile().fileName) } : {}) } : {}),
     }, metadata);
   }
   return undefined;
@@ -1338,11 +1339,14 @@ function describeProperties(scope: DescribeScope, call: DescribeCall, nextSeen: 
       continue;
     }
     // A DTO field whose metadata states a schema is an open object: the schema is the overlay's to state, and a Map has no field of its own.
-    // An optional field has `undefined` in its type; a `null` member makes a different schema, which this shortcut does not write.
-    const present = valueType.isUnion() ? valueType.types.filter(member => (member.flags & ts.TypeFlags.Undefined) === 0) : [valueType];
-    const single = present.length === 1 ? present[0] : undefined;
+    const nonNullish = valueType.isUnion()
+      ? valueType.types.filter(member => (member.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) === 0)
+      : [valueType];
+    const hasNull = valueType.isUnion() && valueType.types.some(member => (member.flags & ts.TypeFlags.Null) !== 0);
+    const single = nonNullish.length === 1 ? nonNullish[0] : undefined;
     if (context.dto && single !== undefined && mapOrSetName(single) && context.dtoRule?.statesSchema(checker, property)) {
-      properties[name] = { kind: 'object', properties: {}, required: [], additionalProperties: true };
+      const openObject: ModelConversionDescriptor = { kind: 'object', properties: {}, required: [], additionalProperties: true };
+      properties[name] = hasNull ? { kind: 'union', variants: [{ kind: 'null' }, openObject] } : openObject;
       if (!optional) required.push(name);
       continue;
     }

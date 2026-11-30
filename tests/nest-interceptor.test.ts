@@ -1068,7 +1068,7 @@ async function postStatuses(t: TestContext, validation: true | 'sanity', cases: 
   fs.writeFileSync(path.join(sourceRoot, 'input.model.ts'), LEVEL_MODEL);
   writeModelGolemYaml(root, { validation });
   await buildModelProject(root);
-  await import(pathToFileURL(path.join(root, 'build/input.model.generated.js')).href);
+  await import(pathToFileURL(path.join(root, 'build/__golem__/models/src/input.model.generated.js')).href);
   const id = generatedCodecIdFromRoot(root, 'TInput');
   const statuses: number[] = [];
   for (const [options, body] of cases) {
@@ -1148,7 +1148,7 @@ test('a @Headers() model parameter holds the declared, decoded fields only, and 
   fs.writeFileSync(path.join(sourceRoot, 'target.model.ts'), TARGET_MODEL);
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
-  await import(pathToFileURL(path.join(root, 'build/target.model.generated.js')).href);
+  await import(pathToFileURL(path.join(root, 'build/__golem__/models/src/target.model.generated.js')).href);
   decorateHeaders(generatedCodecIdFromRoot(root, 'TTarget'));
   const application = await startNestApp([HeadersController], { errors: [] });
   try {
@@ -1177,7 +1177,7 @@ test('a handler with a rewritten @Headers() fails with the golem fault when no i
   fs.writeFileSync(path.join(sourceRoot, 'target.model.ts'), TARGET_MODEL);
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
-  await import(pathToFileURL(path.join(root, 'build/target.model.generated.js')).href);
+  await import(pathToFileURL(path.join(root, 'build/__golem__/models/src/target.model.generated.js')).href);
   class NoDecodeController extends HeadersController {}
   const id = generatedCodecIdFromRoot(root, 'TTarget');
   Controller('n')(NoDecodeController);
@@ -1207,7 +1207,7 @@ test('an app-written interceptor decodes the headers with nestHeadersCodec and s
   fs.writeFileSync(path.join(sourceRoot, 'target.model.ts'), TARGET_MODEL);
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
-  await import(pathToFileURL(path.join(root, 'build/target.model.generated.js')).href);
+  await import(pathToFileURL(path.join(root, 'build/__golem__/models/src/target.model.generated.js')).href);
   const id = generatedCodecIdFromRoot(root, 'TTarget');
   class AppController extends HeadersController {}
   Controller('a')(AppController);

@@ -1,10 +1,9 @@
-import type { IModel } from '@exprtlabs/golem/model';
-import { TJsonDocBaseModel } from './json-value.model.generated.js';
+import { model, type IModel } from '@exprtlabs/golem/model';
 
 // A model with a recursive JSON value field: the cost of its untagged union and of the pre-walk of a validated encode.
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type TJsonDoc = IModel<{ id: number; payload: JsonValue }>;
-export class JsonDoc extends TJsonDocBaseModel {}
+export class JsonDoc extends model<TJsonDoc>() {}
 
 /** A JSON value of about 60 nodes: scalars, arrays and records three levels deep. */
 export function jsonPayload(): JsonValue {

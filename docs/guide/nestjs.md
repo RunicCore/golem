@@ -51,7 +51,7 @@ You get `api/openapi.yaml`. Set `openapiVersion: '3.1.2'` in the docs job when a
 
 <<< ../../examples/payments/server/src/payment.model.ts#payment-class
 
-`Payment` extends the generated `TPaymentBaseModel`, which the models job writes ([Generate a client from the document](#generate-a-client-from-the-document)). `@ApiOperation({ operationId: 'createPayment' })` replaces the default, so the client method is `createPayment()`. `@ApiBadRequestResponse` and `@ApiBadGatewayResponse` from `@nestjs/swagger` produce the `400` and `502` responses. The component name `Payment` follows the [naming rules](/reference/nestjs#component-names). The controller above produces this operation in `api/openapi.yaml`:
+`Payment` extends `model<TPayment>()` from `@exprtlabs/golem/model` with zero imports from generated files ([Generate a client from the document](#generate-a-client-from-the-document)). When `ts-openapi` (`docs` or `extensions.nest`) is configured beside `model`, Golem automatically discovers inline `IObject` and `IModel` declarations in controller files (`*.controller.ts` or configured controller `sources`/`suffixes`) and emits their codecs into `.golem/models/`, so you do not need to add `.controller.ts` to `model.suffixes`. `@ApiOperation({ operationId: 'createPayment' })` replaces the default, so the client method is `createPayment()`. `@ApiBadRequestResponse` and `@ApiBadGatewayResponse` from `@nestjs/swagger` produce the `400` and `502` responses. The component name `Payment` follows the [naming rules](/reference/nestjs#component-names). The controller above produces this operation in `api/openapi.yaml`:
 
 ```yaml
 post:
@@ -83,7 +83,7 @@ The docs job writes `api/openapi.yaml`. An SDK job reads that document and gener
 
 <<< ../../examples/payments/server/golem.yaml#controllers-job
 
-`globalPrefix: api` must match `app.setGlobalPrefix()`, because the generator reads controllers and not your bootstrap code. The models job in the same configuration generates `TPaymentBaseModel`.
+`globalPrefix: api` must match `app.setGlobalPrefix()`, because the generator reads controllers and not your bootstrap code. The models job in the same configuration emits the codecs and validators for `Payment` and any inline controller DTOs into `.golem/models/`.
 
 Install the client and runtime packages:
 

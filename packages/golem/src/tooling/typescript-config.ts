@@ -113,7 +113,7 @@ export function assertNotSolutionTsconfig(configFile: string, parsed: { readonly
 const DECLARATION_FILE = /\.d\.(?:[^./\\]+\.)?[cm]?ts(?:\.map)?$/;
 
 /** Whether a name is a declaration file or its map, such as `a.d.ts`, `a.d.mts.map` or `a.d.css.ts`: what an emit of declarations writes. */
-export function isDeclarationFile(filename: string): boolean {
+function isDeclarationFile(filename: string): boolean {
   return DECLARATION_FILE.test(filename);
 }
 
@@ -289,7 +289,7 @@ export function virtualLookup(virtual: VirtualFiles): VirtualLookup {
 }
 
 /** The suffixes, before `.json`, of a configuration that golem derives beside the user's: one with the option overrides, one with the added roots, or one with both. */
-export const OPTIONS_CONFIG_SUFFIX = '.options';
+const OPTIONS_CONFIG_SUFFIX = '.options';
 export const ROOTS_CONFIG_SUFFIX = '.roots';
 
 /** The base names of the configurations that golem derives beside the user's tsconfig `user` (a base name): with the option overrides, with the roots, or with both. */

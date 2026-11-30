@@ -4,6 +4,7 @@
  */
 
 import {
+  createTranslatedIssue,
   IssueRepresentation,
   IssueSource,
   LibError,
@@ -11,14 +12,15 @@ import {
   toIssue,
   type Issue,
 } from './errors.js';
-import { nestingDepthError, readRootFields, resolveMaxDepth, textNestsDeeperThan, valueNestsDeeperThan, type StripPlanRef } from './conversion.js';
+import { assertAcyclicGraph, inspectValueDepth, nestingDepthError, readRootFields, resolveMaxDepth, textNestsDeeperThan, valueNestsDeeperThan, type StripPlanRef } from './conversion.js';
 import { withoutInstanceState } from './presence.js';
 import type { SchemaIssue } from './issue-messages.js';
 import type { GeneratedModelConstructor, ModelValidationContext, WireFormat } from './model.js';
+import { registerGeneratedModel, type GeneratedModelValidatorEnhancer } from './model-registry.js';
 import type { Validator } from './validation-runtime.js';
 
 import { MODEL_CODEC_IDS_KEY } from './schema-keywords.js';
-import { linkConstructorToCodec, registerObjectCodec } from './codec-registry.js';
+import { linkConstructorToCodec, registerObjectCodec, requireObjectCodec } from './codec-registry.js';
 
 export { findCodecIdForConstructor, getObjectCodec, registerObjectCodec, requireObjectCodec } from './codec-registry.js';
 
@@ -189,11 +191,19 @@ function markModelCodecId(ctor: GeneratedModelConstructor, name: string): void {
   Object.defineProperty(prototype, MODEL_CODEC_IDS, { value: Object.freeze([...ids, name]), configurable: true });
 }
 
+const multiClassIds = new Set<string>();
+
 export function registerIModelClass(name: string, ctor: GeneratedModelConstructor): void {
   iModelClasses.set(name, ctor);
   // `<codec id>#<class>` names one of several classes linked to a model; the model has no default class.
   const variant = name.indexOf('#');
   const id = variant > 0 ? name.slice(0, variant) : name;
+  if (variant > 0) {
+    multiClassIds.add(id);
+    if (iModelClasses.get(id) !== undefined && iModelClasses.get(id) === modelBases.get(id)) {
+      iModelClasses.delete(id);
+    }
+  }
   markModelCodecId(ctor, id);
   linkConstructorToCodec(ctor, id);
 }
@@ -213,23 +223,85 @@ export function requireIModelClass(id: string): GeneratedModelConstructor {
   return ctor;
 }
 
+export interface ModelBaseDefinition {
+  readonly fields: readonly string[];
+  readonly init: (self: Record<string, unknown>, values: unknown) => void;
+  readonly decode: (constructor: GeneratedModelConstructor, json: unknown) => object;
+  readonly profile: { readonly validation: boolean | 'sanity' };
+  readonly enhanceValidator?: GeneratedModelValidatorEnhancer;
+  readonly additionalProperties?: boolean;
+}
+
+const modelBases = new Map<string, GeneratedModelConstructor>();
+
+export function registerModelBase(id: string, definition: ModelBaseDefinition): GeneratedModelConstructor {
+  class GolemModelBase {
+    constructor(values: unknown = {}) {
+      definition.init(this as unknown as Record<string, unknown>, values);
+    }
+    static parse(text: string, options?: DecodeOptions): unknown {
+      if (typeof this !== 'function') throw new TypeError(`${id}.parse must be called on the model class (or bind it: Model.parse.bind(Model)).`);
+      return requireObjectCodec(id).parse(text, { ...options, construct: options?.construct ?? (this as unknown as GeneratedModelConstructor) });
+    }
+    static fromWireFormat(wire: unknown, options?: DecodeOptions): unknown {
+      if (typeof this !== 'function') throw new TypeError(`${id}.fromWireFormat must be called on the model class (or bind it: Model.fromWireFormat.bind(Model)).`);
+      return requireObjectCodec(id).fromWireFormat(wire, { ...options, construct: options?.construct ?? (this as unknown as GeneratedModelConstructor) });
+    }
+    static stringify(value: unknown, options?: EncodeOptions & AllowGetterOptions): string {
+      return requireObjectCodec(id).stringify(value, options);
+    }
+    static toWireFormat(value: unknown, options?: EncodeOptions & AllowGetterOptions): unknown {
+      return requireObjectCodec(id).toWireFormat(value, options);
+    }
+    static validate(value: unknown, options?: ValidateOptions & AllowGetterOptions): boolean {
+      return requireObjectCodec(id).validate(value, options);
+    }
+    static assert(value: unknown, options?: ValidateOptions & AllowGetterOptions): unknown {
+      return requireObjectCodec(id).assert(value, options);
+    }
+  }
+  registerGeneratedModel(GolemModelBase, {
+    fields: definition.fields as readonly never[],
+    conversion: {
+      decode: (value, ctor) => definition.decode(ctor ?? GolemModelBase, value),
+    },
+    codecId: id,
+    profile: definition.profile,
+    ...(definition.enhanceValidator === undefined ? {} : { enhanceValidator: definition.enhanceValidator }),
+    ...(definition.additionalProperties === undefined ? {} : { additionalProperties: definition.additionalProperties }),
+  });
+  modelBases.set(id, GolemModelBase);
+  if (multiClassIds.has(id)) {
+    markModelCodecId(GolemModelBase, id);
+    linkConstructorToCodec(GolemModelBase, id);
+  } else {
+    registerIModelClass(id, GolemModelBase);
+  }
+  return GolemModelBase;
+}
+
+export function modelBase(id: string): GeneratedModelConstructor {
+  const base = modelBases.get(id);
+  if (!base) {
+    throw new LibError(
+      LibErrorKind.ValidationUnavailable,
+      `IModel base ${JSON.stringify(id)} is not registered.`,
+    );
+  }
+  return base;
+}
+
 export function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch (cause) {
-    const message = 'The input is not valid JSON.';
-    throw new LibError(
-      LibErrorKind.InvalidJson,
-      message,
-      [{
-        code: 'invalid_json',
-        message,
-        path: [],
-        source: IssueSource.JSON,
-        representation: IssueRepresentation.Wire,
-      }],
-      { cause },
+    const issue = createTranslatedIssue(
+      { code: 'invalid_json' },
+      [],
+      IssueSource.JSON,
+      { representation: IssueRepresentation.Wire },
     );
+    throw new LibError(LibErrorKind.InvalidJson, issue.message, [issue], { cause });
   }
 }
 
@@ -238,6 +310,9 @@ export function parseJson(text: string): unknown {
  * quotes, escapes, controls, surrogates, and JS line separators use it.
  */
 export function stringifyJsonString(value: string): string {
+  if (typeof value !== 'string') {
+    throw new LibError(LibErrorKind.Serialization, 'Expected a string.');
+  }
   const length = value.length;
   for (let index = 0; index < length; index += 1) {
     const point = value.charCodeAt(index);
@@ -449,12 +524,17 @@ export function createObjectCodec<T>(id: string, impl: ObjectCodecImpl<T>): Obje
     // The bound judges the root the implementation reads, so nesting that a root getter supplies counts with `allowGetter`.
     validate: (value, options): value is T => {
       const checked = options?.allowGetter === true ? readRoot(value, undefined) : value;
-      if (bounded && valueNestsDeeperThan(checked, resolveMaxDepth(options?.maxDepth))) return false;
+      if (bounded && inspectValueDepth(checked, resolveMaxDepth(options?.maxDepth)) !== 'ok') return false;
       return impl.validate(checked, options);
     },
     assert: (value, options) => {
       const checked = options?.allowGetter === true ? readRoot(value, undefined) : value;
-      if (bounded) rejectDeepValue(checked, options);
+      if (bounded) {
+        const limit = resolveMaxDepth(options?.maxDepth);
+        const depth = inspectValueDepth(checked, limit);
+        if (depth === 'tooDeep') throw nestingDepthError(limit);
+        if (depth === 'cycle') assertAcyclicGraph(checked, LibErrorKind.Deserialization);
+      }
       const result = impl.assert(checked, options);
       return checked === value ? result : value as T;
     },

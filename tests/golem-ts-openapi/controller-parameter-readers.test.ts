@@ -1,4 +1,3 @@
-// lane: typescript6 Checker guards: the controller generator runs the checker in this process
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';

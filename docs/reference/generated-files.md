@@ -8,32 +8,29 @@ Know which generated paths and names you can import, and which files to ignore.
 | --- | --- | --- |
 | `sdk/index.js` | The client, its types and the data types | Yes |
 | `sdk/operations/<name>.js` | One operation factory per endpoint | Yes |
-| `<name>.model.generated.ts` | The generated base beside each model file | Yes |
-| `<models.output>/<package name>/<name>.model.generated.ts` | The generated base of a shared model file | Yes |
 
-The SDK folder is the `sdk` output that you configure. Import only from the paths above.
+The SDK folder is the `sdk` output that you configure. Import only from the paths above. Your application code never imports generated model files: model classes extend `model<T>()` from `@exprtlabs/golem/model`, and build tools wire the generated codecs inside `model.output` (default `.golem/models/`).
 
 - An SDK has no model classes in either [mode](/reference/config#sdk-modes). Its data types are types.
-- A `standalone` SDK also holds a copy of the golem runtime that it uses and its checks and conversions. Do not import them.
+- A `standalone` SDK also holds a copy of the golem runtime that it uses, its conversions, and split tree-shakable validators (`validators/_shared.generated.ts` plus one `validators/<operation>.generated.ts` per operation). Do not import them directly.
 - A `golem` mode SDK holds no checks or conversions. The models job writes them to a file below `model.output`, named after the SDK folder with `.sdk.generated.ts` at the end. Do not import it.
+- All generated model artifacts (local models, controller DTOs, shared models, golem-mode SDK codecs and `models.validators.generated.ts`) live inside `model.output` (default `.golem/models/`) and are internal to Golem. Zero `*.generated.ts` files are written beside source files in `src/`.
 
 ## Ignore or commit generated files {#gitignore}
 
-Golem needs no generated file in git. `golem build` generates first, so a fresh clone builds with one command. You choose whether to commit the generated files:
+Golem needs no generated file in git. `golem build` generates first, so a fresh clone builds with one command, and clean clones type-check without generating first because model classes extend `model<T>()`. You choose whether to commit SDK or OpenAPI outputs:
 
-- **Ignore them.** Put them in `.gitignore`. Run `golem generate` or `golem build` in CI. Your editor needs one `golem generate`, or a running `golem watch`, to see the generated files.
-- **Commit them.** A review then shows the generated changes. Run `golem check` in CI, so that a stale generated file fails the run.
+- **Ignore them.** Put `.golem/` and any configured SDK or OpenAPI paths in `.gitignore`. Run `golem generate` or `golem build` in CI.
+- **Commit them.** A review then shows the SDK or OpenAPI changes. Run `golem check` in CI, so that a stale generated file fails the run.
 
-Put `.golem/` in `.gitignore` in both cases. To ignore the generated files, add their paths:
+Put `.golem/` in `.gitignore` in both cases. Because all model artifacts live under `.golem/models/` by default, no `*.generated.ts` glob in `src/` is needed:
 
 ```text
 .golem/
-*.generated.ts
-src/generated/
 sdk/
 ```
 
-`.golem/` holds the state of golem on your machine. Any run of `golem generate`, `golem build` or `golem watch` writes it again. A model suffix such as `.entity.mts` or `.entity.cts` makes `.generated.mts` or `.generated.cts` files. Add a line for each extension that your suffixes use.
+`.golem/` holds Golem's state and default generated model files on your machine. Any run of `golem generate`, `golem build` or `golem watch` writes it again.
 
 Add every other generated path by name: the OpenAPI document that a docs job writes, and the files of a job from another package. A tool that imports such a file needs it generated first, so run `golem generate` before it.
 
@@ -48,26 +45,18 @@ The OpenAPI document of a docs job is a generated file. When you ignore it, it r
 
 | Output | Location |
 | --- | --- |
-| Model files | `src/generated/models/`, below the folder of `golem.yaml` |
+| Model files | `.golem/models/`, below the folder of `golem.yaml` |
 | OpenAPI document and SDK | The paths you configure |
 
 `model.output` overrides the model location.
 
 ## Generated names
 
-Each `<name>.model.generated.ts` file is public for the models that its source declares. `<Alias>` is the exact type alias.
+No generated base class is emitted. Your class links to its `IModel` declaration through `extends model<T>()` from `@exprtlabs/golem/model` and can have any name. For `IModel` types, use `WireFormat<T>` from `@exprtlabs/golem/serde` and `ModelInit<T>` from `@exprtlabs/golem/model`.
 
-| Name | What it is |
-| --- | --- |
-| `<Alias>BaseModel` | The class that your class extends, for an `IModel` |
-| `<Alias>Fields` | Field values, with nested model instances |
-| `<Alias>Init` | Constructor input |
-| `<Alias>JSON` | The plain data that `toWireFormat` returns |
-| `parse<Alias>`, `stringify<Alias>`, `validate<Alias>`, `assert<Alias>`, `toWireFormat<Alias>`, `fromWireFormat<Alias>` | Functions for the model |
+Inside `model.output` (default `.golem/models/`), Golem writes internal codec files for each model source and controller DTO. For `IObject` declarations, the generated file still emits `<Alias>Fields`, `<Alias>Init` and `<Alias>JSON`, along with internal codec functions. Exports that start with `__golem` are not part of the public API.
 
-`type TPayment = IModel<…>` gives `TPaymentBaseModel` and `parseTPayment`. `type Payment = IModel<…>` gives `PaymentBaseModel`. `type TPermissionModel = IModel<…>` gives `TPermissionModelBaseModel`. A class links to its model through `extends <Alias>BaseModel` and can have any name. Exports that start with `__golem` are not part of the public API.
-
-Golem writes a generated file beside a model file inside the folder of `golem.yaml`. Each app writes the generated file of a [shared model file](/guide/shared-models#where-each-app-writes) in its own `model.output`. The models job skips a discovered model file that has no `IModel` or `IObject` alias. A file that `model.sources` names is never skipped ([rules](/reference/config#model-block)).
+The models job skips a discovered model file that has no `IModel` or `IObject` alias. A file that `model.sources` names is never skipped ([rules](/reference/config#model-block)).
 
 The first line of a generated model file names the version of golem that wrote it, for example `/* Generated by @exprtlabs/golem-model <version>. Do not edit. */`.
 

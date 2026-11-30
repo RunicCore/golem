@@ -133,7 +133,7 @@ export function sdkCodecsSource(
     // An app model that holds a node writes the wire value of the node with this function (`NestedImportedSerde.wireStringify`).
     exportWireStringify: (node) => writesWireStringify(node, profile.validation),
     exportStripPlans: true,
-    modelBases: { basesOf: (id) => components.get(id)?.bases ?? [] },
+    modelBases: { basesOf: (id) => components.get(id)?.bases ?? [], complete: true },
   });
   const root = (from: NonNullable<typeof validated>, name: string): Code => from.source.name(exported(from.compiled.exports, scopedRoot(sdk, name)));
   const operations = sdk.manifest.operations.map((operation) => {

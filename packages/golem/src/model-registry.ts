@@ -167,7 +167,7 @@ export type ModelTypeDescriptor = ModelTypeMetadata & (
       readonly discriminator?: UnionDiscriminator;
     }
   | { readonly kind: 'intersection'; readonly variants: readonly ModelTypeDescriptor[] }
-  | { readonly kind: 'reference'; readonly name: string; readonly projection?: true; readonly construct?: true; readonly className?: string }
+  | { readonly kind: 'reference'; readonly name: string; readonly projection?: true; readonly construct?: true; readonly className?: string; readonly classFile?: string }
   | { readonly kind: 'generated-model'; readonly id: string });
 
 export interface GeneratedModelConversion<Model extends object = object, Wire = unknown> {

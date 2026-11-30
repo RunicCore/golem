@@ -1,8 +1,7 @@
 
-import type { IModel } from '@exprtlabs/golem/model';
-import { TItemBaseModel } from './item.model.generated.js';
+import { model, type IModel } from '@exprtlabs/golem/model';
 export type TItem = IModel<
   { id: string; count: number } &
   { nested: { enabled: boolean } }
 >;
-export class Item extends TItemBaseModel {}
+export class Item extends model<TItem>() {}

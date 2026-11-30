@@ -1,4 +1,3 @@
-// lane: typescript6 the output-to-source pairing of the TypeScript 6 emit, which finds the rewrite map of each emitted source map
 // golem build points the source map of a rewritten file at the original, however the compiler wrote the map. The same holds for the declaration map of a declaration whose import paths it edits.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

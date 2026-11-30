@@ -1,4 +1,3 @@
-// lane: typescript6 the build.ts emit of the rewritten text through the TypeScript 6 compiler: Node runs what a Bundler project builds to
 // golem build writes the import paths Node loads: a Bundler project (no `.js` on its relative imports, an alias with no `baseUrl`,
 // deep paths into packages with no `exports` map) builds to JavaScript that Node runs as ESM and to declarations that a NodeNext consumer resolves. The unit text of each specifier is
 // tests/node-specifiers.test.ts; this file proves the build applies it, in the emitted code and in its source maps.
@@ -12,16 +11,14 @@ import { MINIMAL_GOLEM_YAML, writeModelSources } from './model-project.js';
 import { build, editTsconfig, TSC } from './support/build-project.js';
 import { createNodeSpecifierProject } from './support/node-specifiers-project.js';
 import { command, workspace } from './support/process.js';
-import { skipOnTypeScript6 } from './support/typescript-lane.js';
 
 const scope = fileFixtureScope();
 
 // A class model that a call site imports with `import type`: the build adds the value import of the class for `construct`, and it copies the specifier of the type-only import.
-const ITEM_MODEL = `import type { IModel } from '@exprtlabs/golem/model';
-import { TItemBaseModel } from './item.model.generated';
+const ITEM_MODEL = `import { model, type IModel } from '@exprtlabs/golem/model';
 
 export type TItem = IModel<{ title: string }>;
-export class Item extends TItemBaseModel {}
+export class Item extends model<TItem>() {}
 `;
 const CONSTRUCT_SITE = `import { parse } from '@exprtlabs/golem/serde';
 import type { Item } from './item.model';
@@ -178,8 +175,6 @@ test('a build with no rootDir rewrites the declarations where the compiler wrote
   assert.equal(await consumerOutput(root), '', 'the consumer of the declarations in build/src/ type-checks');
 });
 
-// The TypeScript 7.1 forms. Import attributes are TypeScript 6 syntax too, so that build runs on both lanes; es2026 and `import source` are TypeScript 7.1 only.
-const skip = skipOnTypeScript6('TypeScript 6 has no es2026 target and no source phase import');
 const DATA_SITE = `import { parse } from '@exprtlabs/golem/serde';
 import config from './config.json' with { type: 'json' };
 import { label } from './label';
@@ -216,7 +211,7 @@ test('a build keeps a json import with attributes, rewrites the parse site and t
   assert.equal(await runData(root), 'Item:built:strict:label');
 });
 
-test('a build keeps a source phase import', { skip }, async () => {
+test('a build keeps a source phase import', async () => {
   // protects: T-350 TypeScript 7.1 source phase import survives golem build
   const root = formsProject({ lib: ['es2026', 'dom', 'esnext.modulesource'] }, {
     'forms.ts': "import source wasmSource from './mod.wasm';\nexport { wasmSource };\n",
@@ -227,7 +222,7 @@ test('a build keeps a source phase import', { skip }, async () => {
   assert.equal(await runData(root), 'Item:built:strict:label');
 });
 
-test('a build accepts "target": "es2026"', { skip }, async () => {
+test('a build accepts "target": "es2026"', async () => {
   // protects: T-350 TypeScript 7.1 adds es2026 as a stable target
   const root = formsProject({ target: 'es2026' });
   assert.equal((await build(root)).exitCode, 0);

@@ -13,11 +13,10 @@ function generateWith(t: TestContext, sources: Record<string, string>): () => un
   return () => generate({ root, profile: { validation: true } });
 }
 
-const model = (imports: string, field: string) => `import type { IModel } from '@exprtlabs/golem/model';
+const model = (imports: string, field: string) => `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TSerde, TValidation } from '@exprtlabs/golem/tags';
-${imports}import { TTaskBaseModel } from './task.model.generated.js';
-export type TTask = IModel<{ ${field} }>;
-export class Task extends TTaskBaseModel {}
+${imports}export type TTask = IModel<{ ${field} }>;
+export class Task extends model<TTask>() {}
 `;
 
 test('a TSerde function declared in a model file is a generation error naming the function and the fix', t => {

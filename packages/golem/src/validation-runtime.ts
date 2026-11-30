@@ -3,7 +3,7 @@ import { instanceFields, isStateKey, presentValue } from './presence.js';
 import { MODEL_CODEC_IDS_KEY } from './schema-keywords.js';
 export type { SchemaIssue, SchemaIssueDetail } from './issue-messages.js';
 export type { JsonValue } from './errors.js';
-export { instanceFields, isStateKey };
+export { instanceFields, isStateKey, modelFieldsKey } from './presence.js';
 
 /**
  * A generated validator; with `all` false it returns at the first issue. With `sanity` true it checks the shape only: it
@@ -332,14 +332,24 @@ class KeyWalk {
   }
 }
 
+const dateGetTime = Date.prototype.getTime;
+
 function dateText(date: Date): string | undefined {
-  const time = date.getTime();
-  return time === time ? `d${time}` : undefined;
+  try {
+    const time = dateGetTime.call(date);
+    return time === time ? `d${time}` : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The validity of a `Date` binding: an instance can be a `Date` and hold no time (`new Date(NaN)`). */
 export function hasFiniteTime(instance: Date): boolean {
-  return Number.isFinite(instance.getTime());
+  try {
+    return Number.isFinite(dateGetTime.call(instance));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -375,6 +385,57 @@ export function isPresent(value: Record<string, unknown>, key: string): boolean 
 /** The present keys of `value` (see `isPresent`); `fields` are the own-model names of `value` (`instanceFields`), which the caller already holds. */
 export function definedKeys(value: Record<string, unknown>, fields: readonly string[] | undefined): string[] {
   return Object.keys(value).filter(key => !isStateKey(fields, key) && value[key] !== undefined);
+}
+
+const hasOwn = Object.prototype.hasOwnProperty;
+
+/** Cold failure helper: reads every present own key in `keys` once so fast-path failures match the full validator's getter reads and throws. */
+export function readClosedSet(value: Record<string, unknown>, keys: ReadonlySet<string>): void {
+  const fields = instanceFields(value);
+  for (const key in value) {
+    if (hasOwn.call(value, key) && !isStateKey(fields, key) && keys.has(key)) Reflect.get(value, key);
+  }
+}
+
+/** Cold failure helper: reads every declared key whose bit is set in `mask` once so fast-path failures match the full validator's getter reads and throws. */
+export function readClosedMask(value: Record<string, unknown>, keys: readonly string[], mask: number): void {
+  for (let index = 0; index < keys.length; index++) {
+    if ((mask & (1 << index)) !== 0) Reflect.get(value, keys[index]);
+  }
+}
+
+/** Fast closed-object key check for non-Object.prototype values (IModel instances, Object.create(null), custom prototypes) when all declared keys are required. */
+export function closedRequiredKeys(value: Record<string, unknown>, required: ReadonlySet<string>): boolean {
+  const fields = instanceFields(value);
+  let count = 0;
+  let hasUnknown = false;
+  for (const key in value) {
+    if (!hasOwn.call(value, key)) continue;
+    if (isStateKey(fields, key)) continue;
+    if (required.has(key)) count++;
+    else if (value[key] !== undefined) hasUnknown = true;
+  }
+  if (!hasUnknown && count === required.size) return true;
+  readClosedSet(value, required);
+  return false;
+}
+
+const CLOSED_UNKNOWN_BIT = 0x40000000;
+
+/** Fast closed-object key bitmask for non-Object.prototype values with <= 30 declared keys. Returns -1 on unknown non-undefined key or missing required key. */
+export function closedKeysMask(value: Record<string, unknown>, keys: readonly string[], requiredMask: number): number {
+  const fields = instanceFields(value);
+  let mask = 0;
+  for (const key in value) {
+    if (!hasOwn.call(value, key)) continue;
+    if (isStateKey(fields, key)) continue;
+    const index = keys.indexOf(key);
+    if (index >= 0) mask |= 1 << index;
+    else if (value[key] !== undefined) mask |= CLOSED_UNKNOWN_BIT;
+  }
+  if ((mask & (requiredMask | CLOSED_UNKNOWN_BIT)) === requiredMask) return mask;
+  readClosedMask(value, keys, mask);
+  return -1;
 }
 
 /** The failure of a fast check whose key test left the values unread reads them as the full validator does, then fails. */

@@ -1,6 +1,6 @@
 {
   "name": "@exprtlabs/golem-openapi-ts",
-  "version": "1.1.0-rc.1",
+  "version": "1.2.0",
   "description": "Generate TypeScript SDKs from OpenAPI documents",
   "keywords": [
     "openapi",
@@ -25,7 +25,7 @@
   },
   "publishConfig": {
     "access": "public",
-    "tag": "rc"
+    "tag": "latest"
   },
   "type": "module",
   "engines": {
@@ -92,10 +92,10 @@
     }
   },
   "peerDependencies": {
-    "@exprtlabs/golem": "1.1.0-rc.1",
-    "@exprtlabs/golem-model": "1.1.0-rc.1",
+    "@exprtlabs/golem": "1.2.0",
+    "@exprtlabs/golem-model": "1.2.0",
     "mobx": "^6.13.0",
-    "typescript": ">=6.0.0 <7 || >=7.1.0-0 <8"
+    "typescript": ">=7.1.0-0 <8"
   },
   "peerDependenciesMeta": {
     "@exprtlabs/golem-model": {

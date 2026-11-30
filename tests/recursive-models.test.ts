@@ -12,14 +12,13 @@ import { buildRecursiveProject, json } from './support/recursive-fixtures.js';
 import { compileGeneratedSdk, generateMaterializedSdk, importGeneratedModule, loadFunctions, loadValidator, requireString, sdkBodyCodec, withRootOperations, writeGeneratedSdk } from './openapi/helpers.js';
 
 const sources = {
-  'tree.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TNodeBaseModel, TLeftBaseModel, TRightBaseModel } from './tree.model.generated.js';
+  'tree.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TNode = IModel<{ at: Date; children: TNode[] }>;
 export type TLeft = IModel<{ at: Date; right?: TRight }>;
 export type TRight = IModel<{ at: Date; lefts: TLeft[] }>;
-export class Node extends TNodeBaseModel {}
-export class Left extends TLeftBaseModel {}
-export class Right extends TRightBaseModel {}
+export class Node extends model<TNode>() {}
+export class Left extends model<TLeft>() {}
+export class Right extends model<TRight>() {}
 `,
 };
 
@@ -34,7 +33,7 @@ const profiles: readonly (readonly [string, GolemProfile])[] = [
 for (const [label, profile] of profiles) {
   test(`self- and mutually recursive models generate and round-trip (${label})`, async (t: TestContext) => {
     const { root } = await buildRecursiveProject(t, 'golem-recursive-models-', sources, profile);
-    const codecs = await loadFunctions(path.join(root, 'build/tree.model.generated.js'), ['fromWireFormatTNode', 'toWireFormatTNode', 'stringifyTNode', 'parseTNode', 'fromWireFormatTLeft', 'toWireFormatTLeft', 'stringifyTLeft', ...(profile.validation ? ['validateTNode'] : [])]);
+    const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/tree.model.generated.js'), ['fromWireFormatTNode', 'toWireFormatTNode', 'stringifyTNode', 'parseTNode', 'fromWireFormatTLeft', 'toWireFormatTLeft', 'stringifyTLeft', ...(profile.validation ? ['validateTNode'] : [])]);
 
     const nodeWire = { at: '2024-01-01T00:00:00.000Z', children: [{ at: '2024-01-02T00:00:00.000Z', children: [{ at: '2024-01-03T00:00:00.000Z', children: [] }] }] };
     const node = codecs.fromWireFormatTNode(nodeWire);
@@ -55,20 +54,19 @@ for (const [label, profile] of profiles) {
       assert.equal(codecs.validateTNode(invalid), false, 'validation reaches recursive children');
       assert.throws(() => codecs.fromWireFormatTNode({ at: '2024-01-01T00:00:00.000Z', children: [{ at: 5, children: [] }] }));
     }
-    const generated = fs.readFileSync(path.join(root, 'src/tree.model.generated.ts'), 'utf8');
+    const generated = fs.readFileSync(path.join(root, '.golem/models/src/tree.model.generated.ts'), 'utf8');
     assert.ok(generated.length < 400_000, `recursive models do not expand inline (${generated.length} bytes)`);
   });
 }
 
 const cycleSources = {
-  'chain.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TLinkBaseModel, TBagBaseModel, THolderBaseModel } from './chain.model.generated.js';
+  'chain.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TLink = IModel<{ name: string; child?: TLink }>;
 export type TBag = IModel<{ data: unknown }, { allowAny: true }>;
 export type THolder = IModel<{ link: TLink }>;
-export class Holder extends THolderBaseModel {}
-export class Link extends TLinkBaseModel {}
-export class Bag extends TBagBaseModel {}
+export class Holder extends model<THolder>() {}
+export class Link extends model<TLink>() {}
+export class Bag extends model<TBag>() {}
 `,
 };
 
@@ -99,7 +97,7 @@ for (const [label, profile] of profiles) {
       ['stringifyTBag', { data: cyclicData }], ['toWireFormatTBag', { data: cyclicData }],
       ['stringifyTBag', { data: cyclicList }], ['toWireFormatTBag', { data: cyclicList }],
     ];
-    const codecs = await loadFunctions(path.join(root, 'build/chain.model.generated.js'), cyclicInputs.map(([name]) => name));
+    const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/chain.model.generated.js'), cyclicInputs.map(([name]) => name));
     for (const [name, input] of cyclicInputs) {
       assert.throws(() => codecs[name](input), isSerializationError, `${name} throws a Serialization LibError on a cycle`);
     }
@@ -121,16 +119,14 @@ for (const [label, profile] of profiles) {
 }
 
 const crossFileSources = {
-  'chain.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TChainBaseModel } from './chain.model.generated.js';
+  'chain.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TChain = IModel<{ name: string; next?: TChain }>;
-export class Chain extends TChainBaseModel {}
+export class Chain extends model<TChain>() {}
 `,
-  'owner.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+  'owner.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TChain } from './chain.model.js';
-import { TOwnerBaseModel } from './owner.model.generated.js';
 export type TOwner = IModel<{ chain: TChain }>;
-export class Owner extends TOwnerBaseModel {}
+export class Owner extends model<TOwner>() {}
 `,
 };
 
@@ -143,7 +139,7 @@ for (const [label, profile] of profiles) {
     writeModelSources(sourceRoot, crossFileSources);
     writeModelGolemYaml(root, profile);
     await buildModelProject(root);
-    const owner = await loadFunctions(path.join(root, 'build/owner.model.generated.js'), ['stringifyTOwner', 'toWireFormatTOwner']);
+    const owner = await loadFunctions(path.join(root, 'build/__golem__/models/src/owner.model.generated.js'), ['stringifyTOwner', 'toWireFormatTOwner']);
 
     const chain: { name: string; next?: unknown } = { name: 'a' };
     chain.next = chain;
@@ -157,22 +153,19 @@ for (const [label, profile] of profiles) {
 }
 
 const chainedFileSources = {
-  'link.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TLinkBaseModel } from './link.model.generated.js';
+  'link.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TLink = IModel<{ name: string; next?: TLink }>;
-export class Link extends TLinkBaseModel {}
+export class Link extends model<TLink>() {}
 `,
-  'middle.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+  'middle.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TLink } from './link.model.js';
-import { TMiddleBaseModel } from './middle.model.generated.js';
 export type TMiddle = IModel<{ link: TLink }>;
-export class Middle extends TMiddleBaseModel {}
+export class Middle extends model<TMiddle>() {}
 `,
-  'top.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+  'top.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TMiddle } from './middle.model.js';
-import { TTopBaseModel } from './top.model.generated.js';
 export type TTop = IModel<{ middle: TMiddle }>;
-export class Top extends TTopBaseModel {}
+export class Top extends model<TTop>() {}
 `,
 };
 
@@ -182,7 +175,7 @@ test('a model two files away from a recursive model throws a Serialization LibEr
   writeModelSources(sourceRoot, chainedFileSources);
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
-  const top = await loadFunctions(path.join(root, 'build/top.model.generated.js'), ['stringifyTTop', 'toWireFormatTTop']);
+  const top = await loadFunctions(path.join(root, 'build/__golem__/models/src/top.model.generated.js'), ['stringifyTTop', 'toWireFormatTTop']);
 
   const link: { name: string; next?: unknown } = { name: 'a' };
   link.next = link;
@@ -247,13 +240,12 @@ for (const validation of [false, true]) {
 }
 
 const sdkHolderSources = {
-  'holder.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+  'holder.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Link, Money } from './sdk/types.js';
-import { TWalletBaseModel, TChainHolderBaseModel } from './holder.model.generated.js';
 export type TWallet = IModel<{ money: Money }>;
 export type TChainHolder = IModel<{ link: Link }>;
-export class Wallet extends TWalletBaseModel {}
-export class ChainHolder extends TChainHolderBaseModel {}
+export class Wallet extends model<TWallet>() {}
+export class ChainHolder extends model<TChainHolder>() {}
 `,
 };
 
@@ -275,12 +267,12 @@ test('a model that holds an SDK model walks for cycles only when that model is r
   writeModelSources(sourceRoot, sdkHolderSources);
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
-  const generated = fs.readFileSync(path.join(root, 'src/holder.model.generated.ts'), 'utf8');
+  const generated = fs.readFileSync(path.join(root, '.golem/models/src/holder.model.generated.ts'), 'utf8');
   const walkers = [...generated.matchAll(/^(?:export )?function (\w+)\([^)]*\)[^{]*\{\n(?:(?!^\}).*\n)*?\s+assertAcyclicEncodeInput\(/gm)].map(match => match[1]);
   assert.deepEqual(walkers.filter(name => name.endsWith('TWallet')), [], 'the wallet holds a Money model that never reaches itself');
   assert.ok(walkers.some(name => name.endsWith('TChainHolder')), 'the holder of a recursive Link walks for cycles before its validator');
 
-  const codecs = await loadFunctions(path.join(root, 'build/holder.model.generated.js'), ['stringifyTChainHolder', 'toWireFormatTChainHolder', 'stringifyTWallet']);
+  const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/holder.model.generated.js'), ['stringifyTChainHolder', 'toWireFormatTChainHolder', 'stringifyTWallet']);
   const link: { name: string; next?: unknown } = { name: 'a' };
   link.next = link;
   for (const encode of [codecs.stringifyTChainHolder, codecs.toWireFormatTChainHolder]) {
@@ -290,12 +282,11 @@ test('a model that holds an SDK model walks for cycles only when that model is r
 });
 
 const inlineUnionSources = {
-  'expr.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+  'expr.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Discriminator } from '@exprtlabs/golem/tags';
-import { TBranchBaseModel } from './expr.model.generated.js';
 export type TLeaf = IModel<{ kind: 'leaf'; value: string }>;
 export type TBranch = IModel<{ kind: 'branch'; children: ((TLeaf | TBranch) & Discriminator<'kind'>)[] }>;
-export class Branch extends TBranchBaseModel {}
+export class Branch extends model<TBranch>() {}
 `,
 };
 
@@ -305,7 +296,7 @@ test('a recursive inline discriminated union generates with validation on and ju
   writeModelSources(sourceRoot, inlineUnionSources);
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
-  const codecs = await loadFunctions(path.join(root, 'build/expr.model.generated.js'), ['validateTBranch', 'parseTBranch']);
+  const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/expr.model.generated.js'), ['validateTBranch', 'parseTBranch']);
   const tree = (value: unknown) => ({ kind: 'branch', children: [{ kind: 'branch', children: [{ kind: 'branch', children: [{ kind: 'leaf', value }] }] }] });
   assert.equal(codecs.validateTBranch(tree('a')), true);
   assert.deepEqual(json(codecs.parseTBranch(JSON.stringify(tree('a')))), tree('a'));
@@ -328,7 +319,7 @@ export type TBox = IModel<{ mixed: Mixed }>;
 `,
 };
 const aliasCodecNames = ['TShelf', 'TDoc'].flatMap((model) => ['fromWireFormat', 'toWireFormat', 'stringify', 'parse'].map((operation) => `${operation}${model}`));
-const loadAliasCodecs = (root: string, profile: GolemProfile) => loadFunctions(path.join(root, 'build/alias.model.generated.js'), [...aliasCodecNames, 'fromWireFormatTBox', 'toWireFormatTBox', 'stringifyTBox', ...(profile.validation ? ['validateTDoc'] : [])]);
+const loadAliasCodecs = (root: string, profile: GolemProfile) => loadFunctions(path.join(root, 'build/__golem__/models/src/alias.model.generated.js'), [...aliasCodecNames, 'fromWireFormatTBox', 'toWireFormatTBox', 'stringifyTBox', ...(profile.validation ? ['validateTDoc'] : [])]);
 const shelfWire = { item: ['a', ['b', ['c']], 'd'] };
 const docWire = {
   tree: ['root', [['left', []], ['right', [['leaf', []]]]]],
@@ -344,7 +335,7 @@ for (const [label, profile] of profiles) {
     // protects: T-221 a recursive type alias of any shape generates, validates and converts
     const { root } = await buildRecursiveProject(t, 'golem-recursive-alias-', aliasSources, profile);
     const codecs = await loadAliasCodecs(root, profile);
-    const generated = fs.readFileSync(path.join(root, 'src/alias.model.generated.ts'), 'utf8');
+    const generated = fs.readFileSync(path.join(root, '.golem/models/src/alias.model.generated.ts'), 'utf8');
 
     for (const [wire, name] of [[shelfWire, 'TShelf'], [docWire, 'TDoc']] as const) {
       const model = codecs[`fromWireFormat${name}`](wire);
@@ -354,7 +345,7 @@ for (const [label, profile] of profiles) {
       assert.deepEqual(json(codecs[`parse${name}`](JSON.stringify(wire))), wire, `${name} parses`);
     }
     if (profile.validation) {
-      const validators = 'build/generated/models/models.validators.generated.js';
+      const validators = 'build/__golem__/models/models.validators.generated.js';
       const jsonId = requireString(Object.keys(await importGeneratedModule(root, 'the validators module', validators)).find((name) => /^is_JsonValue_/.test(name)), 'the JsonValue validator').slice('is_'.length);
       const isJson = (await loadFunctions(path.join(root, validators), [`is_${jsonId}`]))[`is_${jsonId}`];
       const issuesOf = await loadValidator(path.join(root, validators), `validate_${jsonId}`);

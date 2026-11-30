@@ -28,6 +28,8 @@ export interface SequenceItems {
   readonly paths?: boolean;
   /** The conversion of one item, written against `value`. */
   readonly item: (descriptor: ModelTypeDescriptor, value: Code) => SequenceItem;
+  /** Optional module-scope hoisting for pure single-item callbacks, avoiding per-call closure allocations. */
+  readonly hoist?: (param: Code, body: Code) => Code;
 }
 
 /**
@@ -106,13 +108,15 @@ function arrayItems(item: ModelTypeDescriptor, value: Code, items: SequenceItems
     return { code: code`${rt.serde.stringifyJsonArray}(${value} as ArrayLike<unknown>, (${ITEM}) => ${arrowBody(converted.code)})`, unchanged: false };
   }
   if (sameCode(converted.code, ITEM)) return { code: value, unchanged: true };
+  const callback = converted.callee ?? (items.hoist ? items.hoist(ITEM, converted.code) : code`(${ITEM}) => (${converted.code})`);
   if (items.paths && converted.throws) {
     return {
-      code: code`${rt.conversion.convertModelItems}(${converted.callee ?? code`(${ITEM}) => (${converted.code})`}, ${asArray(value)})`,
+      code: code`${rt.conversion.convertModelItems}(${callback}, ${asArray(value)})`,
       unchanged: false,
     };
   }
-  return { code: code`(${value} as readonly unknown[]).map((${ITEM}) => ${arrowBody(converted.code)})`, unchanged: false };
+  const mapCallback = items.hoist ? (converted.callee ?? items.hoist(ITEM, converted.code)) : code`(${ITEM}) => ${arrowBody(converted.code)}`;
+  return { code: code`(${value} as readonly unknown[]).map(${mapCallback})`, unchanged: false };
 }
 
 /**
@@ -206,7 +210,7 @@ function tupleItems(descriptor: TupleConversionDescriptor, value: Code, items: S
     return {
       code: usesIndex
         ? code`${rt.conversion.convertModelTupleItems}((${usesTuple ? code`${params}, ${TUPLE}` : params}) => ${arrowBody(selected.code)}, ${array})`
-        : code`${rt.conversion.convertModelItems}(${selected.callee ?? code`(${ITEM}) => (${selected.code})`}, ${array})`,
+        : code`${rt.conversion.convertModelItems}(${selected.callee ?? (items.hoist ? items.hoist(ITEM, selected.code) : code`(${ITEM}) => (${selected.code})`)}, ${array})`,
       unchanged: false,
     };
   }

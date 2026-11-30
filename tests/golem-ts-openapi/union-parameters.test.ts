@@ -1,4 +1,3 @@
-// lane: typescript6 Checker guards: the rewrite scan reads the variants of a union parameter with the checker
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

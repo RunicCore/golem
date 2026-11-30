@@ -30,6 +30,7 @@ export { canonicalSchemaKey };
 export type { ConstraintSchemaValue, DiscriminatorValue, ImportedFunction, ModelConstraint, ModelTypeDescriptor, ModelTypeMetadata, UnionDiscriminator } from '../model-registry.js';
 export { GENERATED_MODEL_SCHEMA_REF_PREFIX, MODEL_CLASS_KEYWORD, MODEL_CODEC_IDS_KEY, MODEL_INSTANCE_KEYWORD, VALIDATION_KEYWORD };
 export { JSON_KINDS, SCHEMA_ARRAY_KEYWORDS, SCHEMA_MAP_KEYWORDS, SCHEMA_SINGLE_KEYWORDS, isDiscriminatorValue, jsonKindOf, type JsonKind } from '../json-vocabulary.js';
+export { KNOWN_FORMATS } from '../validation-formats.js';
 export { validationTagSchemaDescriptor } from './validation-tags.js';
 
 /** The wire form of a descriptor's serde, the deserialize parameter that TSerde attached: `wireDescriptor` in a descriptor read from source, `wire` in a generated one. */
@@ -817,20 +818,25 @@ function constraintEntries(
   }
 }
 
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === '__proto__') Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  else target[key] = value;
+}
+
 function mergeMapKeyword(
   target: Record<string, unknown>,
   keyword: string,
   value: unknown,
 ): boolean {
   if (!isRecord(value)) return false;
-  const existing = target[keyword];
+  const existing = Object.hasOwn(target, keyword) ? target[keyword] : undefined;
   if (existing !== undefined && !isRecord(existing)) return false;
   const merged: Record<string, unknown> = isRecord(existing) ? { ...existing } : {};
   for (const name of Object.keys(value).sort()) {
-    if (merged[name] !== undefined && canonicalSchemaKey(merged[name]) !== canonicalSchemaKey(value[name])) return false;
-    merged[name] = value[name];
+    if (Object.hasOwn(merged, name) && merged[name] !== undefined && canonicalSchemaKey(merged[name]) !== canonicalSchemaKey(value[name])) return false;
+    setOwn(merged, name, value[name]);
   }
-  target[keyword] = merged;
+  setOwn(target, keyword, merged);
   return true;
 }
 
@@ -887,8 +893,8 @@ function assembleConstraintSchemaInternal(
       if (keyword === 'patternProperties' || keyword === 'dependentRequired' || keyword === 'dependentSchemas') {
         if (mergeMapKeyword(direct, keyword, value)) continue;
       }
-      if (direct[keyword] === undefined) {
-        direct[keyword] = value;
+      if (!Object.hasOwn(direct, keyword) || direct[keyword] === undefined) {
+        setOwn(direct, keyword, value);
       } else if (canonicalSchemaKey(direct[keyword]) !== canonicalSchemaKey(value)) {
         conflicts.push({ [keyword]: value });
       }
@@ -947,25 +953,25 @@ function mergeContextualSchema(
   if (Object.hasOwn(constraints, 'allOf')) return undefined;
   const result: Record<string, unknown> = { ...base };
   for (const [keyword, value] of Object.entries(constraints)) {
-    const existing = result[keyword];
+    const existing = Object.hasOwn(result, keyword) ? result[keyword] : undefined;
     if (existing === undefined) {
-      result[keyword] = value;
+      setOwn(result, keyword, value);
       continue;
     }
     if (canonicalSchemaKey(existing) === canonicalSchemaKey(value)) continue;
     if (keyword === 'type' || !structural) return undefined;
     if (lowerBoundKeywords.has(keyword)
       && typeof existing === 'number' && typeof value === 'number') {
-      result[keyword] = Math.max(existing, value);
+      setOwn(result, keyword, Math.max(existing, value));
       continue;
     }
     if (upperBoundKeywords.has(keyword)
       && typeof existing === 'number' && typeof value === 'number') {
-      result[keyword] = Math.min(existing, value);
+      setOwn(result, keyword, Math.min(existing, value));
       continue;
     }
     if (schemaValuedKeywords.has(keyword)) {
-      result[keyword] = mergeSchemaValues(existing, value);
+      setOwn(result, keyword, mergeSchemaValues(existing, value));
       continue;
     }
     return undefined;

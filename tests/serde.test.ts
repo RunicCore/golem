@@ -19,7 +19,7 @@ import * as registry from '../packages/golem/src/object-codec.js';
 import { registerIModelClass, requireObjectCodec } from '@exprtlabs/golem/internal/model-runtime';
 import { validate as publicValidate } from '@exprtlabs/golem/validation';
 import { IssueRepresentation, IssueSource, LibError, LibErrorKind } from '@exprtlabs/golem/errors';
-import { generatedCodecId } from './support/consumer.js';
+import { generatedCodecId, generatedCodecIdFromRoot } from './support/consumer.js';
 import { validationFailure } from './support/validation-failure.js';
 import type { GolemProfile } from '@exprtlabs/golem/generator-api';
 
@@ -50,7 +50,7 @@ test('IObject stringify/parse compose nested Money by call; invalid JSON fails b
   fs.writeFileSync(path.join(root, 'src/narrow.ts'), readFixture("models/serde/validate-t-type-predicate-narrows-to-iobject-fields-for-imodel-and-iobject/narrow.ts"));
   await compile(root);
   const { Payment } = await loadModelClasses(path.join(root, 'build/money.model.js'), ['Payment']);
-  const codecs = await loadFunctions(path.join(root, 'build/money.model.generated.js'), ['stringifyTPayment', 'parseTPayment', 'parseTMoney', 'validateTPayment', 'fromWireFormatTPayment', 'toWireFormatTPayment']);
+  const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/money.model.generated.js'), ['stringifyTPayment', 'parseTPayment', 'parseTMoney', 'validateTPayment', 'fromWireFormatTPayment', 'toWireFormatTPayment']);
   const wire = { id: '1', amount: { currency: 'USD', value: '12.50' }, note: 'ok' };
   const text = codecs.stringifyTPayment(wire, { validate: false });
   assert.equal(text, '{"id":"1","amount":{"currency":"USD","value":"12.50"},"note":"ok"}');
@@ -131,7 +131,7 @@ test('IObject TSerde stringify/parse convert declared fields in one pass', async
   writeModelGolemYaml(root, { validation: true });
   await compile(root);
   const deserializeCalls = await loadCounter(path.join(root, 'build/codecs.js'), 'deserializeCalls');
-  const codecs = await loadFunctions(path.join(root, 'build/permission.model.generated.js'), ['stringifyTPermissionInput', 'parseTPermissionInput', 'stringifyTPermissionModel', 'parseTPermissionModel', 'toWireFormatTPermissionInput', 'fromWireFormatTPermissionInput', 'validateTPermissionInput']);
+  const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/permission.model.generated.js'), ['stringifyTPermissionInput', 'parseTPermissionInput', 'stringifyTPermissionModel', 'parseTPermissionModel', 'toWireFormatTPermissionInput', 'fromWireFormatTPermissionInput', 'validateTPermissionInput']);
   const { Permission } = await loadModelClasses(path.join(root, 'build/permission.model.js'), ['Permission']);
   assert.equal(codecs.stringifyTPermissionInput({ permissions: 5 }), '{"permissions":"0x5"}');
   const parsed = requireRecord(codecs.parseTPermissionInput('{"permissions":"0x5"}'), 'parsed');
@@ -186,7 +186,7 @@ test('same-type TSerde emits one validator and global validation false rejects {
   fs.writeFileSync(path.join(sourceRoot, 'label.model.ts'), readFixture("models/serde/same-type-tserde-emits-one-validator-and-global-validation-false-rejects-va/label.model.ts"));
   writeModelGolemYaml(identityRoot, { validation: true });
   await compile(identityRoot);
-  const codecs = await loadFunctions(path.join(identityRoot, 'build/label.model.generated.js'), ['stringifyTLabel', 'parseTLabel']);
+  const codecs = await loadFunctions(path.join(identityRoot, 'build/__golem__/models/src/label.model.generated.js'), ['stringifyTLabel', 'parseTLabel']);
   assert.equal(codecs.stringifyTLabel({ name: 'ok' }), '{"name":"ok"}');
   assert.equal(requireRecord(codecs.parseTLabel('{"name":"ok"}'), 'label').name, 'ok');
   assert.throws(
@@ -198,7 +198,7 @@ test('same-type TSerde emits one validator and global validation false rejects {
 
   const { root } = fixture(t, { validation: false });
   await compile(root);
-  const off = await loadFunctions(path.join(root, 'build/money.model.generated.js'), ['stringifyTPayment', 'parseTPayment']);
+  const off = await loadFunctions(path.join(root, 'build/__golem__/models/src/money.model.generated.js'), ['stringifyTPayment', 'parseTPayment']);
   const trusted = off.stringifyTPayment(
     { id: '1', amount: { currency: 'USD', value: '1' }, note: 'x' },
     { validate: false },
@@ -225,12 +225,12 @@ test('nested class-typed IModel fields construct; type-only parse fills like IOb
   const { root } = fixture(t, { validation: false });
   fs.writeFileSync(path.join(root, 'src/money.model.ts'), readFixture("models/serde/nested-class-typed-imodel-fields-construct-type-only-parse-fills-like-iobjec/money.model.ts"));
   await compile(root);
-  const generated = fs.readFileSync(path.join(root, 'src/money.model.generated.ts'), 'utf8');
+  const generated = fs.readFileSync(path.join(root, '.golem/models/src/money.model.generated.ts'), 'utf8');
   const pointId = generatedCodecId(generated, 'TPoint3D');
   const { registerIModelClass } = await import('@exprtlabs/golem/internal/model-runtime');
   const { Point3D } = await loadModelClasses(path.join(root, 'build/money.model.js'), ['Point3D']);
   registerIModelClass(pointId, Point3D);
-  const codecs = await loadFunctions(path.join(root, 'build/money.model.generated.js'), ['parseTObjectTypeField', 'fromWireFormatTObjectClassField']);
+  const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/money.model.generated.js'), ['parseTObjectTypeField', 'fromWireFormatTObjectClassField']);
   const wire = '{"id":"1","scale":{"x":1,"y":2,"z":3}}';
   const typedScale = requireRecord(scaleOf(codecs.parseTObjectTypeField(wire, { validate: false })), 'scale');
   assert.equal(Object.getPrototypeOf(typedScale), Object.prototype);
@@ -243,9 +243,10 @@ test('type-only IModel parse fills nested models from the generated base', async
   const { root } = fixture(t, { validation: false });
   fs.writeFileSync(path.join(root, 'src/money.model.ts'), readFixture("models/serde/type-only-imodel-parse-fills-nested-models-from-the-generated-base/money.model.ts"));
   await compile(root);
-  const generated = path.join(root, 'build/money.model.generated.js');
-  const { TIsolatedPointBaseModel } = await loadModelClasses(generated, ['TIsolatedPointBaseModel']);
+  const generated = path.join(root, 'build/__golem__/models/src/money.model.generated.js');
   const codecs = await loadFunctions(generated, ['parseTObjectClassField', 'fromWireFormatTObjectClassField']);
+  const { modelBase } = await import('@exprtlabs/golem/internal/model-runtime');
+  const TIsolatedPointBaseModel = modelBase(generatedCodecIdFromRoot(root, 'TIsolatedPoint'));
   const parsedScale = scaleOf(codecs.parseTObjectClassField('{"id":"1","scale":{"x":1,"y":2,"z":3}}', { validate: false }));
   assert.ok(parsedScale instanceof TIsolatedPointBaseModel);
   assert.equal(Reflect.get(parsedScale, 'x'), 1);
@@ -260,7 +261,7 @@ test('toWireFormat encodes nullable nested IModel fields to plain objects, not c
   const { root } = fixture(t);
   fs.writeFileSync(path.join(root, 'src/money.model.ts'), readFixture("models/serde/towireformat-encodes-nullable-nested-imodel-fields-to-plain-objects-not-clas/money.model.ts"));
   await compile(root);
-  const codecs = await loadFunctions(path.join(root, 'build/money.model.generated.js'), ['fromWireFormatTCustomer', 'toWireFormatTCustomer']);
+  const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/money.model.generated.js'), ['fromWireFormatTCustomer', 'toWireFormatTCustomer']);
   const present = { id: 101, account: { id: 601, code: 'customer-account-601' } };
   const missing = { id: 101, account: null };
   const presentModel = codecs.fromWireFormatTCustomer(present, { validate: false });
@@ -276,7 +277,7 @@ test('fromWireFormat copies identity arrays and tuples instead of aliasing the i
   const { root } = fixture(t, { validation: false });
   fs.writeFileSync(path.join(root, 'src/money.model.ts'), readFixture("models/serde/fromwireformat-copies-identity-arrays-and-tuples-without-aliasing-input/money.model.ts"));
   await compile(root);
-  const codecs = await loadFunctions(path.join(root, 'build/money.model.generated.js'), ['fromWireFormatTMember', 'toWireFormatTMember']);
+  const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/money.model.generated.js'), ['fromWireFormatTMember', 'toWireFormatTMember']);
   const wire = { id: 1, emails: ['a@example.com', 'b@example.com'], ip: [127, 0, 0, 1] as [number, number, number, number] };
   const model = requireRecord(codecs.fromWireFormatTMember(wire, { validate: false }), 'model');
   assert.notEqual(model.emails, wire.emails);

@@ -77,7 +77,7 @@ test('generated model names are scoped to their companion modules', (t) => {
   });
   const result = generate({ root, profile: { validation: false } });
   assert.equal(result.artifacts.length, 3);
-  assert.equal(result.artifacts.filter((artifact) => artifact.content.includes('export abstract class TItemBaseModel')).length, 2);
+  assert.equal(result.artifacts.filter((artifact) => artifact.content.includes('registerModelBase(')).length, 2);
   assert.equal(result.artifacts.some((artifact) => artifact.content.includes('first')), true);
   assert.equal(result.artifacts.some((artifact) => artifact.content.includes('second')), true);
   const keys = result.artifacts.find((artifact) => artifact.path.endsWith('codec-keys.json'))?.content ?? '';
@@ -90,14 +90,15 @@ test('generated model names are scoped to their companion modules', (t) => {
 
 test('same-file aliases that differ only by the T prefix generate two separate models', async () => {
   const { root } = await trustedProject();
-  const built = await importGeneratedModule(root, 'the payment companion', 'build/payment.model.generated.js');
-  assert.deepEqual(Object.keys(built).filter((name) => name.endsWith('BaseModel')).sort(), ['PaymentBaseModel', 'TPaymentBaseModel']);
   // The codec ids are core's own record, which no job's inventory lists.
   const keys = fs.readFileSync(path.join(root, '.golem/codec-keys.json'), 'utf8');
   const tId = keys.match(/payment\.model\.ts#TPayment": "([^"]+)"/)?.[1];
   const id = keys.match(/payment\.model\.ts#Payment": "([^"]+)"/)?.[1];
   assert.match(tId ?? '', /^TPayment_[0-9a-f]{8}$/);
   assert.match(id ?? '', /^Payment_[0-9a-f]{8}$/);
+  const companion = fs.readFileSync(path.join(root, '.golem/models/src/payment.model.generated.ts'), 'utf8');
+  assert.ok(companion.includes(`registerModelBase("${tId}"`), 'registers TPayment model base');
+  assert.ok(companion.includes(`registerModelBase("${id}"`), 'registers Payment model base');
 });
 
 test('automatic empty discovery returns an empty expected artifact set', (t) => {
@@ -151,8 +152,8 @@ test('public generation compiles and executes conversion and rest tuple behavior
 test('re-exported IModel and IObject symbols preserve class versus plain-object generation', async () => {
   const { root, sourceRoot } = await trustedProject();
   const sourceFile = path.join(sourceRoot, 'provenance.model.ts');
-  const built = await importGeneratedModule(root, 'the provenance companion', 'build/provenance.model.generated.js');
-  assert.deepEqual(Object.keys(built).filter((name) => name.endsWith('BaseModel')), ['TProvenanceBaseModel'], 'only the IModel alias gets a class');
+  const companion = fs.readFileSync(path.join(root, '.golem/models/src/provenance.model.generated.ts'), 'utf8');
+  assert.equal((companion.match(/registerModelBase\(/g) ?? []).length, 1, 'only the IModel alias registers a model base');
   {
     using program = ts.createProgramFromSources({ root, sources: [sourceFile] });
     const aliases = program.getSourceFile(sourceFile)?.statements.filter(ts.isTypeAliasDeclaration) ?? [];
@@ -217,5 +218,5 @@ export type TItem = IModel<{ count: number & TValidation<typeof isEven> }>;
   assert.ok(validators, 'the validators file is written');
   assert.ok(runRewritten(validators.content).imports.some((specifier) => specifier.endsWith('rules.js')), 'the validators module imports the user function');
   const companion = result.artifacts.find(artifact => artifact.path.endsWith('item.model.generated.ts'));
-  assert.deepEqual(runRewritten(companion?.content).imports.filter((specifier) => specifier.includes('validators') || specifier.endsWith('rules.js')), ['./generated/models/models.validators.generated.js'], 'the companion reaches the user function only through the validators module');
+  assert.deepEqual(runRewritten(companion?.content).imports.filter((specifier) => specifier.includes('validators') || specifier.endsWith('rules.js')), ['../models.validators.generated.js'], 'the companion reaches the user function only through the validators module');
 });

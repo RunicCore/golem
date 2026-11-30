@@ -132,22 +132,19 @@ test('generated decoding preserves the constructor and initializer boundaries', 
 
 test('nested local models decode through the local converter of the nested model', async (t) => {
   const value = fixture(t);
-  writeFileSync(path.join(value.sourceRoot, 'team.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
-import { TMemberBaseModel, TStampBaseModel, TTeamBaseModel } from './team.model.generated.js';
+  writeFileSync(path.join(value.sourceRoot, 'team.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TStamp = IModel<{ time: number }>;
-export class Stamp extends TStampBaseModel {}
+export class Stamp extends model<TStamp>() {}
 export type TMember = IModel<{ name: string; joined: Stamp }>;
-export class Member extends TMemberBaseModel {}
+export class Member extends model<TMember>() {}
 export type TTeam = IModel<{ lead: Member; members: Member[] }>;
-export class Team extends TTeamBaseModel {}
+export class Team extends model<TTeam>() {}
 `);
   writeModelGolemYaml(value.root, { validation: false });
   await buildModelProject(value.root);
   const spy = await spyOnBuild(value.root, { '@exprtlabs/golem/internal/model-runtime': ['decodeCheckedInput', 'decodeDetachedInput'] });
   try {
-    const { Team } = await loadModelClasses(path.join(value.root, 'build/team.model.js'), ['Team']);
-    // Nested values are the generated classes; a model file's own subclasses aren't visible to its companion.
-    const { TMemberBaseModel: Member, TStampBaseModel: Stamp } = await loadModelClasses(path.join(value.root, 'build/team.model.generated.js'), ['TMemberBaseModel', 'TStampBaseModel']);
+    const { Team, Member, Stamp } = await loadModelClasses(path.join(value.root, 'build/team.model.js'), ['Team', 'Member', 'Stamp']);
     const { requireObjectCodec } = await import('@exprtlabs/golem/internal/model-runtime');
     const input = { lead: { name: 'Ada', joined: { time: 1 } }, members: [{ name: 'Lin', joined: { time: 2 } }] };
     const codec = requireObjectCodec<InstanceType<typeof Team>>(generatedCodecIdFromRoot(value.root, 'TTeam'));
@@ -181,10 +178,9 @@ export class Team extends TTeamBaseModel {}
 /** A built project of the model `TNote` (`title`, optional `body`, `pinned`) and its class `Note`, without validation. */
 async function buildNote(t: TestContext): Promise<ReturnType<typeof fixture>> {
   const value = fixture(t);
-  writeFileSync(path.join(value.sourceRoot, 'note.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
-import { TNoteBaseModel } from './note.model.generated.js';
+  writeFileSync(path.join(value.sourceRoot, 'note.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TNote = IModel<{ title: string; body?: string; pinned: boolean }>;
-export class Note extends TNoteBaseModel {}
+export class Note extends model<TNote>() {}
 `);
   writeModelGolemYaml(value.root, { validation: false });
   await buildModelProject(value.root);
@@ -222,14 +218,13 @@ test('the encoded object keeps fast properties when a middle field is absent', {
 test('a map whose values need no conversion is written by the native JSON writer, and a map of dates still converts', async (t) => {
   // protects: T-202 a zero-field map of plain values stringifies with JSON.stringify, not the per-key extras loop
   const value = fixture(t);
-  writeFileSync(path.join(value.sourceRoot, 'maps.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
-import { TDirectoryBaseModel, TShelfBaseModel, TStampsBaseModel } from './maps.model.generated.js';
+  writeFileSync(path.join(value.sourceRoot, 'maps.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TDirectory = IModel<{ [key: string]: string }>;
 export type TShelf = IModel<{ id: string; names: { [key: string]: string } }>;
 export type TStamps = IModel<{ [key: string]: Date }>;
-export class Directory extends TDirectoryBaseModel {}
-export class Shelf extends TShelfBaseModel {}
-export class Stamps extends TStampsBaseModel {}
+export class Directory extends model<TDirectory>() {}
+export class Shelf extends model<TShelf>() {}
+export class Stamps extends model<TStamps>() {}
 `);
   writeModelGolemYaml(value.root, { validation: false });
   await buildModelProject(value.root);
@@ -237,7 +232,7 @@ export class Stamps extends TStampsBaseModel {}
     '@exprtlabs/golem/serde': ['stringifyJsonScalar', 'stringifyJsonString', 'stringifyJsonNumber', 'stringifyJsonBoolean', 'stringifyJsonArray'],
   });
   try {
-    const codecs = await loadFunctions(path.join(value.root, 'build/maps.model.generated.js'), ['stringifyTDirectory', 'toWireFormatTDirectory', 'stringifyTShelf', 'stringifyTStamps', 'toWireFormatTStamps']);
+    const codecs = await loadFunctions(path.join(value.root, 'build/__golem__/models/src/maps.model.generated.js'), ['stringifyTDirectory', 'toWireFormatTDirectory', 'stringifyTShelf', 'stringifyTStamps', 'toWireFormatTStamps']);
     const { Directory } = await loadModelClasses(path.join(value.root, 'build/maps.model.js'), ['Directory']);
     const names = { zeta: 'z', alpha: 'a', 2: 'two', 1: 'one', skipped: undefined, empty: '' };
     const instance = Object.assign(new Directory(), names);
@@ -259,16 +254,15 @@ export class Stamps extends TStampsBaseModel {}
 test('a map of numbers throws on a non-finite value with validation off, as a number field does', async (t) => {
   // protects: T-212 a non-finite number in a plain map is a Serialization LibError, not null (found in T-202)
   const value = fixture(t);
-  writeFileSync(path.join(value.sourceRoot, 'counts.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
-import { TCountsBaseModel, TSeriesBaseModel } from './counts.model.generated.js';
+  writeFileSync(path.join(value.sourceRoot, 'counts.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TCounts = IModel<{ [key: string]: number }>;
 export type TSeries = IModel<{ [key: string]: number[] }>;
-export class Counts extends TCountsBaseModel {}
-export class Series extends TSeriesBaseModel {}
+export class Counts extends model<TCounts>() {}
+export class Series extends model<TSeries>() {}
 `);
   writeModelGolemYaml(value.root, { validation: false });
   await buildModelProject(value.root);
-  const codecs = await loadFunctions(path.join(value.root, 'build/counts.model.generated.js'), ['stringifyTCounts', 'stringifyTSeries']);
+  const codecs = await loadFunctions(path.join(value.root, 'build/__golem__/models/src/counts.model.generated.js'), ['stringifyTCounts', 'stringifyTSeries']);
   const isSerializationError = (error: unknown): boolean => error instanceof LibError && error.kind === LibErrorKind.Serialization;
   assert.equal(codecs.stringifyTCounts({ a: 1, b: -0.5 }), '{"a":1,"b":-0.5}');
   assert.throws(() => codecs.stringifyTCounts({ a: NaN }), isSerializationError);
@@ -278,14 +272,13 @@ export class Series extends TSeriesBaseModel {}
 test('a map of numbers whose class has a toJSON that stringifies itself writes its own entries and does not overflow the stack', async (t) => {
   // protects: T-262 the native JSON writer calls toJSON, which the per-entry writer never did
   const value = fixture(t);
-  writeFileSync(path.join(value.sourceRoot, 'counts.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
-import { TCountsBaseModel } from './counts.model.generated.js';
+  writeFileSync(path.join(value.sourceRoot, 'counts.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TCounts = IModel<{ [key: string]: number }>;
-export class Counts extends TCountsBaseModel {}
+export class Counts extends model<TCounts>() {}
 `);
   writeModelGolemYaml(value.root, { validation: false });
   await buildModelProject(value.root);
-  const codecs = await loadFunctions(path.join(value.root, 'build/counts.model.generated.js'), ['stringifyTCounts']);
+  const codecs = await loadFunctions(path.join(value.root, 'build/__golem__/models/src/counts.model.generated.js'), ['stringifyTCounts']);
   class Tally {
     a = 1;
     b = 2;

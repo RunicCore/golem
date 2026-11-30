@@ -93,13 +93,12 @@ test('a golem-model companion with validation off imports its runtime from the m
   // protects: T-653 a model-only app does not load the OpenAPI client runtime or its validation
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-model-entries-', name: null, linkWorkspaceNodeModules: true });
   writeModelSources(sourceRoot, {
-    'item.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TItemBaseModel } from './item.model.generated.js';
+    'item.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TItem = IModel<{ id: string; name: string }>;
-export class Item extends TItemBaseModel {}
+export class Item extends model<TItem>() {}
 `,
   });
   const imported = new Set(generate({ root, profile: { validation: false } }).artifacts
     .flatMap(({ content }) => [...content.matchAll(/^import [^;]*? from '(@exprtlabs\/golem\/[^']+)'/gm)].map(match => match[1]!)));
-  assert.deepEqual([...imported].sort(), ['@exprtlabs/golem/internal/model-runtime', '@exprtlabs/golem/model', '@exprtlabs/golem/serde']);
+  assert.deepEqual([...imported].sort(), ['@exprtlabs/golem/internal/model-runtime', '@exprtlabs/golem/serde']);
 });

@@ -1,18 +1,17 @@
-import type { IModel } from '@exprtlabs/golem/model';
-import { TParentBaseModel, type TParentFields } from './parent.model.generated.js';
+import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 import { Child } from './child.model.js';
 import type { TChild } from './child.model.js';
 import type { TSerde } from '@exprtlabs/golem/tags';
 import { encodeOptional, decodeOptional } from './optional-codec.js';
 export type TParent = IModel<{ child: TChild; note?: string; code?: string & TSerde<typeof encodeOptional, typeof decodeOptional>; label: string; __serdeAccessorProbe?: string }>;
-export class Parent extends TParentBaseModel {
+export class Parent extends model<TParent>() {
   public static constructed = 0;
   public static setterCalls = 0;
   public static sawChildInstance = false;
   public static sawExtra = false;
   public static sawExtraValue: unknown;
   public static initializerPrototype: object | null = null;
-  constructor(values: Partial<TParentFields> = {}) {
+  constructor(values: Partial<ModelInit<TParent>> = {}) {
     Parent.sawChildInstance = values.child instanceof Child;
     Parent.sawExtra = Object.hasOwn(values, "extra");
     Parent.sawExtraValue = (values as Record<string, unknown>).extra;

@@ -2,11 +2,9 @@ import { identifier, tsSource, type SourceFragment } from '../../source-template
 
 export function accountModelWithField({ field }: { readonly field: 'done' | 'complete' }): SourceFragment {
   const fieldName = identifier(field);
-  return tsSource`import type { IModel } from '@exprtlabs/golem/model';
-import { TAccountBaseModel, type TAccountFields } from './account.model.generated.js';
+  return tsSource`import { model, type IModel } from '@exprtlabs/golem/model';
 export type TAccount = IModel<{ id: string; ${fieldName}: boolean }>;
-export class Account extends TAccountBaseModel {
-  constructor(values: Partial<TAccountFields> = {}) { super(values); }
+export class Account extends model<TAccount>() {
   public readsField(): boolean { return this.${fieldName}; }
 }`;
 }

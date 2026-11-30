@@ -9,13 +9,20 @@ import { instantiateRuntime, emitCodecRuntimeText } from './emitted-runtime.js';
 import { compileValidationPlanBinding } from './support/compiled-validators.js';
 import { DATE_FIELD, DATE_SERDE } from './support/date-field.js';
 
-/** A parent that nests a model with a date, so the wire differs from the model and validation is on. */
+if (!DATE_FIELD.serde) throw new Error('DATE_FIELD must define serde');
+/** A custom-id serde field whose wire form still requires post-encode wire-only validation (unlike provably valid built-in Date). */
+const CUSTOM_DATE_FIELD: ModelTypeDescriptor = {
+  ...DATE_FIELD,
+  serde: { ...DATE_FIELD.serde, id: 'test-custom#date' },
+};
+
+/** A parent that nests a model with a custom serde, so the wire differs from the model and requires wire-only validation. */
 function paymentGraph(): ReturnType<typeof createSchemaGraph> {
   const money: ModelTypeDescriptor = {
     kind: 'object',
     properties: {
       currency: { kind: 'string' },
-      at: DATE_FIELD,
+      at: CUSTOM_DATE_FIELD,
       tags: { kind: 'array', item: { kind: 'string' } },
     },
     required: ['currency', 'at', 'tags'],
@@ -107,7 +114,7 @@ test('a nested call to a model of the same module runs unvalidated inside the on
   // protects: T-363 a nested model call inside one outer check runs no validator of its own
   const { runtime, calls } = await countedPaymentRuntime();
   // The trusted path reaches the nested Money through its own core, which neither validates nor takes options.
-  assert.doesNotThrow(() => runtime.stringifyPayment({ ...value, id: 7 }, { validate: false }));
+  assert.doesNotThrow(() => runtime.stringifyPayment({ ...value, extra: 7 }, { validate: false }));
   assert.deepEqual(runtime.toWireFormatPayment({ ...value, id: 7 }, { validate: false }), { ...wire, id: 7 });
   assert.equal(calls.size, 0);
   assert.equal(runtime.stringifyPayment(value), JSON.stringify(wire));

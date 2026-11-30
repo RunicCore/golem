@@ -1,10 +1,6 @@
-import type { IModel, IObject } from '@exprtlabs/golem/model';
+import { model, type IModel, type IObject, type ModelInit } from '@exprtlabs/golem/model';
 import type { AdditionalProperties, Discriminator, PatternProperties, TSerde } from '@exprtlabs/golem/tags';
 import { decodePrice, decodeUnits, encodePrice, encodeUnits, type Price } from './units.js';
-import {
-  TCardBaseModel, TCatModelBaseModel, TLedgerBaseModel, TPetHolderBaseModel, TPatternLedgerBaseModel, TRegistryBaseModel, TShelfBaseModel, TStrayModelBaseModel, TTaggedBaseModel, TTaggedOpenBaseModel, TTallyBaseModel, TTreeBaseModel,
-  type TCardFields, type TCatModelFields, type TLedgerFields, type TPetHolderFields, type TPatternLedgerFields, type TRegistryFields, type TShelfFields, type TStrayModelFields, type TTaggedFields, type TTaggedOpenFields, type TTallyFields, type TTreeFields,
-} from './strip.model.generated.js';
 
 type Cat = { kind: 'cat'; lives: number };
 type Dog = { kind: 'dog'; barks: boolean };
@@ -61,39 +57,39 @@ export type TRegistry = IModel<{ [key: string]: TItem }>;
 /** A model that is open and also declares a pattern whose value is a closed object. */
 export type TPatternLedger = IModel<{ id: string } & PatternProperties<{ '^x_': TItem }> & AdditionalProperties<unknown>>;
 
-export class Card extends TCardBaseModel {
-  constructor(values: Partial<TCardFields> = {}) { super(values); }
+export class Card extends model<TCard>() {
+  constructor(values: Partial<ModelInit<TCard>> = {}) { super(values); }
 }
-export class Shelf extends TShelfBaseModel {
-  constructor(values: Partial<TShelfFields> = {}) { super(values); }
+export class Shelf extends model<TShelf>() {
+  constructor(values: Partial<ModelInit<TShelf>> = {}) { super(values); }
 }
-export class PetHolder extends TPetHolderBaseModel {
-  constructor(values: Partial<TPetHolderFields> = {}) { super(values); }
+export class PetHolder extends model<TPetHolder>() {
+  constructor(values: Partial<ModelInit<TPetHolder>> = {}) { super(values); }
 }
-export class Tree extends TTreeBaseModel {
-  constructor(values: Partial<TTreeFields> = {}) { super(values); }
+export class Tree extends model<TTree>() {
+  constructor(values: Partial<ModelInit<TTree>> = {}) { super(values); }
 }
-export class Tally extends TTallyBaseModel {
-  constructor(values: Partial<TTallyFields> = {}) { super(values); }
+export class Tally extends model<TTally>() {
+  constructor(values: Partial<ModelInit<TTally>> = {}) { super(values); }
 }
-export class Ledger extends TLedgerBaseModel {
-  constructor(values: Partial<TLedgerFields> = {}) { super(values); }
+export class Ledger extends model<TLedger>() {
+  constructor(values: Partial<ModelInit<TLedger>> = {}) { super(values); }
 }
-export class Registry extends TRegistryBaseModel {
-  constructor(values: Partial<TRegistryFields> = {}) { super(values); }
+export class Registry extends model<TRegistry>() {
+  constructor(values: Partial<ModelInit<TRegistry>> = {}) { super(values); }
 }
-export class PatternLedger extends TPatternLedgerBaseModel {
-  constructor(values: Partial<TPatternLedgerFields> = {}) { super(values); }
+export class PatternLedger extends model<TPatternLedger>() {
+  constructor(values: Partial<ModelInit<TPatternLedger>> = {}) { super(values); }
 }
-export class Tagged extends TTaggedBaseModel {
-  constructor(values: Partial<TTaggedFields> = {}) { super(values); }
+export class Tagged extends model<TTagged>() {
+  constructor(values: Partial<ModelInit<TTagged>> = {}) { super(values); }
 }
-export class TaggedOpen extends TTaggedOpenBaseModel {
-  constructor(values: Partial<TTaggedOpenFields> = {}) { super(values); }
+export class TaggedOpen extends model<TTaggedOpen>() {
+  constructor(values: Partial<ModelInit<TTaggedOpen>> = {}) { super(values); }
 }
-export class CatModel extends TCatModelBaseModel {
-  constructor(values: Partial<TCatModelFields> = {}) { super(values); }
+export class CatModel extends model<TCatModel>() {
+  constructor(values: Partial<ModelInit<TCatModel>> = {}) { super(values); }
 }
-export class StrayModel extends TStrayModelBaseModel {
-  constructor(values: Partial<TStrayModelFields> = {}) { super(values); }
+export class StrayModel extends model<TStrayModel>() {
+  constructor(values: Partial<ModelInit<TStrayModel>> = {}) { super(values); }
 }

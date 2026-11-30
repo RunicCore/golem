@@ -1,5 +1,5 @@
 // #region collection-tags
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type {
   Contains,
   Format,
@@ -7,7 +7,6 @@ import type {
   DependentRequired,
 } from '@exprtlabs/golem/tags';
 import { validateInstance } from '@exprtlabs/golem/validation';
-import { TSubscriptionBaseModel } from './collection-tags.model.generated.js';
 
 type WatcherEmail = string & Format<'email'>;
 type Watchers = string[] & Contains<WatcherEmail> & MinContains<1>;
@@ -21,7 +20,7 @@ export type TSubscription = IModel<{
   watchers: Watchers;
   dates: DueDates;
 }>;
-export class Subscription extends TSubscriptionBaseModel {}
+export class Subscription extends model<TSubscription>() {}
 
 export async function checkSubscription(): Promise<[boolean, boolean]> {
   const accepted = {

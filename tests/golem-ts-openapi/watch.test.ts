@@ -1,4 +1,3 @@
-// lane: typescript6 Checker guards: the controller generator and the rewrite code it uses run the checker in this process
 import { readFixture } from '../fixture-project.js';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -86,7 +85,7 @@ function fixture(t: TestContext): RealFixture {
     controller,
     document: path.join(root, 'generated/openapi.json'),
     sdkClient: path.join(root, 'sdk/client.ts'),
-    modelCompanion: path.join(root, 'src/cart.model.generated.ts'),
+    modelCompanion: path.join(root, '.golem/models/src/cart.model.generated.ts'),
   };
 }
 
@@ -138,14 +137,14 @@ test('real Nest watch follows helper dependencies through OpenAPI, SDK, and mode
     );
     const initialSuccesses = successCount(watch.stdout);
     const initialModel = fs.readFileSync(fixtureData.modelCompanion, 'utf8');
-    assert.match(initialModel, /route: "items"/);
+    assert.match(initialModel, /\\?"items\\?"/);
 
     fs.writeFileSync(fixtureData.helper, fs.readFileSync(fixtureData.helper, 'utf8').replace("'items'", "'things'"));
     await until(
       () => successCount(watch.stdout) > initialSuccesses
         && hasOperation(readDocument(fixtureData.document), '/api/catalog/things/list', 'get')
         && readGeneratedClientSource(path.dirname(fixtureData.sdkClient)).includes('/api/catalog/things/list')
-        && fs.readFileSync(fixtureData.modelCompanion, 'utf8').includes('route: "things"'),
+        && /\\?"things\\?"/.test(fs.readFileSync(fixtureData.modelCompanion, 'utf8')),
       `helper dependency invalidation (stdout=${watch.stdout}, stderr=${watch.stderr})`,
     );
     const helperSuccesses = successCount(watch.stdout);
@@ -172,7 +171,7 @@ test('real Nest watch follows helper dependencies through OpenAPI, SDK, and mode
     await until(
       () => successCount(watch.stdout) > helperSuccesses
         && hasOperation(readDocument(fixtureData.document), '/api/catalog/things/list', 'get')
-        && fs.readFileSync(fixtureData.modelCompanion, 'utf8').includes('route: "things"'),
+        && /\\?"things\\?"/.test(fs.readFileSync(fixtureData.modelCompanion, 'utf8')),
       `controller correction recovery (stdout=${watch.stdout}, stderr=${watch.stderr})`,
     );
     const recoveredSuccesses = successCount(watch.stdout);

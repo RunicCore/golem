@@ -10,24 +10,21 @@ import { buildModelProject, createModelProject, writeModelGolemYaml, writeModelS
 
 // A model whose child is declared in another file still reads the child's wire form from JSON text.
 const SOURCES = {
-  'b.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TBBaseModel } from './b.model.generated.js';
+  'b.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TB = IModel<{ at: Date }>;
-export class B extends TBBaseModel {}
+export class B extends model<TB>() {}
 `,
-  'a.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TABaseModel } from './a.model.generated.js';
+  'a.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TB } from './b.model.js';
 export type TA = IModel<{ b: TB }>;
-export class A extends TABaseModel {}
+export class A extends model<TA>() {}
 `,
   // A middle model reaches the child only through another model of its own file.
-  'c.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TCBaseModel } from './c.model.generated.js';
+  'c.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TA } from './a.model.js';
 export type TMid = IModel<{ a: TA }>;
 export type TC = IModel<{ mid: TMid }>;
-export class C extends TCBaseModel {}
+export class C extends model<TC>() {}
 `,
 };
 
@@ -44,7 +41,7 @@ async function build(t: test.TestContext, sources: Readonly<Record<string, strin
 test('parse reads the wire date of a child model declared in another file', async (t) => {
   // protects: bug T-161 parse and stringify of a model whose child in another file has a Date
   const load = await build(t);
-  const [a, c, models] = [await load('a.model.generated.js'), await load('c.model.generated.js'), await load('a.model.js')];
+  const [a, c, models] = [await load('__golem__/models/src/a.model.generated.js'), await load('__golem__/models/src/c.model.generated.js'), await load('a.model.js')];
   const text = '{"b":{"at":"2020-01-01T00:00:00.000Z"}}';
   for (const options of [undefined, { construct: models.A }]) {
     const parsed = a.parseTA(text, options);
@@ -63,21 +60,19 @@ test('parse reads the wire date of a child model declared in another file', asyn
 
 // The child is declared in another file with validation off: the parent's wire write still has to write the child's wire value.
 const VALIDATION_OFF_CHILD_SOURCES = {
-  'b.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TBBaseModel } from './b.model.generated.js';
+  'b.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TB = IModel<{ at: Date }, { validation: false }>;
-export class B extends TBBaseModel {}
+export class B extends model<TB>() {}
 `,
-  'a.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TABaseModel } from './a.model.generated.js';
+  'a.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TB } from './b.model.js';
 export type TA = IModel<{ at: Date; b: TB }>;
-export class A extends TABaseModel {}
+export class A extends model<TA>() {}
 `,
 };
 
 test('stringify and toWireFormat of a model write the date of a child declared in another file with validation off', async (t) => {
-  const a = await (await build(t, VALIDATION_OFF_CHILD_SOURCES))('a.model.generated.js');
+  const a = await (await build(t, VALIDATION_OFF_CHILD_SOURCES))('__golem__/models/src/a.model.generated.js');
   const value = { at: new Date('2021-01-01T00:00:00.000Z'), b: { at: new Date('2020-01-01T00:00:00.000Z') } };
   assert.equal(a.stringifyTA(value), '{"at":"2021-01-01T00:00:00.000Z","b":{"at":"2020-01-01T00:00:00.000Z"}}');
   assert.deepEqual(a.toWireFormatTA(value), { at: '2021-01-01T00:00:00.000Z', b: { at: '2020-01-01T00:00:00.000Z' } });

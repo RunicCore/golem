@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import test from 'node:test';
@@ -34,7 +34,12 @@ const compiledConsumer = onceShared(async () => {
 
 test('a plain tsc consumer with no golem installed compiles the shipped SDK runtime and runs it', async (t) => {
   // protects: T-693 R-83 standalone SDK bundles the golem runtime; T-712 it loads and converts with no registry module beside it
-  const bundle = readFileSync(path.join(shipped, 'runtime.impl.ts'), 'utf8');
+  const bundleFiles = [
+    'validation.impl.ts',
+    'serde.impl.ts',
+    ...readdirSync(shipped).filter((name) => /^chunk-.*\.ts$/.test(name)).sort(),
+  ];
+  const bundle = bundleFiles.map((name) => readFileSync(path.join(shipped, name), 'utf8')).join('\n');
   t.diagnostic(`SDK runtime: ${Buffer.byteLength(bundle)} bytes minified, ${gzipSync(bundle, { level: 9 }).length} bytes gzip`);
   const { project, compiled } = await compiledConsumer();
   assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);

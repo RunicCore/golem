@@ -1,6 +1,6 @@
 # Define models
 
-Declare fields as a type, generate the class, and add behavior in your own class.
+Declare fields as a type, extend `model<T>()`, and add behavior in your own class.
 
 ::: code-group
 
@@ -14,18 +14,18 @@ Declare fields as a type, generate the class, and add behavior in your own class
 
 ## IObject or IModel
 
-Both declare fields. `IObject` stops there: values stay plain objects, and you call the generated validation and conversion as functions. `IModel` is an `IObject` plus a **generated class** (`TTaskBaseModel`) that **your class** (`Task`) extends.
+Both declare fields. `IObject` stops there: values stay plain objects, and you call the generated validation and conversion through standalone functions. `IModel` is an `IObject` paired with `model<T>()` from `@exprtlabs/golem/model` so **your class** (`Task`) extends `model<TTask>()` with zero imports from generated files.
 
 <<< ../../examples/models/src/comment.model.ts#object-and-model
 
-`TComment` is an `IObject`: `parse<TComment>` returns a plain object. `TThread` is an `IModel` that nests it: `parse<Thread>` builds a `Thread` whose `comments` array holds those plain objects.
+`TComment` is an `IObject`: `parse<TComment>` returns a plain object. `TThread` is an `IModel` that nests it: `parse<Thread>` or `Thread.parse` builds a `Thread` whose `comments` array holds those plain objects.
 
 | | `IObject` | `IModel` |
 | --- | --- | --- |
-| Generates | validation and JSON conversion | the same, plus a class (`TTaskBaseModel`) |
-| Value from `parse` | plain object: `parse<TComment>(json)` | your class with `parse<Task>(json)`; a plain object with `parse<TTask>(json)` |
-| Methods and getters | no | yes, on your class |
-| [MobX](/guide/mobx) | observable only as a field of a generated model | observable fields once your constructor calls `asGenObservable(this)` |
+| Generates | validation and JSON conversion in `.golem/models/` | the same, bound to classes extending `model<T>()` |
+| Value from `parse` | plain object: `parse<TComment>(json)` | your class with `Task.parse(json)` or `parse<Task>(json)`; a plain object with `parse<TTask>(json)` |
+| Methods and getters | no | yes, on your class, plus static `parse`, `fromWireFormat`, `stringify`, `toWireFormat`, `validate` and `assert` |
+| [MobX](/guide/mobx) | observable only as a field of a model class | observable fields once your constructor calls `asGenObservable(this)` |
 | Use it for | DTOs and nested data | domain objects with behavior |
 
 ## Declare fields
@@ -48,28 +48,30 @@ The second type argument of `IObject` and `IModel` takes `{ validation: true | f
 - The model level is at or below the project level. A higher level stops generation with [`RUNM1089`](/reference/diagnostics#runm1089).
 - A call can choose another level up to the project level ([Choose a level for one call](/guide/validation#choose-a-level-for-one-call)).
 
-## Generated names
+## Model classes and static methods
 
-Generation writes the generated file `task.model.generated.ts` beside each declaration file. It exports these names:
+Your class links to its `IModel` declaration through `extends model<TTask>()` from `@exprtlabs/golem/model`, so it can have any name: `class PurchaseOrder extends model<TOrder>()`. No generated base class is emitted and you write zero imports from generated files. A clean clone type-checks directly before generation runs.
 
-| Export | What it is |
+Every class extending `model<T>()` exposes static convenience methods:
+
+| Method | What it does |
 | --- | --- |
-| `TTaskBaseModel` | the generated class your `Task` extends |
-| `TTaskFields` | constructed field values, with nested model instances |
-| `TTaskInit` | constructor input, with optional fields and nested initializers |
-| `TTaskJSON` | the plain data `toWireFormat` returns |
+| `Task.parse(text, options?)` | Parses JSON text into a `Task` instance |
+| `Task.fromWireFormat(wire, options?)` | Converts a plain wire object into a `Task` instance |
+| `Task.stringify(value, options?)` | Validates and serializes a `Task` to JSON text |
+| `Task.toWireFormat(value, options?)` | Validates and converts a `Task` to its wire object (`WireFormat<TTask>`) |
+| `Task.validate(value, options?)` | Checks a value and narrows it to `Task` |
+| `Task.assert(value, options?)` | Checks a value and returns it typed as `Task` |
 
-Each name is the exact type alias plus a suffix. `type TTask = IModel<…>` gives `TTaskBaseModel`, `TTaskFields`, `TTaskInit` and `TTaskJSON`. `type Task = IModel<…>` gives `TaskBaseModel`. `type TPermissionModel = IModel<…>` gives `TPermissionModelBaseModel`. The generated functions use the alias too, such as `parseTTask`.
+Standalone generic calls (`parse<Task>()`, `stringify<Task>()`, `fromWireFormat<Task>()`, `toWireFormat<Task>()`, `validate<Task>()`, `assertValue<Task>()`) continue to work alongside the static methods. For `IModel` types, use `WireFormat<TTask>` from `@exprtlabs/golem/serde` and `ModelInit<TTask>` from `@exprtlabs/golem/model` instead of generated type aliases.
 
-Your class links to its model through `extends <Alias>BaseModel`, so it can have any name: `class PurchaseOrder extends TOrderBaseModel`. A file can export several classes that extend the generated class directly. Each links to the model, and `parse<AdminPayment>` builds an `AdminPayment`.
+A file can export several classes that extend `model<T>()` directly. Each links to the model, and `AdminPayment.parse` or `parse<AdminPayment>` builds an `AdminPayment`. With one class, the model uses it as its default class. A class that extends another linked class does not link.
 
-With one class, the model uses it as its default class. With several, the model has no default class, so decoding builds the generated class unless the type names one. A class that extends another linked class does not link.
-
-The generated file puts `.generated` before the final extension of its source: `order.entity.ts` gets `order.entity.generated.ts`, and `order.entity.mts` gets `order.entity.generated.mts`. Do not edit the generated file. Generation replaces it.
+All generated model files (local models, controller DTOs, shared models, golem-mode SDK codecs and `models.validators.generated.ts`) are written inside `model.output` (default `.golem/models/`). Zero `*.generated.ts` files are written beside source files in `src/`. Do not edit generated files; generation replaces them.
 
 ## Add behavior
 
-Your class holds methods, getters, defaults and extra constructor state. The base constructor assigns the supplied values, so call `super(values)` before you read a field. With [MobX](/guide/mobx), call `asGenObservable(this)` right after `super(values)`.
+Your class holds methods, getters, defaults and extra constructor state. The `model<T>()` base constructor assigns the supplied values, so call `super(values)` before you read a field. With [MobX](/guide/mobx), call `asGenObservable(this)` right after `super(values)`.
 
 `toWireFormat` emits declared fields only. Getters and other state on your class stay on the instance. A key on an instance that its model does not declare is program state, and codecs ignore it. The `exact` option of the model decides whether extra keys in input fail validation ([options `exact` and `allowAny`](/guide/field-types#the-options-exact-and-allowany)).
 
@@ -99,8 +101,8 @@ Generation type-checks the project first, then writes the files:
 
 - It stops on a TypeScript error in a model source or in a file the job writes. It reports the error in the compiler's form, `file(line,column): error TSnnnn: message`.
 - A type error in any other file does not stop generation.
-- It replaces every `*.model.generated.ts` file and the shared files under `model.output` (default `src/generated/models/`).
-- Your classes do not change.
+- It replaces all generated files inside `model.output` (default `.golem/models/`).
+- Your source files and classes in `src/` do not change.
 
 `golem build` generates first, so a build needs no separate `golem generate`. In CI, run `golem build`, or run `golem generate` and then `npx golem check` ([Generate and watch](/guide/watch)). You choose whether to [ignore or commit the generated files](/reference/generated-files#gitignore).
 

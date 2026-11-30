@@ -33,6 +33,8 @@ export function golem(options: GolemHostOptions = {}): Plugin {
   const dependents = new Map<string, Set<string>>();
   /** What each module's last rewrite came to, to tell a dependency change that alters the module from one that does not. */
   const digests = new Map<string, string>();
+  /** Cached rewrite result from `rewritesAsBefore` so the immediately following `transform` reuses it without rescanning. */
+  const cachedRewrites = new Map<string, { readonly source: string; readonly result: ReturnType<RewriteProject['rewrite']> }>();
   /** Modules whose scan failed: a regenerated model may fix them. */
   const failed = new Set<string>();
   let reloadTimer: NodeJS.Timeout | undefined;
@@ -62,16 +64,19 @@ export function golem(options: GolemHostOptions = {}): Plugin {
 
   /**
    * Whether `id` still rewrites to what its last transform gave, scanning it again with the project's current state.
-   * A module that does not is expected to transform again, so the digest moves to the new rewrite.
+   * A module that does not is expected to transform again, so the digest moves to the new rewrite and the result is cached.
    */
   const rewritesAsBefore = (id: string, rewriting: RewriteProject): boolean => {
     try {
-      const again = rewriting.rewrite(id, readFileSync(id, 'utf8'));
+      const source = readFileSync(id, 'utf8');
+      const again = rewriting.rewrite(id, source);
       const current = again === undefined ? undefined : digest(again.code);
       if (current === digests.get(id)) return true;
+      cachedRewrites.set(id, { source, result: again });
       if (current === undefined) digests.delete(id); else digests.set(id, current);
       return false;
     } catch {
+      cachedRewrites.delete(id);
       // The next transform fails again with the message.
       return false;
     }
@@ -86,17 +91,22 @@ export function golem(options: GolemHostOptions = {}): Plugin {
     reloadTimer.unref();
   };
 
-  /** A rewrite's dependency or a generated model file of the project changed: tell the session, then invalidate what depended on it. */
+  /** A project source, rewrite dependency, or generated model file changed: notify the session, then invalidate affected modules. */
   const fileChanged = (changed: string): void => {
     if (!server || !project) return;
     const file = path.resolve(changed);
     const depending = dependents.get(file);
-    const generated = isGeneratedModelFile(file);
-    if (!depending && !generated) return;
+    const generated = isGeneratedModelFile(file)
+      || project.generatedWatchFiles.some((watched) => path.resolve(watched) === file);
+    const projectTsFile = TYPESCRIPT_FILE.test(file) && !isInstalledFile(file);
+    if (!depending && !generated && !projectTsFile && failed.size === 0) return;
     project.changed([file]);
-    const ids = new Set([...(depending ?? []), ...(generated ? failed : [])]);
+    cachedRewrites.delete(file);
+    const ids = new Set([...(depending ?? []), ...(generated || failed.size > 0 ? failed : [])]);
+    if (ids.size === 0) return;
     let invalidated = 0;
     for (const id of ids) {
+      cachedRewrites.delete(id);
       if (!failed.has(id) && rewritesAsBefore(id, project)) continue;
       failed.delete(id);
       for (const module of server.moduleGraph.getModulesByFile(posix(id)) ?? []) {
@@ -111,6 +121,11 @@ export function golem(options: GolemHostOptions = {}): Plugin {
   const release = (): void => {
     clearTimeout(reloadTimer);
     reloadTimer = undefined;
+    dependenciesOf.clear();
+    dependents.clear();
+    digests.clear();
+    cachedRewrites.clear();
+    failed.clear();
     const closing = opening;
     opening = undefined;
     project = undefined;
@@ -130,13 +145,21 @@ export function golem(options: GolemHostOptions = {}): Plugin {
     async transform(code, id) {
       if (id.includes('?') || id.startsWith('\0') || !TYPESCRIPT_FILE.test(id) || isInstalledFile(id)) return undefined;
       const rewriting = await open();
+      const cached = cachedRewrites.get(id);
+      cachedRewrites.delete(id);
       let rewritten: ReturnType<RewriteProject['rewrite']>;
-      try {
-        rewritten = rewriting.rewrite(id, code);
-      } catch (error) {
-        failed.add(id);
-        track(id, []);
-        throw error;
+      if (cached !== undefined && cached.source === code) {
+        rewritten = cached.result;
+      } else {
+        try {
+          rewritten = rewriting.rewrite(id, code);
+        } catch (error) {
+          failed.add(id);
+          track(id, rewriting.generatedWatchFiles);
+          if (server) server.watcher.add([...rewriting.generatedWatchFiles]);
+          else for (const dependency of rewriting.generatedWatchFiles) this.addWatchFile(dependency);
+          throw error;
+        }
       }
       failed.delete(id);
       track(id, rewritten?.dependencies ?? []);
@@ -151,7 +174,10 @@ export function golem(options: GolemHostOptions = {}): Plugin {
     },
     watchChange(id) {
       // The kept project of a watch build learns of an edit as the dev server's does, in fileChanged.
-      if (!server) project?.changed([id]);
+      if (!server) {
+        cachedRewrites.delete(path.resolve(id));
+        project?.changed([id]);
+      }
     },
     closeBundle() {
       // A watch build keeps the project for its next build and closes it in closeWatcher; the dev server has no closeWatcher and also reports watchMode.

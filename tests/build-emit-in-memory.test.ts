@@ -1,4 +1,3 @@
-// lane: typescript6 the emit program of golem build: JavaScript and maps emitted to memory, written only when they differ from the disk, in place
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';

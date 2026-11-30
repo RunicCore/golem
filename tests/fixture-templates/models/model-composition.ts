@@ -5,12 +5,11 @@ export function projectionPolicyModelSource(options: {
   readonly containerExact: boolean;
 }): SourceFragment {
   return tsSource`
-import type { IModel } from '@exprtlabs/golem/model';
-import { TContainerBaseModel, TItemBaseModel } from './item.model.generated.js';
+import { model, type IModel } from '@exprtlabs/golem/model';
 export type TItem = IModel<{ id: string; value: string }, { exact: ${literal(options.itemExact)} }>;
 export type TContainer = IModel<{ item: Omit<TItem, 'id'> }, { exact: ${literal(options.containerExact)} }>;
-export class Container extends TContainerBaseModel {}
-export class Item extends TItemBaseModel {}
+export class Container extends model<TContainer>() {}
+export class Item extends model<TItem>() {}
 `;
 }
 
@@ -45,13 +44,12 @@ export function discardedProjectionMetadataSource(options: {
 }): SourceFragment {
   const metadata: SourceFragment = options.metadata === 'serde' ? serdeMetadata : validationMetadata;
   return tsSource`
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TSerde, TValidation } from '@exprtlabs/golem/tags';
-import { TAddressBaseModel, TContainerBaseModel } from './item.model.generated.js';
 ${metadata}
 export type TAddress = IModel<TAddressFields>;
 export type TContainer = IModel<{ projected: Omit<TAddress, 'id'> }>;
-export class Address extends TAddressBaseModel {}
-export class Container extends TContainerBaseModel {}
+export class Address extends model<TAddress>() {}
+export class Container extends model<TContainer>() {}
 `;
 }

@@ -1,7 +1,8 @@
 // Bundles the SDK runtime entry of @exprtlabs/golem into the files that @exprtlabs/golem-openapi-ts ships in `sdk-runtime/`.
 // A standalone SDK copies them, so its runtime needs no installed golem. The files are:
-//   runtime.impl.ts   the minified bundle behind `// @ts-nocheck`; tsc copies a .ts value file to the SDK's outDir, but not a .js and .d.ts pair
-//   runtime.ts        the facade: it casts each name of the bundle to its declared type in the entry, one statement per name so that a bundler keeps only the names an SDK imports
+//   <domain>.impl.ts  minified domain bundles behind `// @ts-nocheck` (validation.impl.ts, serde.impl.ts, client.impl.ts, client-validation.impl.ts, temporal.impl.ts) plus shared `chunk-*.ts` files; tsc copies a .ts value file to the SDK's outDir, but not a .js and .d.ts pair
+//   <domain>.ts       typed per-domain facades casting each export to its declared type so consumers pull only their domain chunk
+//   runtime.ts        backwards-compatible barrel re-exporting all domain facades
 //   runtime.types.ts  the types barrel over the copied declaration files in types/
 // The output depends on the compiled entry only, so two builds of one source give the same bytes.
 // `--check` builds the files in memory and fails when the files on disk differ, which a `tsc` run on the entry alone leaves stale.
@@ -77,9 +78,19 @@ function classAndEnumNames(tree) {
     .map((node) => node.name.text);
 }
 
+const domains = [
+  { facade: 'client', entry: 'runtime-client' },
+  { facade: 'client-validation', entry: 'runtime-client-validation' },
+  { facade: 'temporal', entry: 'runtime-temporal' },
+  { facade: 'validation', entry: 'runtime-validation' },
+  { facade: 'serde', entry: 'runtime-sdk-serde' },
+];
+
 const bundle = await build({
-  entryPoints: [path.join(dist, `${entry}.js`)],
+  absWorkingDir: root,
+  entryPoints: Object.fromEntries(domains.map(({ facade, entry: domainEntry }) => [`${facade}.impl`, path.join(dist, `${domainEntry}.js`)])),
   bundle: true,
+  splitting: true,
   minify: true,
   format: 'esm',
   platform: 'neutral',
@@ -87,25 +98,39 @@ const bundle = await build({
   legalComments: 'none',
   write: false,
   metafile: true,
-  outfile: 'runtime.js',
+  outdir: '.',
+  chunkNames: 'chunk-[hash]',
   logLevel: 'warning',
 });
-const exportNames = Object.values(bundle.metafile.outputs)[0].exports.slice().sort();
 
 const closure = declarationClosure();
 const files = new Map(closure.map((relative) => [path.join('types', relative), fs.readFileSync(path.join(dist, relative))]));
-files.set('runtime.impl.ts', `// @ts-nocheck\n${bundle.outputFiles[0].text}`);
+for (const outputFile of bundle.outputFiles) {
+  const base = path.basename(outputFile.path);
+  const tsName = base.endsWith('.js') ? `${base.slice(0, -'.js'.length)}.ts` : base;
+  files.set(tsName, `// @ts-nocheck\n${outputFile.text}`);
+}
 // A class or an enum is a value and a type at once, so the facade also exports its type: generated code names `ClientRuntime` as both.
 const declared = new Set(closure.flatMap((relative) => classAndEnumNames(declarationTree(relative))));
 compiler.close();
-// One statement per name, so a bundler drops each name that the importing module does not use; a destructuring of the whole namespace keeps all of them in esbuild.
+// Emit one typed facade per domain so consumers (e.g. standalone validators) pull only their domain chunk.
+for (const { facade, entry: domainEntry } of domains) {
+  const meta = Object.entries(bundle.metafile.outputs).find(([outPath]) => path.basename(outPath) === `${facade}.impl.js`);
+  if (!meta) throw new Error(`Missing esbuild output for ${facade}.impl.js`);
+  const domainExports = meta[1].exports.slice().sort();
+  files.set(`${facade}.ts`, [
+    `import * as impl from './${facade}.impl.js';`,
+    `import type * as Types from './types/${domainEntry}.js';`,
+    ...domainExports.flatMap((name) => [
+      `export const ${name} = impl.${name} as unknown as typeof Types.${name};`,
+      ...(declared.has(name) ? [`export type ${name} = Types.${name};`] : []),
+    ]),
+    '',
+  ].join('\n'));
+}
+// Backwards-compatible barrel re-exporting all domain facades.
 files.set('runtime.ts', [
-  "import * as impl from './runtime.impl.js';",
-  `import type * as Types from './types/${entry}.js';`,
-  ...exportNames.flatMap((name) => [
-    `export const ${name} = impl.${name} as unknown as typeof Types.${name};`,
-    ...(declared.has(name) ? [`export type ${name} = Types.${name};`] : []),
-  ]),
+  ...domains.map(({ facade }) => `export * from './${facade}.js';`),
   '',
 ].join('\n'));
 files.set('runtime.types.ts', [

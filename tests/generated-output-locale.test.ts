@@ -31,7 +31,7 @@ test('a model job and an SDK job write the same files under a Danish and an Engl
   const danish = await generateUnderLocale(t, 'da_DK.UTF-8');
   const english = await generateUnderLocale(t, 'en_US.UTF-8');
 
-  assert.ok([...english.keys()].some(name => name.startsWith('src/') && name.endsWith('.model.generated.ts')), 'the models job writes files');
+  assert.ok([...english.keys()].some(name => name.startsWith('.golem/models/src/') && name.endsWith('.model.generated.ts')), 'the models job writes files');
   assert.ok([...english.keys()].some(name => name.startsWith('sdk/')), 'the openapi job writes files');
   assert.deepEqual([...danish.keys()], [...english.keys()], 'both locales write the same files');
   const differing = [...english].filter(([name, content]) => danish.get(name) !== content).map(([name]) => name);

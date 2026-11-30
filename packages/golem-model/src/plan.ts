@@ -1,13 +1,27 @@
 // The plan entry of golem-model (`golem.plan`): it reads the `model` block of golem.yaml and declares the models job. It is light: it imports no TypeScript, no yaml and no generator code.
 import fs from 'node:fs';
 import path from 'node:path';
-import type { GolemPlanEntry, JobFacts, ModelBoundaryValue, CodecsHostValue, GeneratorSession, GolemProfile, InputObserver, PlanContext, PlannedJob } from '@exprtlabs/golem/generator-api';
+import type { GolemPlanEntry, JobFacts, JobOutput, ModelBoundaryValue, CodecsHostValue, GeneratorSession, GolemProfile, InputObserver, PlanContext, PlannedJob } from '@exprtlabs/golem/generator-api';
 import type { Code } from '@exprtlabs/golem/internal/emitter';
 import type { SchemaGraph, SchemaNode } from '@exprtlabs/golem/internal/schema-graph';
 import { canonicalPath, checkedSuffixes, CODECS_HOST, displayPath, isInsideDirectory, isRecord, MODEL_BOUNDARY } from '@exprtlabs/golem/internal/plan-support';
 
-/** Default directory for shared model files, relative to the models job root. */
-export const DEFAULT_MODEL_OUTPUT = 'src/generated/models';
+/** Default directory for generated model files, relative to the models job root. */
+export const DEFAULT_MODEL_OUTPUT = '.golem/models';
+
+/** Default i18n translator function name written in generated scan files. */
+export const DEFAULT_ISSUE_MESSAGES_FUNCTION = 't';
+
+/** Default filename for generated i18n scan files. */
+export const ISSUE_MESSAGES_FILENAME = 'issue-messages.generated.ts';
+
+const ISSUE_MESSAGES_FUNCTION_PATTERN = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+
+export interface IssueMessagesConfig {
+  readonly function: string;
+  readonly output: string;
+  readonly packages: readonly string[];
+}
 
 export function defaultModelOutput(root: string): string {
   return path.join(root, DEFAULT_MODEL_OUTPUT);
@@ -21,11 +35,15 @@ export interface ModelContext {
   readonly suffixes?: readonly string[];
   readonly output?: string;
   readonly sources?: readonly string[];
+  /** Additional discovery candidates (such as explicit controller sources from `ts-openapi`) that may declare inline DTOs. */
+  readonly extraSources?: readonly string[];
   /** The tsconfig the job's program opens from, absolute: the one the golem.yaml names. Omitted means the nearest `tsconfig.json` from `root` upward. */
   readonly tsconfig?: string;
   readonly profile: GolemProfile;
   /** The `golem.yaml` default for the `exact` option of a model that sets none; omitted means `true`. */
   readonly exact?: boolean;
+  /** Optional i18n issue message stamping and scan-file generation config. */
+  readonly issueMessages?: IssueMessagesConfig;
   readonly manifestInputs?: readonly string[];
   /** The absolute output folders of the golem-mode SDK jobs in the same golem.yaml: the model job writes one codecs file for each (`sdkCodecsFile`). */
   readonly sdkOutputs?: readonly string[];
@@ -76,17 +94,62 @@ function blockOf(value: unknown): Record<string, unknown> {
   if (value === undefined || value === null) return {};
   if (!isRecord(value)) throw new TypeError('model must be an object.');
   for (const key of Object.keys(value)) {
-    if (!['sources', 'suffixes', 'output'].includes(key)) throw new Error(`Unknown model key: ${key}.`);
+    if (!['sources', 'suffixes', 'output', 'issueMessages'].includes(key)) throw new Error(`Unknown model key: ${key}.`);
   }
   return value;
 }
 
-/** The folders the job owns, the narrowest first: a path with more segments lies inside, or apart from, the paths with fewer. */
-function narrowToWide(folders: readonly string[]): readonly string[] {
-  const unique = [...new Set(folders)];
-  return unique.map((folder, index) => ({ folder, index, depth: folder.split(path.sep).length }))
-    .sort((left, right) => right.depth - left.depth || left.index - right.index)
-    .map(({ folder }) => folder);
+function parseIssueMessagesConfig(
+  raw: unknown,
+  directory: string,
+  root: string,
+  modelOutput: string,
+): IssueMessagesConfig | undefined {
+  if (raw === undefined) return undefined;
+  const record: Record<string, unknown> = raw === null ? {} : (() => {
+    if (!isRecord(raw)) throw new TypeError('model.issueMessages must be an object.');
+    return raw;
+  })();
+  for (const key of Object.keys(record)) {
+    if (!['function', 'output', 'packages'].includes(key)) {
+      throw new Error(`Unknown model.issueMessages key: ${key}.`);
+    }
+  }
+  const fnName = record.function === undefined
+    ? DEFAULT_ISSUE_MESSAGES_FUNCTION
+    : nonempty(record.function, 'model.issueMessages.function').trim();
+  if (!ISSUE_MESSAGES_FUNCTION_PATTERN.test(fnName)) {
+    throw new Error(`model.issueMessages.function must be a valid JavaScript identifier or dotted member expression; got ${JSON.stringify(fnName)}.`);
+  }
+  const resolvedOutput = record.output === undefined
+    ? path.join(modelOutput, ISSUE_MESSAGES_FILENAME)
+    : canonicalPath(path.resolve(directory, nonempty(record.output, 'model.issueMessages.output')));
+  if (!isInsideDirectory(root, resolvedOutput)) {
+    throw new Error(`model.issueMessages.output ${displayPath(resolvedOutput)} must lie inside the golem.yaml folder ${displayPath(root)}.`);
+  }
+  if (fs.existsSync(resolvedOutput) && fs.statSync(resolvedOutput).isDirectory()) {
+    throw new Error('model.issueMessages.output must not be a directory.');
+  }
+  let packages: string[] = [];
+  if (record.packages !== undefined) {
+    if (!Array.isArray(record.packages)) throw new TypeError('model.issueMessages.packages must be an array.');
+    packages = record.packages.map((entry): string => {
+      const resolved = canonicalPath(path.resolve(directory, nonempty(entry, 'model.issueMessages.packages entry')));
+      if (!isInsideDirectory(root, resolved)) {
+        throw new Error(`model.issueMessages.packages entry ${displayPath(resolved)} must lie inside the golem.yaml folder ${displayPath(root)}.`);
+      }
+      return resolved;
+    });
+    if (new Set(packages).size !== packages.length) {
+      throw new Error('Duplicate model.issueMessages.packages entries.');
+    }
+    for (const pkgDir of packages) {
+      if (canonicalPath(path.join(pkgDir, ISSUE_MESSAGES_FILENAME)) === resolvedOutput) {
+        throw new Error(`model.issueMessages.output ${displayPath(resolvedOutput)} collides with package scan output in ${displayPath(pkgDir)}.`);
+      }
+    }
+  }
+  return { function: fnName, output: resolvedOutput, packages };
 }
 
 export const plan: GolemPlanEntry<ModelOptions> = {
@@ -113,18 +176,33 @@ export const plan: GolemPlanEntry<ModelOptions> = {
     }
     const sourceSuffixes = checkedSuffixes(value.suffixes, 'model.suffixes');
     const suffixes = sourceSuffixes ?? DEFAULT_MODEL_SUFFIXES;
+    const issueMessages = parseIssueMessagesConfig(value.issueMessages, directory, root, output);
     const options: ModelOptions = {
       root, directory, output, tsconfig, profile,
       ...(exact === undefined ? {} : { exact }),
       ...(sources ? { sources } : {}),
       ...(sourceSuffixes ? { suffixes: sourceSuffixes } : {}),
+      ...(issueMessages ? { issueMessages } : {}),
     };
+    const jobOutputs: JobOutput[] = [{ path: output, kind: 'folder', importedByApp: true }];
+    if (issueMessages !== undefined) {
+      const externalScanFiles = new Set<string>();
+      if (!isInsideDirectory(output, issueMessages.output)) externalScanFiles.add(issueMessages.output);
+      for (const pkgDir of issueMessages.packages) {
+        const pkgScanFile = path.join(pkgDir, ISSUE_MESSAGES_FILENAME);
+        if (!isInsideDirectory(output, pkgScanFile)) externalScanFiles.add(pkgScanFile);
+      }
+      for (const scanFile of [...externalScanFiles].sort()) {
+        jobOutputs.push({ path: scanFile, kind: 'file', importedByApp: false });
+      }
+    }
     const facts: JobFacts = {
       id: 'model',
       // The model folder is the job's own: nothing else writes in it, and the app imports its files.
-      outputs: [{ path: output, kind: 'folder', importedByApp: true }],
-      // A companion lies beside its source, anything else below the root.
-      ownedRoots: narrowToWide([...(sources ?? []).map(source => path.dirname(source)), root]),
+      outputs: jobOutputs,
+      // Every generated model file lives under model.output; standalone scan files are tracked in outputs.
+      ownedRoots: [output],
+      scanRoots: [root],
       // A source may be a file that an earlier job writes, so the job reads it after that job. A source in the job's own output is its own to write.
       inputFiles: (sources ?? []).filter(source => !isInsideDirectory(output, source)),
       inputFolders: [],
@@ -140,10 +218,34 @@ export const plan: GolemPlanEntry<ModelOptions> = {
     return [{ facts, options, provided: { [MODEL_BOUNDARY]: modelBoundary, [CODECS_HOST]: codecsHost } }];
   },
 
-  /** The job writes the codecs file of each golem SDK, so it reads the SDK folders of the jobs that need the codecs host. That orders it after them. */
+  /** Collect SDK outputs from CODECS_HOST consumers and controller DTO suffixes/sources from MODEL_BOUNDARY consumers. */
   link(job, { consumers }) {
     const sdkOutputs = [...new Set((consumers[CODECS_HOST] ?? []).flatMap(consumer => consumer.outputs.filter(output => output.kind === 'folder').map(output => output.path)))].sort();
-    if (!sdkOutputs.length) return job;
-    return { facts: { ...job.facts, inputFolders: sdkOutputs }, options: { ...job.options, sdkOutputs } };
+    const boundaryConsumers = consumers[MODEL_BOUNDARY] ?? [];
+    const consumerSuffixes = boundaryConsumers.flatMap(consumer => (consumer.watch ?? []).flatMap(entry => entry.suffixes));
+    const consumerSources = [...new Set(boundaryConsumers.flatMap(consumer => consumer.inputFiles).filter(file => isInsideDirectory(job.options.root, file)))].sort();
+    const baseSuffixes = job.options.suffixes ?? DEFAULT_MODEL_SUFFIXES;
+    const mergedSuffixes = [...new Set([...baseSuffixes, ...consumerSuffixes])];
+    const suffixesChanged = mergedSuffixes.length !== baseSuffixes.length;
+    if (!sdkOutputs.length && !suffixesChanged && !consumerSources.length) return job;
+    const watch = job.options.sources ? [] : [{ suffixes: mergedSuffixes }];
+    const existingBoundary = job.provided?.[MODEL_BOUNDARY];
+    const updatedBoundary: ModelBoundaryValue | undefined = existingBoundary
+      ? { ...existingBoundary, suffixes: mergedSuffixes }
+      : undefined;
+    return {
+      facts: {
+        ...job.facts,
+        ...(sdkOutputs.length ? { inputFolders: sdkOutputs } : {}),
+        watch,
+      },
+      options: {
+        ...job.options,
+        ...(sdkOutputs.length ? { sdkOutputs } : {}),
+        ...(suffixesChanged ? { suffixes: mergedSuffixes } : {}),
+        ...(consumerSources.length ? { extraSources: consumerSources } : {}),
+      },
+      ...(updatedBoundary ? { provided: { ...job.provided, [MODEL_BOUNDARY]: updatedBoundary } } : {}),
+    };
   },
 };

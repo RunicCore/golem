@@ -68,6 +68,19 @@ const BUILTIN_CLASS_LIST: readonly BuiltinClass[] = [
 
 export const BUILTIN_CLASSES: ReadonlyMap<string, BuiltinClass> = new Map(BUILTIN_CLASS_LIST.map((entry) => [entry.qualifiedName, entry]));
 
+const BUILTIN_CLASS_BY_SERDE_ID: ReadonlyMap<string, BuiltinClass> = new Map(BUILTIN_CLASS_LIST.map((entry) => [entry.serde.id, entry]));
+
+/**
+ * True when `serde` is one of golem's built-in Date/Temporal serdes whose wire form has no extra user constraints,
+ * so a valid model instance is provably valid on the wire after serialization.
+ */
+export function isProvablyValidBuiltinSerde(serde: Pick<SerdeFunctions, 'id' | 'wire' | 'wireDescriptor'>): boolean {
+  const entry = BUILTIN_CLASS_BY_SERDE_ID.get(serde.id);
+  if (entry === undefined) return false;
+  const wire = serde.wireDescriptor ?? serde.wire;
+  return wire === undefined || JSON.stringify(wire) === JSON.stringify(entry.wire);
+}
+
 /** The globals that the built-in classes live under (`Date`, `Temporal`), which a component schema of the same name would shadow in a generated module. */
 export const BUILTIN_CLASS_ROOTS: ReadonlySet<string> = new Set(BUILTIN_CLASS_LIST.map((entry) => entry.classPath[0]));
 

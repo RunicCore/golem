@@ -11,7 +11,7 @@ const GENERATORS = [
   { y: 258, name: 'golem-ts-openapi', sub: 'OpenAPI from controllers' },
 ] as const;
 const OUTPUTS = [
-  { y: 58, name: '*.model.generated.ts', sub: 'class · conversion · types' },
+  { y: 58, name: '.golem/models/', sub: 'codecs · validators · types' },
   { y: 158, name: 'SDK', sub: 'operations · models · validators' },
   { y: 258, name: 'openapi.yaml', sub: 'OpenAPI 3.2 or 3.1' },
 ] as const;

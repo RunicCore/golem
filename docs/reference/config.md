@@ -18,7 +18,7 @@ A block is a top-level key of `golem.yaml` that one installed package registers.
 
 | Block | Registered by | Jobs it declares |
 | --- | --- | --- |
-| [`model`](#model-block) | `@exprtlabs/golem-model` | One models job: the generated file of each model source |
+| [`model`](#model-block) | `@exprtlabs/golem-model` | One models job: all generated codecs and validators inside `model.output` (default `.golem/models`) |
 | [`ts-openapi`](#ts-openapi-block) | `@exprtlabs/golem-ts-openapi` | One docs job for each `docs` entry: an OpenAPI document from controllers |
 | [`openapi-ts`](#openapi-ts-block) | `@exprtlabs/golem-openapi-ts` | One SDK job for each `sdks` entry: a TypeScript SDK from an OpenAPI document |
 
@@ -73,10 +73,7 @@ Golem derives the order of the jobs from what each job reads and writes. The ord
 
 So a docs job, an SDK job in `mode: golem` and the models job run in that order. Without a link between the docs job and the models job, the one listed first runs first. The document is the same in both orders.
 
-A program reader sees the files of the jobs that run after it like this:
-
-- The generated files of the models job that run later appear as stubs, so a controller that uses a model type still resolves.
-- Every other later output is left out of the program. A controller that reaches such a file stops with [`RUNM1084`](/reference/diagnostics#runm1084).
+A program reader leaves out the files of the jobs that run after it. Because model classes extend `model<T>()` with zero imports from generated files, controllers and models type-check directly with no stub pass. A controller that reaches a later job's output stops with [`RUNM1084`](/reference/diagnostics#runm1084).
 
 ## Output paths
 
@@ -87,13 +84,13 @@ Each kind of job writes its files in one place:
 - A job of another package writes below the folder or file that its package documents.
 - An SDK job writes only below its `output` directory.
 - A docs job writes only its `output` document.
-- The models job writes `models.validators.generated.ts` and the generated files of shared model files below its `output`. It writes the generated file of each model source beside that source.
+- The models job writes every generated model file (local models, controller DTOs, shared models, golem-mode SDK codecs and `models.validators.generated.ts`) inside its `output` (default `.golem/models`). Zero `*.generated.ts` files are written beside source files in `src/`.
 
 These rules apply to every `output`:
 
 - An `output` is relative to `golem.yaml`. For example, `output: ../shared-sdk` writes an SDK to a sibling folder.
 - Outputs of different jobs must not overlap. An output inside another output stops loading `golem.yaml`.
-- No output holds `golem.yaml` or the `.golem/` folder. Golem owns both.
+- No job output holds `golem.yaml` or Golem's state files inside `.golem/` (the models job owns `.golem/models` by default).
 - Two artifacts for one file, or an artifact for `golem.yaml` itself, stop generation with `Generated output collision`.
 - A destination that leaves its `output` through a symbolic link stops generation before any write.
 - An SDK `input` may be absent on the first run when a docs job writes that exact file.
@@ -293,9 +290,10 @@ Install `@exprtlabs/golem-model` to use the `model` block. The block declares on
 | --- | --- | --- | --- | --- |
 | `sources` | array of paths | No | — | Config-relative model files with any `.ts`, `.mts` or `.cts` name. Each file must export an `IModel` or `IObject` alias and must lie inside the folder of `golem.yaml` ([RUNM1075](/reference/diagnostics#runm1075)). Without `sources`, every file below `src` of that folder and every file that the tsconfig includes or imports is a model source when it ends in one of the `suffixes`. A model source outside that folder is a [shared model file](/guide/shared-models#where-each-app-writes). The job skips a discovered file that has no `IModel` or `IObject` alias. |
 | `suffixes` | array of strings | No | `[".model.ts", ".models.ts"]` | File-name endings that make a file a model source. Each entry starts with `.`, ends in `.ts`, `.mts` or `.cts`, appears once, and does not end in `.generated.<ext>`. A suffix does not end in `.d.ts`, `.d.mts` or `.d.cts`, because the declaration form of each suffix is a model source already. |
-| `output` | path | No | `src/generated/models` | The folder of `models.validators.generated.ts` and of the generated files of shared model files. It must lie inside the tsconfig directory and must not overlap another job. |
+| `output` | path | No | `.golem/models` | The folder that holds all generated model files: local models, controller DTOs, shared models, golem-mode SDK codecs and `models.validators.generated.ts`. It must lie inside the tsconfig directory and must not overlap another job. |
+| `issueMessages` | object | No | — | Turns on field-owner stamping in generated validators and emits scan-only TypeScript files for i18n key extractors ([`issueMessages`](#issue-messages)). Omitted leaves validators without field owners and writes no scan file. |
 
-The generated file for each model source stays beside it and puts `.generated` before the final extension: `order.entity.ts` gets `order.entity.generated.ts`. Explicit `sources` must be non-empty and must not repeat a path. A source file may be one that an earlier job writes.
+All generated model files are emitted inside `model.output` (default `.golem/models`), so zero `*.generated.ts` files are written beside source files in `src/`. When `ts-openapi` (`docs` or `extensions.nest`) is configured beside `model`, Golem automatically discovers inline `IObject` and `IModel` declarations in NestJS controller files (`*.controller.ts` or configured controller `sources`/`suffixes`) and emits their codecs into `.golem/models/`; you do not need to add `.controller.ts` to `model.suffixes`. Explicit `sources` must be non-empty and must not repeat a path. A source file may be one that an earlier job writes.
 
 ```yaml
 version: 1
@@ -304,8 +302,30 @@ model:
   sources:
     - src/task.model.ts
     - src/payment-editor.model.ts
-  output: src/generated/models
+  output: .golem/models
 ```
+
+### `issueMessages` {#issue-messages}
+
+`issueMessages: {}` turns on field-owner stamping (`<Declaration>.<field>`) and emits a scan-only TypeScript file listing every reachable shared key and field key for i18n extractors ([Translate messages](/guide/validation#translate-messages)).
+
+| Key | Type | Required | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `function` | string | No | `'t'` | Translator identifier or dotted member expression written in the scan file, such as `t` or `i18n.t`. |
+| `output` | path | No | `<model.output>/issue-messages.generated.ts` | Config-relative path of the root scan file. Must lie inside the folder of `golem.yaml` and must not be a directory. |
+| `packages` | array of paths | No | `[]` | Unique config-relative subfolders inside the folder of `golem.yaml`. Each folder receives `<package>/issue-messages.generated.ts` for models declared under it, and the root `output` file holds the remaining keys with zero duplicates across files. |
+
+```yaml
+version: 1
+model:
+  issueMessages:
+    function: t
+    output: src/i18n/issue-messages.generated.ts
+    packages:
+      - packages/billing
+```
+
+Two compiled models with the same declaration name stop generation with [`RUNM1093`](/reference/diagnostics#runm1093) when `issueMessages` is enabled.
 
 Models from a [shared folder or package](/guide/shared-models) are generated in the `model.output` of each app.
 

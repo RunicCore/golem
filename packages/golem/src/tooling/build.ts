@@ -5,19 +5,20 @@ import path from 'node:path';
 import { canonicalFile, resolveConfig } from './config.js';
 import type { GolemConfig } from './config.js';
 import { codecKeysPath } from './generated-paths.js';
-import { displayPath, errorMessage, failureText, GolemDiagnosticSeverity, hasErrorCode, isInsideDirectory } from './generator-core.js';
+import { canonicalPath, displayPath, errorMessage, failureText, GolemDiagnosticSeverity, hasErrorCode, isInsideDirectory } from './generator-core.js';
 import type { GolemDiagnostic } from './generator-core.js';
 import { nodeSpecifierEdits } from './node-specifiers.js';
 import { writeChanged } from './outputs.js';
+import { isRelativeSpecifier, relativeSpecifierOf } from './path-identity.js';
 import { recordLoadedFiles } from './load-record.js';
 import { GeneratorSessionResources, runPipeline } from './pipeline.js';
 import type { PipelineState } from './pipeline.js';
 import { applyRewrites } from './rewrite.js';
-import type { FileRewrite } from './rewrite.js';
+import type { FileRewrite, RewriteEdit } from './rewrite.js';
 import { loadRewriteParticipants } from './rewrite-participant.js';
 import { emitsJavaScript, projectSources, RewriteScanner } from './rewrite-scan.js';
-import { retainedProgramSession } from './type-analysis/project.js';
-import { inlineEmittedSourceMap, pointDeclarationMap, pointSourceMap } from './source-map.js';
+import { commonDirectory, retainedProgramSession } from './type-analysis/project.js';
+import { composeSourceMaps, inlineEmittedSourceMap, pointDeclarationMap, pointSourceMap } from './source-map.js';
 import type { SourceMapV3 } from './source-map.js';
 import { assertNotSolutionTsconfig, CommandLineError, ConfigParseError, referenceClosure, referencedCommand, referencesRefusal } from './typescript-config.js';
 import * as ts from './typescript-ns.js';
@@ -63,6 +64,7 @@ interface Project {
   readonly configFile: string;
   readonly files: readonly string[];
   readonly outDir: string;
+  readonly rootDir?: string;
   readonly declarationDir?: string;
   /** The original configuration emits declarations, so the check writes them from the original sources and the build changes their import paths. */
   readonly declaration: boolean;
@@ -125,11 +127,9 @@ const TSC_COMMANDS = ['showConfig', 'listFilesOnly', 'version', 'help', 'init'] 
 function assertSupported(configFile: string, parsed: ts.ParsedProject, named: 'yaml' | 'project'): void {
   const { options } = parsed;
   assertNotSolutionTsconfig(configFile, parsed, named);
-  if (parsed.fileNames.length === 0) throw new Error(`${displayPath(configFile)} includes no files.`);
   if (stringOption(options, 'outDir') === undefined) throw new Error(`golem build requires compilerOptions.outDir in ${displayPath(configFile)}: it emits the rewritten sources there.`);
-  // The lanes disagree on outFile: TS 6 writes one file, TS 7 ignores it and writes one file per source. One build cannot write the same files on both.
   if (stringOption(options, 'outFile') !== undefined) {
-    throw new Error(`golem build does not support outFile (${displayPath(configFile)}): TypeScript 7 removed it (TS5102) and TypeScript 6 deprecates it (TS5101), so one build cannot write the same files on both. Emit one file for each source, then bundle with esbuild or Vite and the golem plugin.`);
+    throw new Error(`golem build does not support outFile (${displayPath(configFile)}): TypeScript 7 removed it (TS5102). Emit one file for each source, then bundle with esbuild or Vite and the golem plugin.`);
   }
   for (const name of TSC_COMMANDS) {
     if (options[name] === true) throw new Error(`golem build does not support --${name} (${displayPath(configFile)}): it is a command of tsc, not an option of a build. Run tsc --${name} instead.`);
@@ -178,6 +178,7 @@ function readProject(configFile: string, parsed: { readonly options: ts.Compiler
   const root = path.dirname(configFile);
   const outDir = stringOption(options, 'outDir');
   if (outDir === undefined) throw new Error(`golem build requires compilerOptions.outDir in ${displayPath(configFile)}: it emits the rewritten sources there.`);
+  const rootDir = stringOption(options, 'rootDir');
   const declarationDir = stringOption(options, 'declarationDir');
   const noEmit = options.noEmit === true;
   return {
@@ -185,12 +186,209 @@ function readProject(configFile: string, parsed: { readonly options: ts.Compiler
     configFile,
     files: parsed.fileNames,
     outDir,
+    ...(rootDir === undefined ? {} : { rootDir }),
     ...(declarationDir === undefined ? {} : { declarationDir }),
     declaration: options.declaration === true || options.composite === true,
     emitsJavaScript: emitsJavaScript(options),
     noEmit,
     noEmitOnError: options.noEmitOnError === true,
   };
+}
+
+/** The directory relative to which `outDir` mirrors project sources: explicit `rootDir`, else the common directory of non-declaration sources. */
+function effectiveRootDir(project: Project, sources: readonly ts.SourceFile[]): string {
+  if (project.rootDir !== undefined) return canonicalPath(path.resolve(project.root, project.rootDir));
+  const nonDecl = sources.filter((source) => !source.isDeclarationFile).map((source) => canonicalPath(source.fileName));
+  return nonDecl.length > 0 ? canonicalPath(commonDirectory(nonDecl)) : canonicalPath(project.root);
+}
+
+/** Recursively collect TypeScript source files (excluding declaration files) under `directory`, following symlinks with a cycle guard. */
+function collectModelOutputFiles(directory: string): string[] {
+  if (!fs.existsSync(directory)) return [];
+  const found: string[] = [];
+  const visitedDirs = new Set<string>();
+  const visit = (current: string): void => {
+    let realDir: string;
+    try {
+      realDir = fs.realpathSync(current);
+    } catch (error) {
+      if (hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'ELOOP') || hasErrorCode(error, 'ENOTDIR')) return;
+      throw error;
+    }
+    if (visitedDirs.has(realDir)) return;
+    visitedDirs.add(realDir);
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      let isDir = entry.isDirectory();
+      let isFile = entry.isFile();
+      if (entry.isSymbolicLink()) {
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(full);
+        } catch (error) {
+          if (hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'ELOOP')) continue;
+          throw error;
+        }
+        isDir = stat.isDirectory();
+        isFile = stat.isFile();
+      }
+      if (isDir) visit(full);
+      else if (isFile && /\.[cm]?ts$/.test(entry.name) && !/\.d\.[cm]?ts$/.test(entry.name)) found.push(full);
+    }
+  };
+  visit(directory);
+  return found.sort();
+}
+
+/** Shared import/export relative specifier rewriter backed by `applyRewrites` so source maps stay accurate. */
+function rewriteModuleSpecifiers(
+  session: ts.ProgramSession,
+  file: string,
+  text: string,
+  remapSpecifier: (specifier: string) => string | undefined,
+): { readonly code: string; readonly map: SourceMapV3 } | undefined {
+  const parsed = session.parseSourceFile(file, text);
+  const edits: RewriteEdit[] = [];
+  for (const statement of parsed.statements) {
+    const specifier = (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)
+      ? statement.moduleSpecifier
+      : undefined;
+    if (!specifier || !isRelativeSpecifier(specifier.text)) continue;
+    const next = remapSpecifier(specifier.text);
+    if (next === undefined || next === specifier.text) continue;
+    const start = specifier.getStart(parsed);
+    edits.push({ start, end: specifier.end, expect: text.slice(start, specifier.end), text: JSON.stringify(next) });
+  }
+  if (edits.length === 0) return undefined;
+  return applyRewrites(text, { edits, imports: [], importsAt: 0 }, file);
+}
+
+/** Rewrite relative import/export specifiers in a generated model file that point into `effectiveRoot` so they resolve to the emitted JS in `outDir`. */
+function remapModelFileImports(
+  session: ts.ProgramSession,
+  file: string,
+  text: string,
+  emittedFile: string,
+  effectiveRoot: string,
+  outDir: string,
+): string {
+  return rewriteModuleSpecifiers(session, file, text, (specifier) => {
+    const target = canonicalPath(path.resolve(path.dirname(file), specifier));
+    if (!isInsideDirectory(effectiveRoot, target)) return undefined;
+    const emittedTarget = path.join(outDir, path.relative(effectiveRoot, target));
+    return relativeSpecifierOf(posix(path.relative(path.dirname(emittedFile), emittedTarget)));
+  })?.code ?? text;
+}
+
+/** Rewrite static relative import/export specifiers in a project source file that point into `modelOutput` so emit targets `outDir/__golem__/models`. */
+function remapStaticModelImports(
+  session: ts.ProgramSession,
+  file: string,
+  text: string,
+  modelOutput: string,
+  codecImportSpecifier: (fromFile: string, moduleFile: string) => string | undefined,
+): { readonly code: string; readonly map: SourceMapV3 } | undefined {
+  return rewriteModuleSpecifiers(session, file, text, (specifier) => {
+    const rawTarget = path.resolve(path.dirname(file), specifier);
+    const tsTarget = rawTarget.replace(/\.js$/, '.ts').replace(/\.mjs$/, '.mts').replace(/\.cjs$/, '.cts');
+    const canonical = canonicalPath(fs.existsSync(tsTarget) ? tsTarget : rawTarget);
+    if (!isInsideDirectory(modelOutput, canonical)) return undefined;
+    return codecImportSpecifier(file, canonical);
+  });
+}
+
+/** Walk up from `startDir` to find the nearest `package.json` type field (`'module'` or `'commonjs'`). */
+function nearestPackageType(startDir: string): 'module' | 'commonjs' {
+  let current = path.resolve(startDir);
+  for (;;) {
+    const manifest = path.join(current, 'package.json');
+    if (fs.existsSync(manifest)) {
+      try {
+        const parsed: unknown = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+        if (parsed !== null && typeof parsed === 'object' && Reflect.get(parsed, 'type') === 'module') return 'module';
+      } catch {
+        // Ignore malformed package.json and fall through to CommonJS default.
+      }
+      return 'commonjs';
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return 'commonjs';
+    current = parent;
+  }
+}
+
+/** Resolve CommonJS vs ESNext emit mode for a remapped model file under the project's `compilerOptions.module`. */
+function remappedModuleKind(
+  sourceFile: string,
+  compilerOptions: ts.CompilerOptions,
+  packageType: 'module' | 'commonjs',
+): ts.ModuleKind {
+  if (/\.c[jt]s$/i.test(sourceFile)) return ts.ModuleKind.CommonJS;
+  if (/\.m[jt]s$/i.test(sourceFile)) return ts.ModuleKind.ESNext;
+  const configured = compilerOptions.module;
+  if (configured === ts.ModuleKind.CommonJS) return ts.ModuleKind.CommonJS;
+  if (typeof configured === 'number' && configured >= ts.ModuleKind.Node16 && configured <= ts.ModuleKind.NodeNext) {
+    return packageType === 'module' ? ts.ModuleKind.ESNext : ts.ModuleKind.CommonJS;
+  }
+  return ts.ModuleKind.ESNext;
+}
+
+/** Transpile generated model files under `modelOutput` into `outDir/__golem__/models/...`. */
+function emitRemappedModelOutput(
+  session: ts.ProgramSession,
+  modelOutput: string,
+  effectiveRoot: string,
+  outDir: string,
+  compilerOptions: ts.CompilerOptions,
+  inline: boolean,
+): { readonly files: Map<string, string>; readonly destDir: string } {
+  const destDir = path.join(outDir, '__golem__', 'models');
+  const files = new Map<string, string>();
+  const kept = Object.entries(compilerOptions).filter(([name]) => name !== 'moduleResolution');
+  const baseTranspileOptions: ts.CompilerOptions = {
+    ...Object.fromEntries(kept),
+    ...EMIT_OPTIONS,
+    sourceMap: true,
+    inlineSourceMap: false,
+    inlineSources: false,
+  };
+  const packageType = nearestPackageType(outDir);
+  for (const sourceFile of collectModelOutputFiles(modelOutput)) {
+    const rel = path.relative(modelOutput, canonicalPath(sourceFile));
+    const emittedJs = path.join(destDir, rel.replace(/\.ts$/, '.js').replace(/\.mts$/, '.mjs').replace(/\.cts$/, '.cjs'));
+    const raw = fs.readFileSync(sourceFile, 'utf8');
+    const rewritten = remapModelFileImports(session, sourceFile, raw, emittedJs, effectiveRoot, outDir);
+    const transpileOptions: ts.CompilerOptions = {
+      ...baseTranspileOptions,
+      module: remappedModuleKind(sourceFile, compilerOptions, packageType),
+    };
+    const transpiled = session.transpileModule(sourceFile, rewritten, transpileOptions);
+    const wantsMap = compilerOptions.sourceMap === true && !inline;
+    const outputText = wantsMap ? transpiled.outputText : transpiled.outputText.replace(/\r?\n\/\/# sourceMappingURL=.*$/m, '');
+    files.set(emittedJs, outputText);
+    if (wantsMap && transpiled.sourceMapText !== undefined) {
+      files.set(`${emittedJs}.map`, transpiled.sourceMapText);
+    }
+  }
+  return { files, destDir };
+}
+
+/** Remove stale files inside `destDir` that are not in `kept`. */
+function cleanStaleRemappedModels(destDir: string, kept: ReadonlySet<string>): void {
+  if (!fs.existsSync(destDir)) return;
+  const visit = (current: string): void => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        visit(full);
+        if (fs.existsSync(full) && fs.readdirSync(full).length === 0) fs.rmdirSync(full);
+      } else if (!kept.has(path.resolve(full))) {
+        fs.rmSync(full, { force: true });
+      }
+    }
+  };
+  visit(destDir);
+  if (fs.existsSync(destDir) && fs.readdirSync(destDir).length === 0) fs.rmdirSync(destDir);
 }
 
 function scanFailure(root: string, errors: readonly GolemDiagnostic[]): Error {
@@ -480,7 +678,8 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
   if (generated.ran.size > 0) session.inputsChanged(generated.owned);
   run.pipeline = generated;
   run.onGenerated?.(generated.ran);
-  const parsed = parseOptions();
+  const parsed = generated.ran.size === 0 ? configured : parseOptions();
+  if (parsed.fileNames.length === 0) throw new Error(`${displayPath(configFile)} includes no files.`);
   const project = readProject(configFile, parsed);
   const referenced = readReferences(session, parsed.projectReferences, observe);
   // The sources are inputs from here on: a failed check ends the build before any later step reads them.
@@ -491,8 +690,15 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
   // The original sources are what the check program holds; it also writes the declarations, to memory.
   using program = session.openProgram({ root, sources: parsed.fileNames, configFile, flags: run.tscArguments, onInput: observe });
   const writesDeclarations = project.declaration && !project.noEmit;
-  const declarations = writesDeclarations ? program.emitToMemory('declarations') : undefined;
-  const diagnostics = ts.getTscDiagnostics(program, declarations?.diagnostics);
+  let declarations = writesDeclarations ? program.emitToMemory('declarations') : undefined;
+  const sources = projectSources(program);
+  const effectiveRoot = effectiveRootDir(project, sources);
+  const modelOutput = golemConfig.contracts.ModelBoundary?.output ? canonicalPath(golemConfig.contracts.ModelBoundary.output) : undefined;
+  const remapModels = modelOutput !== undefined && !isInsideDirectory(effectiveRoot, modelOutput);
+  const rawDiagnostics = ts.getTscDiagnostics(program, declarations?.diagnostics);
+  const diagnostics = remapModels
+    ? rawDiagnostics.filter((diagnostic) => !(diagnostic.code === 6059 && (diagnostic.text ?? '').includes(modelOutput)))
+    : rawDiagnostics;
   reportCheck(root, program, diagnostics, run.onCompilerReport);
   // An import that reached a referenced project with no output yet: name the project to build first, and write nothing.
   const unbuilt = unbuiltReferences(referenced, program.unbuiltReferences());
@@ -500,12 +706,34 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
     process.stdout.write(`${unbuilt.join('\n')}\n`);
     return 1;
   }
+  // When declaration emit was skipped solely due to filtered TS6059 errors on `modelOutput`, retry with `noEmitOnError: false`.
+  if (remapModels && writesDeclarations && declarations?.emitSkipped === true && diagnostics.length === 0) {
+    using declProgram = session.openProgram({
+      root,
+      sources: parsed.fileNames,
+      configFile,
+      flags: run.tscArguments,
+      compilerOptionOverrides: { noEmitOnError: false },
+      onInput: observe,
+    });
+    declarations = declProgram.emitToMemory('declarations');
+  }
+  if (remapModels && declarations !== undefined) {
+    const keptFiles = new Map<string, string>();
+    const keptSources = new Map<string, string>();
+    for (const [file, text] of declarations.files) {
+      const origin = declarations.sources.get(file);
+      if (origin !== undefined && isInsideDirectory(modelOutput, canonicalPath(origin))) continue;
+      keptFiles.set(file, text);
+      if (origin !== undefined) keptSources.set(file, origin);
+    }
+    declarations = { ...declarations, files: keptFiles, sources: keptSources };
+  }
   const checkFailed = diagnostics.length > 0;
   // Like the compiler: a failed check still emits unless noEmitOnError is set. The exit status is the check's: 2 when it wrote the declarations, else 1.
   const stopped = checkFailed && project.noEmitOnError;
   const checkCode = !checkFailed ? 0 : declarations !== undefined && !stopped && !declarations.emitSkipped ? 2 : 1;
   if (stopped) return checkCode;
-  const sources = projectSources(program);
   for (const source of sources) observe(source.fileName);
   // Nothing is written until the emit has succeeded: a failed build leaves the outputs of the build before as they were.
   const written = declarations === undefined ? new Map<string, string>() : rewriteDeclarations(session, project, sources, parsed.fileNames, run.tscArguments, declarations);
@@ -517,7 +745,18 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
   }
   const checker = program.getTypeChecker();
   const participants = await loadRewriteParticipants(golemConfig.extensions);
-  const scanned = new RewriteScanner({ root, boundary: golemConfig.contracts.ModelBoundary, program, checker, codecKeysFile: codecKeysPath(golemConfig.directory), participants })
+  const remappedModelsDir = path.join(project.outDir, '__golem__', 'models');
+  const codecImportSpecifier = remapModels
+    ? (fromFile: string, moduleFile: string): string | undefined => {
+      const canonicalModule = canonicalPath(moduleFile);
+      if (!isInsideDirectory(modelOutput, canonicalModule)) return undefined;
+      const emittedFrom = path.join(project.outDir, path.relative(effectiveRoot, canonicalPath(fromFile)));
+      const emittedTarget = path.join(remappedModelsDir, path.relative(modelOutput, canonicalModule))
+        .replace(/\.ts$/, '.js').replace(/\.mts$/, '.mjs').replace(/\.cts$/, '.cjs');
+      return relativeSpecifierOf(posix(path.relative(path.dirname(emittedFrom), emittedTarget)));
+    }
+    : undefined;
+  const scanned = new RewriteScanner({ root, boundary: golemConfig.contracts.ModelBoundary, program, checker, codecKeysFile: codecKeysPath(golemConfig.directory), participants, codecImportSpecifier })
     .scanFiles(sources.map((source) => source.fileName));
   const errors = scanned.diagnostics.filter((diagnostic) => diagnostic.severity === GolemDiagnosticSeverity.Error);
   if (errors.length > 0) throw scanFailure(root, errors);
@@ -533,9 +772,18 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
   for (const source of sources) {
     const rewrite = rewrites.get(posix(path.relative(root, source.fileName)));
     const rewritten = rewrite && applyRewrites(source.text, rewrite, source.fileName);
-    if (rewritten) {
-      overlays.set(source.fileName, rewritten.code);
-      rewriteMaps.set(path.resolve(source.fileName), rewritten.map);
+    let text = rewritten ? rewritten.code : source.text;
+    let map = rewritten?.map;
+    if (remapModels && codecImportSpecifier !== undefined) {
+      const remappedStatic = remapStaticModelImports(session, source.fileName, text, modelOutput, codecImportSpecifier);
+      if (remappedStatic !== undefined) {
+        text = remappedStatic.code;
+        map = map === undefined ? remappedStatic.map : composeSourceMaps(remappedStatic.map, map);
+      }
+    }
+    if (text !== source.text) {
+      overlays.set(source.fileName, text);
+      if (map !== undefined) rewriteMaps.set(path.resolve(source.fileName), map);
     }
   }
   // An inline map is asked of the compiler as a map file, composed like any other, and written into the JavaScript from the composed map.
@@ -568,8 +816,15 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
       files.set(file, inlineEmittedSourceMap(displayPath(file), text, pointed(mapText)));
     } else files.set(file, text);
   }
+  const remapped = remapModels
+    ? emitRemappedModelOutput(session, modelOutput, effectiveRoot, project.outDir, program.getCompilerOptions(), inline)
+    : undefined;
+  if (remapped) {
+    for (const [file, text] of remapped.files) files.set(file, text);
+  }
   assertContained(project, configFile, files, written);
   for (const [file, text] of [...written, ...files]) writeOutput(file, text);
+  if (remapped) cleanStaleRemappedModels(remapped.destDir, new Set([...remapped.files.keys()].map((file) => path.resolve(file))));
   settleOutputs(run, project, sources, new Map([...declarations?.sources ?? [], ...[...emitted.sources].filter(([file]) => files.has(file))]));
   return checkFailed ? checkCode : 0;
 }

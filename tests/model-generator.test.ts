@@ -65,8 +65,8 @@ for (const [profile, expected] of profileCases()) {
       expected.validation,
       'the validators file is written exactly when the profile validates',
     );
-    assert.ok(result.artifacts.some(artifact => artifact.path === path.join(sourceRoot, 'payment.model.generated.ts')));
-    assert.equal(fs.existsSync(path.join(sourceRoot, 'payment.model.generated.ts')), false);
+    assert.ok(result.artifacts.some(artifact => artifact.path === path.join(root, '.golem/models/src/payment.model.generated.ts')));
+    assert.equal(fs.existsSync(path.join(root, '.golem/models/src/payment.model.generated.ts')), false);
     // golem retires or replaces a file only while it recognizes its owner's marker. The codec key table is core's own record and carries none.
     const jobFiles = result.artifacts.filter(artifact => path.basename(artifact.path) !== 'codec-keys.json');
     for (const artifact of jobFiles) assert.equal(marker(artifact.content, '@exprtlabs/golem-model'), true, path.basename(artifact.path));
@@ -78,14 +78,13 @@ for (const [profile, expected] of profileCases()) {
 import type { MinLength } from '@exprtlabs/golem/tags';
 export type TMoney = IObject<{ currency: string & MinLength<3> }>;
 `,
-      'payment.model.ts': tsSource`import type { IModel } from '@exprtlabs/golem/model';
+      'payment.model.ts': tsSource`import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 import { asGenObservable } from '@exprtlabs/golem-openapi-ts/mobx';
 import type { TMoney } from './money.model.js';
-import { TPaymentBaseModel } from './payment.model.generated.js';
 export type TPayment = IModel<{ id: string; amount: number; total: TMoney }>;
 // A second asGenObservable call on one instance throws: the generated base never makes the model observable itself.
-export class Payment extends TPaymentBaseModel {
-  constructor(values: ConstructorParameters<typeof TPaymentBaseModel>[0] = {}) { super(values); asGenObservable(this); }
+export class Payment extends model<TPayment>() {
+  constructor(values?: ModelInit<TPayment>) { super(values); asGenObservable(this); }
 }
 `,
       'fields-assert.ts': tsSource`import type { generatedModelFieldsBrand } from '@exprtlabs/golem/model';
@@ -137,8 +136,9 @@ test('a golem.yaml with no validation key validates: its build writes the valida
 import type { MinLength } from '@exprtlabs/golem/tags';
 export type TMoney = IModel<{ currency: string & MinLength<3> }>;
 `,
-    'money.ts': tsSource`import { TMoneyBaseModel } from './money.model.generated.js';
-export class Money extends TMoneyBaseModel {}
+    'money.ts': tsSource`import { model } from '@exprtlabs/golem/model';
+import type { TMoney } from './money.model.js';
+export class Money extends model<TMoney>() {}
 `,
   });
   writeModelGolemYaml(root, {});
@@ -166,7 +166,7 @@ export type TAccount = IModel<{ id: string }>;`,
   });
   assert.deepEqual(discoverModelSources(root), [source]);
   const result = generate({ root, profile: { validation: false } });
-  assert.deepEqual(result.artifacts.map((artifact) => artifact.path).sort(), [path.join(root, '.golem/codec-keys.json'), path.join(sourceRoot, 'nested/account.models.generated.ts')], 'the run writes the companion and the codec keys under .golem/');
+  assert.deepEqual(result.artifacts.map((artifact) => artifact.path).sort(), [path.join(root, '.golem/codec-keys.json'), path.join(root, '.golem/models/src/nested/account.models.generated.ts')], 'the run writes the companion and the codec keys under .golem/');
   assert.deepEqual(result.watchInputs, [source, path.join(root, 'tsconfig.json')]);
   assert.equal(result.watchInputs.some((filename) => filename.endsWith('.generated.ts')), false);
 });
@@ -177,7 +177,8 @@ test('a model named with a non-ASCII letter generates a companion that keeps the
   const source = path.join(sourceRoot, 'cafe.model.ts');
   fs.writeFileSync(source, "import type { IModel } from '@exprtlabs/golem/model';\nexport type TCafé = IModel<{ label: string }>;\n");
   const result = generate({ root, sources: [source], profile: { validation: true } });
-  assert.ok(result.artifacts.some(artifact => artifact.content.includes('TCaféBaseModel')));
+  assert.ok(result.artifacts.some(artifact => artifact.path.endsWith('codec-keys.json') && artifact.content.includes('cafe.model.ts#TCafé')));
+  assert.ok(result.artifacts.some(artifact => artifact.content.includes('registerModelBase("TCaf__')));
 });
 
 test('rejects missing sources and profile-mismatched manifests before emitting artifacts', (t: TestContext) => {
@@ -200,10 +201,10 @@ test('rejects missing sources and profile-mismatched manifests before emitting a
   const profile = { validation: true, allowAny: false };
   fs.writeFileSync(manifest, JSON.stringify({ profile: { ...profile, allowAny: true }, models: [] }));
   assert.throws(() => generate({ root, sources: [source], profile, manifestInputs: [manifest] }), /profile mismatch/);
-  assert.equal(fs.existsSync(path.join(sourceRoot, 'x.model.generated.ts')), false);
+  assert.equal(fs.existsSync(path.join(root, '.golem/models/src/x.model.generated.ts')), false);
   fs.writeFileSync(manifest, JSON.stringify({ profile: { ...profile, unknownFormats: 'warn' }, models: [] }));
   assert.throws(() => generate({ root, sources: [source], profile, manifestInputs: [manifest] }), /profile mismatch.*unknownFormats: error/);
-  assert.equal(fs.existsSync(path.join(sourceRoot, 'x.model.generated.ts')), false);
+  assert.equal(fs.existsSync(path.join(root, '.golem/models/src/x.model.generated.ts')), false);
 });
 
 test('an SDK manifest with no unknownFormats record is a profile mismatch that says to regenerate', (t: TestContext) => {
@@ -217,7 +218,7 @@ test('an SDK manifest with no unknownFormats record is a profile mismatch that s
     () => generate({ root, sources: [source], profile, manifestInputs: [manifest] }),
     /profile mismatch.*unknownFormats: error.*Regenerate the SDK manifest with the same profile/,
   );
-  assert.equal(fs.existsSync(path.join(sourceRoot, 'x.model.generated.ts')), false);
+  assert.equal(fs.existsSync(path.join(root, '.golem/models/src/x.model.generated.ts')), false);
 });
 
 test('a profile mismatch names each setting that differs and how to align it', (t) => {
@@ -252,14 +253,8 @@ test('prospective companions permit a concrete subclass field rename and still r
 });
 
 test('generated validation executes local references and exact-object rules', async (t: TestContext) => {
-  const { root, sourceRoot } = project(t);
+  const { root } = project(t);
   copyFixture(root, 'models/model-generator/exact-rules');
-  writeModelSources(sourceRoot, {
-    'abstract-assert.ts': tsSource`import { TPaymentBaseModel } from './models.model.generated.js';
-// @ts-expect-error a generated base class is abstract: a handwritten class extends it
-export const construct = () => new TPaymentBaseModel();
-`,
-  });
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
   const paymentId = generatedCodecIdFromRoot(root, 'TPayment');
@@ -304,7 +299,7 @@ test('a job leaves the real companions of other jobs under the same tsconfig alo
     const jobRoot = path.join(root, 'jobs', job);
     writeModelSources(path.join(jobRoot, 'src'), { 'item.model.ts': taggedModelSource({ name: 'Item', fields: tsSource`name: string` }) });
     writeGeneratedArtifacts(generate({ root: jobRoot, profile }).artifacts);
-    assert.ok(fs.existsSync(path.join(jobRoot, 'src/item.model.generated.ts')), `job ${job} wrote its companion`);
+    assert.ok(fs.existsSync(path.join(jobRoot, '.golem/models/src/item.model.generated.ts')), `job ${job} wrote its companion`);
   }
 });
 
@@ -341,7 +336,7 @@ test('a solution tsconfig generates with the options of the referenced project t
     'item.model.ts': taggedModelSource({ name: 'Item', imports: tsSource`import type { Id } from '@lib/ids';`, fields: tsSource`id: Id` }),
   });
   const result = generate({ root, profile: { validation: true } });
-  assert.ok(generatedModelPaths(result.artifacts).includes(path.join(sourceRoot, 'item.model.generated.ts')));
+  assert.ok(generatedModelPaths(result.artifacts).includes(path.join(root, '.golem/models/src/item.model.generated.ts')));
 });
 
 test('a solution tsconfig that starts with a byte-order mark generates with the options of the referenced project', (t: TestContext) => {
@@ -353,7 +348,7 @@ test('a solution tsconfig that starts with a byte-order mark generates with the 
     'item.model.ts': taggedModelSource({ name: 'Item', imports: tsSource`import type { Id } from '@lib/ids';`, fields: tsSource`id: Id` }),
   });
   const result = generate({ root, profile: { validation: true } });
-  assert.ok(generatedModelPaths(result.artifacts).includes(path.join(sourceRoot, 'item.model.generated.ts')));
+  assert.ok(generatedModelPaths(result.artifacts).includes(path.join(root, '.golem/models/src/item.model.generated.ts')));
 });
 
 test('a solution tsconfig whose references hold no model source names the solution and the source', (t: TestContext) => {
@@ -399,22 +394,6 @@ test('a type error in a handwritten file that is not a model source does not sto
   assert.ok(result.artifacts.some(artifact => artifact.path.endsWith('item.model.generated.ts')), 'the companion is generated; the compiler reports the other file');
 });
 
-test('a type error in a generated companion stops generation and is reported with path(line,col)', (t: TestContext) => {
-  const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-generate-companion-error-', linkTypescript: true });
-  writeModelSources(sourceRoot, { 'item.model.ts': taggedModelSource({ name: 'Item', fields: tsSource`id: string` }) });
-  // A handwritten module augmentation makes the generated class stop implementing the interface it implements, so the error sits in the companion.
-  fs.writeFileSync(path.join(sourceRoot, 'augment.ts'), `import '@exprtlabs/golem/model';
-declare module '@exprtlabs/golem/model' {
-  interface GeneratedModel<Wire, Fields> { readonly handwrittenMarker: Wire | Fields }
-}
-export {};
-`);
-  assert.throws(
-    () => generate({ root, profile: { validation: false } }),
-    /item\.model\.generated\.ts\(\d+,\d+\): error TS2420: Class 'TItemBaseModel' incorrectly implements interface 'GeneratedModel/,
-  );
-});
-
 test('configured suffixes select the model sources and name each generated file after its source', (t: TestContext) => {
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-generate-suffixes-', linkTypescript: true });
   writeModelSources(sourceRoot, {
@@ -427,7 +406,7 @@ export type TIgnored = IModel<{ id: string }>;`,
   const context = { root, suffixes: ['.entity.ts'], profile: { validation: false } };
   const result = generate(context);
   const paths = result.artifacts.map(artifact => artifact.path);
-  assert.ok(paths.includes(path.join(sourceRoot, 'order.entity.generated.ts')), 'the companion keeps the whole source name');
+  assert.ok(paths.includes(path.join(root, '.golem/models/src/order.entity.generated.ts')), 'the companion keeps the whole source name');
   assert.equal(paths.some(filename => filename.endsWith('order.model.generated.ts')), false, 'a file without a configured suffix is not a source');
   assert.ok(result.watchInputs.includes(path.join(sourceRoot, 'order.entity.ts')));
 });
@@ -437,31 +416,33 @@ test('an explicit source may have any TypeScript file name, whatever the suffixe
   writeModelSources(sourceRoot, { 'anything.ts': tsSource`import type { IModel } from '@exprtlabs/golem/model';
 export type TAnything = IModel<{ id: string }>;` });
   const result = generate({ root, sources: [path.join(sourceRoot, 'anything.ts')], profile: { validation: false } });
-  assert.ok(result.artifacts.some(artifact => artifact.path === path.join(sourceRoot, 'anything.generated.ts')));
+  assert.ok(result.artifacts.some(artifact => artifact.path === path.join(root, '.golem/models/src/anything.generated.ts')));
 });
 
 test('generated companions of .mts models import sibling companions with .mjs specifiers and type-check', async (t: TestContext) => {
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-generate-mts-', linkTypescript: true, include: ['src/**/*.mts'] });
   writeModelSources(sourceRoot, {
-    'line.entity.mts': tsSource`import type { IModel } from '@exprtlabs/golem/model';
-export type TLine = IModel<{ sku: string }>;`,
-    'order.entity.mts': tsSource`import type { IModel } from '@exprtlabs/golem/model';
+    'line.entity.mts': tsSource`import { model, type IModel } from '@exprtlabs/golem/model';
+export type TLine = IModel<{ sku: string }>;
+export class Line extends model<TLine>() {}`,
+    'order.entity.mts': tsSource`import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TLine } from './line.entity.mjs';
-export type TOrder = IModel<{ lines: TLine[] }>;`,
+export type TOrder = IModel<{ lines: TLine[] }>;
+export class Order extends model<TOrder>() {}`,
   });
   // A variable keeps the test free of the context type, which names the suffixes only once they exist.
   const context = { root, suffixes: ['.entity.mts'], profile: { validation: false } };
   const result = generate(context);
-  const order = result.artifacts.find(artifact => artifact.path === path.join(sourceRoot, 'order.entity.generated.mts'));
+  const order = result.artifacts.find(artifact => artifact.path === path.join(root, '.golem/models/src/order.entity.generated.mts'));
   assert.ok(order, 'the companion of an .mts source is a .generated.mts file');
 
   // Built and run, the order companion loads the line companion through its .mjs specifier.
   fs.writeFileSync(path.join(root, 'golem.yaml'), 'version: 1\nmodel:\n  suffixes: [.entity.mts]\n');
   await buildModelProject(root);
-  const { TOrderBaseModel } = await loadModelClasses(path.join(root, 'build/order.entity.generated.mjs'), ['TOrderBaseModel']);
-  const { TLineBaseModel } = await loadModelClasses(path.join(root, 'build/line.entity.generated.mjs'), ['TLineBaseModel']);
-  const decoded = modelCodec(TOrderBaseModel).fromWireFormat({ lines: [{ sku: 'a' }] });
-  assert.ok(valueAt(decoded, 'lines', 0) instanceof TLineBaseModel);
+  const { Order } = await loadModelClasses(path.join(root, 'build/order.entity.mjs'), ['Order']);
+  const { Line } = await loadModelClasses(path.join(root, 'build/line.entity.mjs'), ['Line']);
+  const decoded = modelCodec(Order).fromWireFormat({ lines: [{ sku: 'a' }] });
+  assert.ok(valueAt(decoded, 'lines', 0) instanceof Line);
   assert.deepEqual(modelCodec(decoded).toWireFormat(decoded), { lines: [{ sku: 'a' }] });
 });
 
@@ -568,12 +549,10 @@ test('a companion imports only the validators of its own models and the companio
   const spy = await spyOnBuild(root, { '@exprtlabs/golem/internal/model-runtime': ['assertAcyclicEncodeInput', 'beginEncode', 'endEncode'] });
   try {
     // The payment companion alone brings in the money companion it needs.
-    const companion = path.join(root, 'build/payment.model.generated.js');
-    const { TPaymentBaseModel } = await loadModelClasses(companion, ['TPaymentBaseModel']);
-    const { stringifyTPayment, toWireFormatTPayment } = await loadFunctions(companion, ['stringifyTPayment', 'toWireFormatTPayment']);
-    const payment = modelCodec(TPaymentBaseModel).fromWireFormat(NESTED_PAYMENT_WIRE);
+    const companion = path.join(root, 'build/__golem__/models/src/payment.model.generated.js');
+    const { fromWireFormatTPayment, stringifyTPayment, toWireFormatTPayment } = await loadFunctions(companion, ['fromWireFormatTPayment', 'stringifyTPayment', 'toWireFormatTPayment']);
+    const payment = fromWireFormatTPayment(NESTED_PAYMENT_WIRE);
     assert.ok(valueAt(payment, 'total', 'at') instanceof Date, 'the nested money converts with the decoder of its own companion');
-    assert.deepEqual(modelCodec(payment).toWireFormat(payment), NESTED_PAYMENT_WIRE);
     assert.equal(stringifyTPayment(payment), JSON.stringify(NESTED_PAYMENT_WIRE));
     assert.deepEqual(toWireFormatTPayment(payment), NESTED_PAYMENT_WIRE);
     // A cross-file child that is not recursive adds no cycle walk to its parent.
@@ -600,7 +579,7 @@ test('a discovered model file without an IModel or IObject alias is skipped, and
 
   const { artifacts } = generate({ root, profile: { validation: true } });
   const companions = generatedModelPaths(artifacts);
-  assert.deepEqual(companions, [path.join(sourceRoot, 'order.model.generated.ts')]);
+  assert.deepEqual(companions, [path.join(root, '.golem/models/src/order.model.generated.ts')]);
 });
 
 test('a job whose discovered model files all lack an alias generates nothing', (t: TestContext) => {
@@ -660,16 +639,13 @@ for (const layout of ['sibling files', 'one file'] as const) {
 // protects: T-867 two class models of equal shape whose names differ only in a character that a codec name drops registered one codec
 test('class models A$ and A_ of one shape decode to their own classes', async (t: TestContext) => {
   const { root, sourceRoot } = project(t);
-  const classModel = (name: string, file: string): string => `import type { IModel } from '@exprtlabs/golem/model';
-import { T${name}BaseModel, type T${name}Fields } from './${file}.model.generated.js';
+  const classModel = (name: string): string => `import { model, type IModel } from '@exprtlabs/golem/model';
 export type T${name} = IModel<{ v: Date }>;
-export class ${name} extends T${name}BaseModel {
-  constructor(values: Partial<T${name}Fields> = {}) { super(values); }
-}
+export class ${name} extends model<T${name}>() {}
 `;
   writeModelSources(sourceRoot, {
-    'a1.model.ts': classModel('A$', 'a1'),
-    'a2.model.ts': classModel('A_', 'a2'),
+    'a1.model.ts': classModel('A$'),
+    'a2.model.ts': classModel('A_'),
     'b.model.ts': taggedModelSource({
       name: 'B',
       imports: tsSource`import type { TA$ } from './a1.model.js';\nimport type { TA_ } from './a2.model.js';`,
@@ -688,13 +664,10 @@ for (const order of [['A$', 'A_'], ['A_', 'A$']] as const) {
   test(`class models ${order.join(' then ')} of one shape in one file decode to their own classes`, async (t: TestContext) => {
     const { root, sourceRoot } = project(t);
     const classModel = (name: string): string => `export type T${name} = IModel<{ v: Date }>;
-export class ${name} extends T${name}BaseModel {
-  constructor(values: Partial<T${name}Fields> = {}) { super(values); }
-}
+export class ${name} extends model<T${name}>() {}
 `;
     writeModelSources(sourceRoot, {
-      'a.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TA$BaseModel, TA_BaseModel, type TA$Fields, type TA_Fields } from './a.model.generated.js';
+      'a.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 ${order.map(classModel).join('')}`,
       'b.model.ts': taggedModelSource({
         name: 'B',
@@ -761,13 +734,13 @@ test('a model file of a folder outside the root with its own golem.yaml is gener
   const app = generate({ root, profile });
   assert.deepEqual(
     generatedModelPaths(app.artifacts),
-    [path.join(root, 'src/order.model.generated.ts'), path.join(root, 'src/generated/models/@acme/shared/src/money.model.generated.ts')],
+    [path.join(root, '.golem/models/src/order.model.generated.ts'), path.join(root, '.golem/models/@acme/shared/src/money.model.generated.ts')],
   );
 
   const own = generate({ root: sharedFolder, profile });
   assert.deepEqual(
     generatedModelPaths(own.artifacts),
-    [path.join(sharedFolder, 'src/money.model.generated.ts')],
+    [path.join(sharedFolder, '.golem/models/src/money.model.generated.ts')],
   );
 });
 
@@ -834,14 +807,13 @@ test('a TValidation function of a folder outside the root runs in the built app'
   const root = sharedRulesApp(t);
   fs.writeFileSync(path.join(root, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { strict: true, target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', skipLibCheck: true, outDir: 'build', rootDir: '..' },
-    include: ['src/**/*.ts', '../shared/**/*.ts'],
+    include: ['src/**/*.ts', '../shared/**/*.ts', '.golem/models/**/*.ts'],
   }));
   await buildModelProjectWith(root, { validation: true });
-  const { TOrderBaseModel } = await loadModelClasses(path.join(root, 'build/a/src/order.model.generated.js'), ['TOrderBaseModel']);
-  const order = modelCodec(TOrderBaseModel);
-  assert.deepEqual(order.toWireFormat(order.fromWireFormat({ count: 2 })), { count: 2 });
+  const { fromWireFormatTOrder, toWireFormatTOrder } = await loadFunctions(path.join(root, 'build/a/.golem/models/src/order.model.generated.js'), ['fromWireFormatTOrder', 'toWireFormatTOrder']);
+  assert.deepEqual(toWireFormatTOrder(fromWireFormatTOrder({ count: 2 })), { count: 2 });
   assert.throws(
-    () => order.fromWireFormat({ count: 3 }),
+    () => fromWireFormatTOrder({ count: 3 }),
     (error: unknown) => error instanceof LibError && error.kind === LibErrorKind.Validation && JSON.stringify(error.issues).includes('must be even'),
   );
 });
@@ -861,7 +833,7 @@ test('a golem.yaml above the golem.yaml of the job is not another job: the sourc
   const { artifacts } = generate({ root, profile: { validation: true } });
   assert.deepEqual(
     generatedModelPaths(artifacts),
-    [path.join(root, 'src/order.model.generated.ts')],
+    [path.join(root, '.golem/models/src/order.model.generated.ts')],
   );
 });
 
@@ -927,7 +899,7 @@ export type TOrder = IObject<{ total: TPlain; shared: TShared }>;
   });
 
   const { artifacts } = generate({ root, profile: { validation: true } });
-  assert.deepEqual(generatedModelPaths(artifacts), [path.join(root, 'src/order.model.generated.ts')]);
+  assert.deepEqual(generatedModelPaths(artifacts), [path.join(root, '.golem/models/src/order.model.generated.ts')]);
 });
 
 /** The shared folder `outer/shared` with a model file whose `TMoney` is an IObject alias; returns the real path of the file. */
@@ -951,7 +923,7 @@ test('models.root reached through a folder link still owns its model files', (t:
   const { artifacts } = generate({ root, profile: { validation: true } });
   assert.deepEqual(
     generatedModelPaths(artifacts),
-    [path.join(root, 'src/order.model.generated.ts')],
+    [path.join(root, '.golem/models/src/order.model.generated.ts')],
   );
 });
 
@@ -1036,26 +1008,21 @@ export type TA = IModel<{ n: number & TValidation<typeof $v0> }>;
   );
 });
 
-test('a model class named in the form of a generated local stops generation with RUNM1088 where another model uses it', (t: TestContext) => {
-  // protects: T-643 R-59 an imported class named $b is a diagnostic with file and line, never a raw TypeError
+test('a model class named in the form of a generated local generates cleanly without importing the class name', (t: TestContext) => {
+  // protects: v1.2.0 companions resolve nested model classes via requireIModelClass(codecId) instead of importing the class directly
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-local-form-', name: 'local-form', linkWorkspaceNodeModules: true });
   writeModelSources(sourceRoot, {
-    'b.model.ts': tsSource`import type { IModel } from '@exprtlabs/golem/model';
-import { TBBaseModel } from './b.model.generated.js';
+    'b.model.ts': tsSource`import { model, type IModel } from '@exprtlabs/golem/model';
 export type TB = IModel<{ id: string }>;
-export class $b extends TBBaseModel {}
+export class $b extends model<TB>() {}
 `,
     'a.model.ts': tsSource`import type { IModel } from '@exprtlabs/golem/model';
 import { $b } from './b.model.js';
 export type TA = IModel<{ b: $b }>;
 `,
   });
-  assert.throws(
-    () => generate({ root, profile: { validation: true } }),
-    (error: unknown) => error instanceof Error && error.message.endsWith(
-      'b.model.ts:4:14 RUNM1088: The class is named "$b", which has the form of a local of generated code (a $, one lowercase letter and digits). Generated code cannot import it under that name. Rename it.',
-    ),
-  );
+  const result = generate({ root, profile: { validation: true } });
+  assert.ok(result.artifacts.some((artifact) => artifact.path.endsWith('a.model.generated.ts')));
 });
 
 test('serde functions exported under the form of a generated local are imported under an alias and convert', async (t: TestContext) => {
@@ -1065,15 +1032,16 @@ test('serde functions exported under the form of a generated local are imported 
     'codecs.ts': tsSource`export function $e(value: bigint): string { return value.toString(); }
 export function $d(wire: string): bigint { return BigInt(wire); }
 `,
-    'a.model.ts': tsSource`import type { IModel } from '@exprtlabs/golem/model';
+    'a.model.ts': tsSource`import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TSerde } from '@exprtlabs/golem/tags';
 import { $d, $e } from './codecs.js';
 export type TA = IModel<{ big: bigint & TSerde<typeof $e, typeof $d> }>;
+export class A extends model<TA>() {}
 `,
   });
   await buildModelProjectWith(root, { validation: false });
-  const { TABaseModel } = await loadModelClasses(path.join(root, 'build/a.model.generated.js'), ['TABaseModel']);
-  const model = modelCodec(TABaseModel).fromWireFormat({ big: '12' });
+  const { A } = await loadModelClasses(path.join(root, 'build/a.model.js'), ['A']);
+  const model = modelCodec(A).fromWireFormat({ big: '12' });
   assert.equal(valueAt(model, 'big'), 12n);
   assert.deepEqual(modelCodec(model).toWireFormat(model), { big: '12' });
 });
@@ -1107,11 +1075,11 @@ test('an empty model block scans from the golem.yaml folder, writes the default 
   // protects: R4 the models job scans from the golem.yaml folder; page "Packages": golem-model provides ModelBoundary and CodecsHost, owns its model folder (an exclusive output the app imports) and reads the program
   const { app, filename } = configProject(t, 'model:\n');
   const { config, job } = await modelJobOf(filename);
-  const output = path.join(app, 'src/generated/models');
+  const output = path.join(app, '.golem/models');
   assert.equal(job.id, 'model');
   assert.equal(job.package, '@exprtlabs/golem-model');
   assert.deepEqual(job.facts, {
-    id: 'model', outputs: [{ path: output, kind: 'folder', importedByApp: true }], ownedRoots: [app], inputFiles: [], inputFolders: [], readsProgram: true,
+    id: 'model', outputs: [{ path: output, kind: 'folder', importedByApp: true }], ownedRoots: [output], scanRoots: [app], inputFiles: [], inputFolders: [], readsProgram: true,
     provides: ['ModelBoundary', 'CodecsHost'], needs: [], hooks: ['model.validatorEnhancer', 'model.codecData'], watch: [{ suffixes: ['.model.ts', '.models.ts'] }],
   });
   assert.deepEqual(job.options, { root: app, directory: app, output, tsconfig: path.join(app, 'tsconfig.json'), profile: config.profile });
@@ -1135,7 +1103,7 @@ test('model sources, suffixes and output reach the options and the boundary; the
   const { app, filename } = configProject(t, 'exact: false\nmodel:\n  output: gen/models\n  suffixes: [.entity.ts, .record.mts]\n  sources: [a/b/x.entity.ts, a/y.record.mts]\n');
   const { job, config } = await modelJobOf(filename);
   assert.deepEqual(job.facts.outputs, [{ path: path.join(app, 'gen/models'), kind: 'folder', importedByApp: true }]);
-  assert.deepEqual(job.facts.ownedRoots, [path.join(app, 'a/b'), path.join(app, 'a'), app]);
+  assert.deepEqual(job.facts.ownedRoots, [path.join(app, 'gen/models')]);
   // A job with a list of sources reads those files and no others: nothing is watched for new ones.
   assert.deepEqual(job.facts.watch, []);
   assert.deepEqual(job.options, {
@@ -1205,7 +1173,7 @@ for (const [name, output, resolved] of [
     fs.mkdirSync(path.join(root, 'outside'));
     fs.symlinkSync(path.join(root, 'outside'), path.join(app, 'linked'), 'dir');
     await assert.rejects(() => resolveConfig(filename), (error: unknown) => error instanceof JobRuleError
-      && error.message === `Job model: output ${path.relative(process.cwd(), path.join(root, resolved))} is outside the tsconfig directory ${path.relative(process.cwd(), app)}. Move it inside.`);
+      && error.message === `Job model: root ${path.relative(process.cwd(), path.join(root, resolved))} is outside ${path.relative(process.cwd(), app)}; use one golem.yaml per tsconfig.`);
     assert.deepEqual(fs.readdirSync(path.join(root, 'outside')), []);
   });
 }

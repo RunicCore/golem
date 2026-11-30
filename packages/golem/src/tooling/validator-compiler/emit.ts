@@ -1,4 +1,4 @@
-import { code, helperDefinitions, identifier as identifierCode, join, nameOf, NameTable, render, runtimeImports, type Code, type ImportOptions } from '../code.js';
+import { code, helperDefinitions, identifier as identifierCode, join, literal, nameOf, NameTable, render, runtimeImports, type Code, type ImportOptions } from '../code.js';
 import type { IrFunction, IrModule } from './ir.js';
 import { compareText } from '../generator-core.js';
 import { NEWLINE, SANITY, NOTATIONS, functionParameters, valueParameter, FunctionSlots, callFunction, type CalleeSlot, type CheckForm, type Notation } from './function-names.js';
@@ -32,6 +32,17 @@ interface EmitResult {
   /** The name each root's fast check is exported under, by root name; only roots that have one. */
   readonly fastExports: ReadonlyMap<string, string>;
   /** The names each root's structure check and predicates-only pass are exported under, by root name; only roots that have them. */
+  readonly passExports: ReadonlyMap<string, PassExports>;
+}
+
+export interface SplitEmitResult {
+  /** Shared chunk source (empty string when no root or helper belongs to shared). */
+  readonly shared: string;
+  /** Per-chunk source, keyed by chunk name (only non-empty chunks). */
+  readonly chunks: ReadonlyMap<string, string>;
+  /** Which chunk each root is exported from (`'_shared'` or chunk name). */
+  readonly rootChunks: ReadonlyMap<string, string>;
+  readonly fastExports: ReadonlyMap<string, string>;
   readonly passExports: ReadonlyMap<string, PassExports>;
 }
 
@@ -205,16 +216,25 @@ function stayingSlotOf({ slots }: Emission, { representative }: Reached): Callee
 }
 
 /** Second pass: only the functions that stay, so the constants and helpers are those they use. */
-function writeStaying({ module, target, fastMode, slots, notation }: Emission, { kept, fastKept }: Reached, stayingSlot: CalleeSlot): { readonly state: ModuleState; readonly functions: readonly Code[]; readonly fastFunctions: readonly Code[] } {
+function writeStaying(
+  { module, target, fastMode, slots, notation }: Emission,
+  kept: readonly number[],
+  fastKept: ReadonlySet<number>,
+  stayingSlot: CalleeSlot,
+  exportedFull?: ReadonlySet<number>,
+  exportedFast?: ReadonlySet<number>,
+): { readonly state: ModuleState; readonly functions: readonly Code[]; readonly fastFunctions: readonly Code[] } {
   const state = new ModuleState(notation);
   state.importValidations(module.validations);
   const functions = kept.map(id => {
     const { parameters, body } = writeFunction(state, module, target, stayingSlot, module.functions[id], FULL_VALIDATOR);
-    return code`function ${nameOf(slots.of(id, 'full'))}(${parameters})${notation.verdict} {\n${body}`;
+    const prefix = exportedFull?.has(id) ? code`export ` : code``;
+    return code`${prefix}function ${nameOf(slots.of(id, 'full'))}(${parameters})${notation.verdict} {\n${body}`;
   });
   const fastFunctions = fastMode === undefined ? [] : [...fastKept].sort((first, second) => first - second).map(id => {
     const { parameter, body } = writeFastCheck(state, module, target, stayingSlot, module.functions[id], fastMode);
-    return code`function ${nameOf(slots.of(id, 'fast'))}(${parameter})${notation.verdict} {\n${body}`;
+    const prefix = exportedFast?.has(id) ? code`export ` : code``;
+    return code`${prefix}function ${nameOf(slots.of(id, 'fast'))}(${parameter})${notation.verdict} {\n${body}`;
   });
   return { state, functions, fastFunctions };
 }
@@ -228,9 +248,14 @@ interface Exported {
   readonly passExports: ReadonlyMap<string, PassExports>;
 }
 
-/** The exported wrapper of each root, of each fast check, and of each root's two passes. */
-function writeExports({ module, target, fastRootExports, passRoots, notation }: Emission, stayingSlot: CalleeSlot): Exported {
-  const exported = exportNames(module.exports.map(({ name }) => name));
+/** The exported wrapper of each included root, of each fast check, and of each root's two passes. */
+function writeChunkExports(
+  { module, target, fastRootExports, passRoots, notation }: Emission,
+  stayingSlot: CalleeSlot,
+  exported: ReadonlyMap<string, RootExportNames>,
+  includedRoots?: ReadonlySet<string>,
+): Exported {
+  const included = (name: string): boolean => includedRoots === undefined || includedRoots.has(name);
   const exportsOf = (name: string): RootExportNames => {
     const known = exported.get(name);
     if (known === undefined) throw new Error(`The validator compiler has no export name for the root ${JSON.stringify(name)}.`);
@@ -245,18 +270,36 @@ function writeExports({ module, target, fastRootExports, passRoots, notation }: 
   return issues;
 }`;
   };
-  const wrappers = module.exports.map(({ name, fn }) => issuesOf(exportsOf(name).validate, fn));
-  const fastNamed = fastRootExports.map(({ name, fn }) => ({ name, fn, exportName: exportsOf(name).fast }));
+  const wrappers = module.exports.filter(({ name }) => included(name)).map(({ name, fn }) => issuesOf(exportsOf(name).validate, fn));
+  const fastNamed = fastRootExports.filter(({ name }) => included(name)).map(({ name, fn }) => ({ name, fn, exportName: exportsOf(name).fast }));
   const fastExports = new Map(fastNamed.map(({ name, exportName }) => [name, exportName] as const));
   // The fast check itself is the export: a valid value takes no extra call.
   const fastWrappers = fastNamed.map(({ fn, exportName }) => code`export const ${identifierCode(exportName)}${notation.fastCheck} = ${nameOf(stayingSlot(target(fn), 'fast'))};`);
-  const passNamed = passRoots.map(({ name, structure, predicates }) => ({ name, structure, predicates, passNames: exportsOf(name).passes }));
+  const passNamed = passRoots.filter(({ name }) => included(name)).map(({ name, structure, predicates }) => ({ name, structure, predicates, passNames: exportsOf(name).passes }));
   const passExports = new Map(passNamed.map(({ name, passNames }) => [name, passNames] as const));
   const passWrappers = passNamed.flatMap(({ structure, predicates, passNames }) => [
     code`export const ${identifierCode(passNames.structure)}${notation.fastCheck} = ${nameOf(stayingSlot(target(structure), 'fast'))};`,
     issuesOf(passNames.predicates, predicates),
   ]);
   return { wrappers, fastWrappers, passWrappers, fastExports, passExports };
+}
+
+function renderModuleChunk(
+  state: ModuleState,
+  names: NameTable,
+  contents: readonly Code[],
+  options: EmitOptions,
+  extraImports: readonly Code[] = [],
+): string {
+  const everything = join(contents, NEWLINE);
+  return render(join([
+    ...runtimeImports(everything, { ...(options.specifiers === undefined ? {} : { specifiers: options.specifiers }), quote: '"' }),
+    ...extraImports,
+    ...state.validationImports(),
+    ...helperDefinitions(everything),
+    ...contents,
+    code``,
+  ], NEWLINE), names);
 }
 
 /**
@@ -271,20 +314,190 @@ export function emit(module: IrModule, options: EmitOptions): EmitResult {
   const reached = reachedFunctions(emission, surveyFunctions(emission));
   const stayingSlot = stayingSlotOf(emission, reached);
   const names = declareFunctionNames(emission, reached);
-  const { state, functions, fastFunctions } = writeStaying(emission, reached, stayingSlot);
-  const { wrappers, fastWrappers, passWrappers, fastExports, passExports } = writeExports(emission, stayingSlot);
+  const { state, functions, fastFunctions } = writeStaying(emission, reached.kept, reached.fastKept, stayingSlot);
+  const exported = exportNames(emission.module.exports.map(({ name }) => name));
+  const { wrappers, fastWrappers, passWrappers, fastExports, passExports } = writeChunkExports(emission, stayingSlot, exported);
   // The imports and the helpers come from the parts of everything the file holds.
   const contents = [...state.constantDeclarations(), ...functions, ...fastFunctions, ...wrappers, ...fastWrappers, ...passWrappers];
-  const everything = join(contents, NEWLINE);
   return {
-    source: render(join([
-      ...runtimeImports(everything, { ...(options.specifiers === undefined ? {} : { specifiers: options.specifiers }), quote: '"' }),
-      ...state.validationImports(),
-      ...helperDefinitions(everything),
-      ...contents,
-      code``,
-    ], NEWLINE), names),
+    source: renderModuleChunk(state, names, contents, options),
     fastExports,
     passExports,
+  };
+}
+
+const SHARED_CHUNK = '_shared';
+
+/**
+ * Emits a tree-shakable split of `module`: a shared module for unclaimed roots and any helper function
+ * reachable by `>= 2` chunks (closed downwards), plus one module per named chunk containing only its
+ * roots and private helpers, importing the shared helpers it calls from `options.sharedModuleSpecifier`.
+ */
+export function emitSplit(
+  module: IrModule,
+  chunks: ReadonlyMap<string, ReadonlySet<string>>,
+  options: EmitOptions & { readonly sharedModuleSpecifier: string; readonly sharedExportPrefix?: string },
+): SplitEmitResult {
+  const emission = startEmission(module, options);
+  const written = surveyFunctions(emission);
+  const reached = reachedFunctions(emission, written);
+  const stayingSlot = stayingSlotOf(emission, reached);
+  const names = declareFunctionNames(emission, reached);
+  const exported = exportNames(emission.module.exports.map(({ name }) => name));
+  const repOf = (id: number): number => reached.representative.get(id) ?? id;
+
+  // Assign each root in module.exports to its owning chunk (or _shared if unclaimed / claimed by multiple).
+  const rootChunks = new Map<string, string>();
+  const rootsByChunk = new Map<string, Set<string>>();
+  const addRootToChunk = (chunkName: string, rootName: string): void => {
+    rootChunks.set(rootName, chunkName);
+    let set = rootsByChunk.get(chunkName);
+    if (set === undefined) {
+      set = new Set();
+      rootsByChunk.set(chunkName, set);
+    }
+    set.add(rootName);
+  };
+  for (const { name } of emission.module.exports) {
+    const claimants: string[] = [];
+    for (const [chunkName, rootSet] of chunks) {
+      if (chunkName !== SHARED_CHUNK && rootSet.has(name)) claimants.push(chunkName);
+    }
+    addRootToChunk(claimants.length === 1 && claimants[0] !== undefined ? claimants[0] : SHARED_CHUNK, name);
+  }
+
+  const directSeeds = (chunkRoots: ReadonlySet<string>): { readonly full: readonly number[]; readonly fast: readonly number[] } => ({
+    full: [
+      ...emission.module.exports.filter(({ name }) => chunkRoots.has(name)).map(({ fn }) => repOf(emission.target(fn))),
+      ...emission.passRoots.filter(({ name }) => chunkRoots.has(name)).map(({ predicates }) => repOf(emission.target(predicates))),
+    ],
+    fast: [
+      ...emission.fastRootExports.filter(({ name }) => chunkRoots.has(name)).map(({ fn }) => repOf(emission.target(fn))),
+      ...emission.passRoots.filter(({ name }) => chunkRoots.has(name)).map(({ structure }) => repOf(emission.target(structure))),
+    ],
+  });
+  const fastCallees = (id: number): readonly number[] => [...(written.get(id)?.fast?.fastCalls ?? [])].map(repOf);
+  const fastToFullCallees = (id: number): readonly number[] => [...(written.get(id)?.fast?.calls ?? [])].map(repOf);
+  const fullCallees = (id: number): readonly number[] => [...(written.get(id)?.calls ?? [])].map(repOf);
+
+  const reachableFor = (seeds: { readonly full: readonly number[]; readonly fast: readonly number[] }): { readonly full: ReadonlySet<number>; readonly fast: ReadonlySet<number> } => {
+    const fast = reachable(seeds.fast, fastCallees);
+    const full = reachable([...seeds.full, ...[...fast].flatMap(fastToFullCallees)], fullCallees);
+    return { full, fast };
+  };
+
+  // Track which operation chunks reach each staying function (full and fast separately).
+  const fullOwners = new Map<number, Set<string>>();
+  const fastOwners = new Map<number, Set<string>>();
+  const chunkSeeds = new Map<string, { readonly full: readonly number[]; readonly fast: readonly number[] }>();
+  const operationChunkNames = [...rootsByChunk.keys()].filter((name) => name !== SHARED_CHUNK).sort(compareText);
+  for (const chunkName of operationChunkNames) {
+    const chunkRoots = rootsByChunk.get(chunkName);
+    if (chunkRoots === undefined) continue;
+    const seeds = directSeeds(chunkRoots);
+    chunkSeeds.set(chunkName, seeds);
+    const reachedInChunk = reachableFor(seeds);
+    for (const id of reachedInChunk.full) {
+      let owners = fullOwners.get(id);
+      if (owners === undefined) { owners = new Set(); fullOwners.set(id, owners); }
+      owners.add(chunkName);
+    }
+    for (const id of reachedInChunk.fast) {
+      let owners = fastOwners.get(id);
+      if (owners === undefined) { owners = new Set(); fastOwners.set(id, owners); }
+      owners.add(chunkName);
+    }
+  }
+
+  // Functions belonging to _shared: reached by _shared roots, or reached by >= 2 operation chunks, closed downwards.
+  const sharedRoots = rootsByChunk.get(SHARED_CHUNK) ?? new Set<string>();
+  const sharedRootSeeds = directSeeds(sharedRoots);
+  const sharedFastSeed: number[] = [...sharedRootSeeds.fast];
+  for (const id of reached.fastKept) {
+    if ((fastOwners.get(id)?.size ?? 0) >= 2) sharedFastSeed.push(id);
+  }
+  const sharedFullSeed: number[] = [...sharedRootSeeds.full];
+  for (const id of reached.kept) {
+    if ((fullOwners.get(id)?.size ?? 0) >= 2) sharedFullSeed.push(id);
+  }
+  const { full: sharedFull, fast: sharedFast } = reachableFor({ full: sharedFullSeed, fast: sharedFastSeed });
+
+  // For each operation chunk, collect its private functions and the _shared functions it directly calls.
+  const exportedSharedFull = new Set<number>();
+  const exportedSharedFast = new Set<number>();
+  const chunkPlans = new Map<string, {
+    readonly roots: ReadonlySet<string>;
+    readonly privateFull: readonly number[];
+    readonly privateFast: ReadonlySet<number>;
+    readonly importedSharedFull: ReadonlySet<number>;
+    readonly importedSharedFast: ReadonlySet<number>;
+  }>();
+
+  for (const chunkName of operationChunkNames) {
+    const chunkRoots = rootsByChunk.get(chunkName);
+    const seeds = chunkSeeds.get(chunkName);
+    if (chunkRoots === undefined || seeds === undefined) continue;
+    const privateFull = reached.kept.filter((id) => !sharedFull.has(id) && (fullOwners.get(id)?.has(chunkName) ?? false));
+    const privateFast = new Set([...reached.fastKept].filter((id) => !sharedFast.has(id) && (fastOwners.get(id)?.has(chunkName) ?? false)));
+    const importedSharedFull = new Set<number>();
+    const importedSharedFast = new Set<number>();
+    for (const id of seeds.full) if (sharedFull.has(id)) importedSharedFull.add(id);
+    for (const id of seeds.fast) if (sharedFast.has(id)) importedSharedFast.add(id);
+    for (const id of privateFull) {
+      for (const callee of fullCallees(id)) if (sharedFull.has(callee)) importedSharedFull.add(callee);
+    }
+    for (const id of privateFast) {
+      for (const callee of fastCallees(id)) if (sharedFast.has(callee)) importedSharedFast.add(callee);
+      for (const callee of fastToFullCallees(id)) if (sharedFull.has(callee)) importedSharedFull.add(callee);
+    }
+    for (const id of importedSharedFull) exportedSharedFull.add(id);
+    for (const id of importedSharedFast) exportedSharedFast.add(id);
+    chunkPlans.set(chunkName, { roots: chunkRoots, privateFull, privateFast, importedSharedFull, importedSharedFast });
+  }
+
+  const allFastExports = new Map<string, string>();
+  const allPassExports = new Map<string, PassExports>();
+  const collectExports = (chunkExported: Exported): void => {
+    for (const [k, v] of chunkExported.fastExports) allFastExports.set(k, v);
+    for (const [k, v] of chunkExported.passExports) allPassExports.set(k, v);
+  };
+
+  // Emit _shared chunk if it has any roots or functions.
+  const sharedKeptFull = reached.kept.filter((id) => sharedFull.has(id));
+  const sharedKeptFast = new Set([...reached.fastKept].filter((id) => sharedFast.has(id)));
+  let shared = '';
+  if (sharedRoots.size > 0 || sharedKeptFull.length > 0 || sharedKeptFast.size > 0) {
+    const { state, functions, fastFunctions } = writeStaying(emission, sharedKeptFull, sharedKeptFast, stayingSlot, exportedSharedFull, exportedSharedFast);
+    const chunkExported = writeChunkExports(emission, stayingSlot, exported, sharedRoots);
+    collectExports(chunkExported);
+    const contents = [...state.constantDeclarations(), ...functions, ...fastFunctions, ...chunkExported.wrappers, ...chunkExported.fastWrappers, ...chunkExported.passWrappers];
+    shared = renderModuleChunk(state, names, contents, options);
+  }
+
+  // Emit each operation chunk.
+  const emittedChunks = new Map<string, string>();
+  for (const chunkName of operationChunkNames) {
+    const plan = chunkPlans.get(chunkName);
+    if (plan === undefined || plan.roots.size === 0) continue;
+    const { state, functions, fastFunctions } = writeStaying(emission, plan.privateFull, plan.privateFast, stayingSlot);
+    const chunkExported = writeChunkExports(emission, stayingSlot, exported, plan.roots);
+    collectExports(chunkExported);
+    const importedSharedNames = [
+      ...[...plan.importedSharedFull].map((id) => names.resolve(emission.slots.of(id, 'full'))),
+      ...[...plan.importedSharedFast].map((id) => names.resolve(emission.slots.of(id, 'fast'))),
+    ].sort(compareText);
+    const sharedImport = importedSharedNames.length === 0
+      ? []
+      : [code`import { ${join(importedSharedNames.map(identifierCode), code`, `)} } from ${literal(options.sharedModuleSpecifier)};`];
+    const contents = [...state.constantDeclarations(), ...functions, ...fastFunctions, ...chunkExported.wrappers, ...chunkExported.fastWrappers, ...chunkExported.passWrappers];
+    emittedChunks.set(chunkName, renderModuleChunk(state, names, contents, options, sharedImport));
+  }
+
+  return {
+    shared,
+    chunks: emittedChunks,
+    rootChunks,
+    fastExports: allFastExports,
+    passExports: allPassExports,
   };
 }

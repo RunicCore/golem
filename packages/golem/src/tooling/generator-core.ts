@@ -282,13 +282,12 @@ export interface JobPlanParts<Options = unknown> {
   readonly facts: JobFacts;
   /** What the generator receives as its context. Core reads none of it; it is compared as stable JSON for the job cache. */
   readonly options: Options;
+  /** Updated contract values when the second pass refines a contract this job provides. */
+  readonly provided?: ContractValues;
 }
 
 /** One job that a plan entry declares in the first pass. */
-export interface PlannedJob<Options = unknown> extends JobPlanParts<Options> {
-  /** The value of each contract in `facts.provides`. It comes from the job's own block, so it is known in the first pass. */
-  readonly provided?: ContractValues;
-}
+export interface PlannedJob<Options = unknown> extends JobPlanParts<Options> {}
 
 /** What core hands to a plan entry for one of its jobs in the second pass. */
 interface PlanContracts {

@@ -13,7 +13,7 @@ const homeHtml = path.join(dist, 'index.html');
 test('the built home page server-renders the hero and the final stage state', () => {
   assert.ok(existsSync(homeHtml), 'run npm run docs:build first');
   const html = readFileSync(homeHtml, 'utf8');
-  for (const text of ['Write the type once', 'Quick start', 'TTask = IModel', 'task.model.ts', 'class TTaskBaseModel', 'MinLength&lt;1&gt;', 'TSerde&lt;typeof toPriorityWord', 'priority 2 → &quot;normal&quot;']) {
+  for (const text of ['Write the type once', 'Quick start', 'TTask = IModel', 'task.model.ts', 'extends model&lt;TTask&gt;()', 'MinLength&lt;1&gt;', 'TSerde&lt;typeof toPriorityWord', 'priority 2 → &quot;normal&quot;']) {
     assert.ok(html.includes(text), `home HTML lacks "${text}"`);
   }
   const stage = html.slice(html.indexOf('home-stage'));
@@ -118,6 +118,6 @@ test('the built quick start page shows both TypeScript ranges in the peer row of
   for (const name of ['@exprtlabs/golem-model', '@exprtlabs/golem-ts-openapi']) {
     const row = rows.filter(r => r.includes(`<td><code>${name}</code></td>`));
     assert.equal(row.length, 1, `one peer row for ${name}`);
-    for (const range of ['&gt;=6.0.0 &lt;7', '&gt;=7.1.0-0 &lt;8']) assert.ok(row[0].includes(range), `${name} row lacks "${range}"`);
+    for (const range of ['&gt;=7.1.0-0 &lt;8']) assert.ok(row[0].includes(range), `${name} row lacks "${range}"`);
   }
 });

@@ -56,9 +56,21 @@ function benchmarkSiteProjection(results: BenchmarkResults): BenchmarkSiteProjec
   });
   const sha = results.git.sha === 'uncommitted' ? 'uncommitted source' : results.git.sha.slice(0, 7) + (results.git.dirty ? ' + local changes' : '');
   const { node, cpu, os, arch } = results.environment;
+  const golemVersion = results.packages['@exprtlabs/golem'];
+  const spread = results.noise !== undefined ? `spread ${(results.noise.controlSpread * 100).toFixed(1)}%` : undefined;
+  const parts = [
+    `Measured ${results.measuredAt.slice(0, 10)}`,
+    ...(golemVersion ? [`Golem ${golemVersion}`] : []),
+    `Node ${node}`,
+    cpu,
+    `${os}/${arch}`,
+    sha,
+    `median ops/s of ${results.settings.batches} batches`,
+    ...(spread ? [spread] : []),
+  ];
   return {
     schemaVersion: 1,
-    measured: `Measured ${results.measuredAt.slice(0, 10)} · Node ${node} · ${cpu} · ${os}/${arch} · ${sha} · median ops/s of ${results.settings.batches} batches`,
+    measured: parts.join(' · '),
     columns,
     speeds,
     cost,

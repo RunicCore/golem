@@ -1,4 +1,3 @@
-// lane: typescript6 the project references of the TypeScript 6 program, which reads a referenced project as its declaration output; the TypeScript 7.1 lane reads it through a module resolver
 // golem build builds a tsconfig that has `references` as `tsc -p` builds it. The solution tsconfig and -b stay refused, with the command for each project.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -34,7 +33,7 @@ async function assertBuildsAsTsc(root: string): Promise<Map<string, string>> {
   const tsc = await command(root, process.execPath, [TSC, '-p', 'tsconfig.json'], { allowFailure: true });
   assert.equal(tsc.code, 0, tsc.stdout);
   const tscFiles = files(path.join(root, 'build'));
-  assert.deepEqual([...golemFiles.keys()].toSorted(), [...tscFiles.keys()].toSorted());
+  assert.deepEqual([...golemFiles.keys()].filter((file) => !file.startsWith('__golem__/')).toSorted(), [...tscFiles.keys()].toSorted());
   for (const file of ['use.d.ts', 'use.d.ts.map']) assert.equal(golemFiles.get(file), tscFiles.get(file), file);
   return golemFiles;
 }

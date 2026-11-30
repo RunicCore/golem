@@ -1,17 +1,16 @@
 // #region model-definition
 // #region model-declaration
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 import { asGenObservable } from '@exprtlabs/golem-openapi-ts/mobx';
 import { getValidator } from '@exprtlabs/golem/validation';
 import { action, computed } from 'mobx';
 import type { TMoney } from '../sdk/index.js';
-import { TPaymentEditorBaseModel, type TPaymentEditorInit } from './payment-editor.model.generated.js';
 
 export type TPaymentEditor = IModel<{ money: TMoney; note: string }>;
 // #endregion model-declaration
 
-export class PaymentEditor extends TPaymentEditorBaseModel {
-  public constructor(values: TPaymentEditorInit = {}) {
+export class PaymentEditor extends model<TPaymentEditor>() {
+  public constructor(values: Partial<ModelInit<TPaymentEditor>> = {}) {
     super({ money: { amount: '0.00', currency: 'USD' }, note: '', ...values });
     asGenObservable(this, { summary: computed, setAmount: action, setCurrency: action, setNote: action });
     getValidator(this).extend({ note: value => value.length <= 140 || 'Keep the note within 140 characters' });

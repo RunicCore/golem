@@ -13,15 +13,14 @@ const profiles: readonly (readonly [string, GolemProfile])[] = [
 ];
 
 const sources = {
-  'alias.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TJsonHolderBaseModel, TStampsBaseModel } from './alias.model.generated.js';
+  'alias.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type Stamped = { at: Date; next: Stamped[] };
 export type DateTree = string | { at: Date; kids: DateTree[] };
 export type TJsonHolder = IModel<{ value: JsonValue; many: JsonValue[] }>;
 export type TStamps = IModel<{ list: Stamped[]; one: Stamped | null; tree: DateTree[] }>;
-export class JsonHolder extends TJsonHolderBaseModel {}
-export class Stamps extends TStampsBaseModel {}
+export class JsonHolder extends model<TJsonHolder>() {}
+export class Stamps extends model<TStamps>() {}
 `,
 };
 
@@ -31,8 +30,8 @@ for (const [label, profile] of profiles) {
   test(`a JsonValue field converts nothing, and a recursive alias that holds a date decodes it at every depth (${label})`, async (t: TestContext) => {
     // protects: T-221 an alias that reaches no date, serde value or model has no conversion call; one that holds a date converts
     const { root } = await buildRecursiveProject(t, 'golem-recursive-alias-conversion-', sources, profile);
-    const generated = fs.readFileSync(path.join(root, 'src/alias.model.generated.ts'), 'utf8');
-    const codecs = await loadFunctions(path.join(root, 'build/alias.model.generated.js'), ['fromWireFormatTJsonHolder', 'toWireFormatTJsonHolder', 'fromWireFormatTStamps', 'toWireFormatTStamps', 'stringifyTStamps', ...(profile.validation ? ['validateTStamps'] : [])]);
+    const generated = fs.readFileSync(path.join(root, '.golem/models/src/alias.model.generated.ts'), 'utf8');
+    const codecs = await loadFunctions(path.join(root, 'build/__golem__/models/src/alias.model.generated.js'), ['fromWireFormatTJsonHolder', 'toWireFormatTJsonHolder', 'fromWireFormatTStamps', 'toWireFormatTStamps', 'stringifyTStamps', ...(profile.validation ? ['validateTStamps'] : [])]);
     const { JsonHolder } = await loadModelClasses(path.join(root, 'build/alias.model.js'), ['JsonHolder']);
 
     assert.equal(/(decode|init|encode)JsonValue\b/.test(generated), false, 'a JsonValue field has no conversion call');

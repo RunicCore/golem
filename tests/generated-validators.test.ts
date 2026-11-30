@@ -43,7 +43,7 @@ function validationProject(t: TestContext, filename: string, lines: readonly str
 function builtValidators(value: ModelProject): string {
   const artifact = generatedModelFiles(value.root).find(item => item.path.endsWith('/models.validators.generated.ts'));
   assert.ok(artifact, 'generated validators artifact');
-  return path.join(value.root, 'build', path.relative(value.sourceRoot, artifact.path).replace(/\.ts$/, '.js'));
+  return path.join(value.root, 'build/__golem__/models/models.validators.generated.js');
 }
 
 async function compile(root: string): Promise<void> {
@@ -263,12 +263,11 @@ test('generated object codecs close nested schemas and keep first/all and contex
   assert.match(generated, /import \{ [^}]*\bvalidate_\w+_[0-9a-f]{8}[^}]*\} from "[^"]*models\.validators\.generated\.js";/, 'a model file imports the generated validators');
 
   const validatorsPath = builtValidators(value);
-  const { Root } = await loadModelClasses(path.join(value.root, 'build/root.model.js'), ['Root']);
-  const { TLeafBaseModel, TMiddleBaseModel, TRootBaseModel } = await loadModelClasses(path.join(value.root, 'build/root.model.generated.js'), ['TLeafBaseModel', 'TMiddleBaseModel', 'TRootBaseModel']);
+  const { Leaf, Middle, Root } = await loadModelClasses(path.join(value.root, 'build/root.model.js'), ['Leaf', 'Middle', 'Root']);
   const { findGeneratedModelDefinitionForConstructor, requireObjectCodec } = await import('@exprtlabs/golem/internal/model-runtime');
   const findCodecIdForConstructor = (constructor: Function): string | undefined => findGeneratedModelDefinitionForConstructor(constructor)?.codecId;
   const { getValidator, validateInstance } = await import('@exprtlabs/golem/validation');
-  const codecId = findCodecIdForConstructor(TRootBaseModel);
+  const codecId = findCodecIdForConstructor(Root);
   assert.ok(codecId, 'generated root model has a registered codec id');
   const codec = requireObjectCodec(codecId);
   const wire = {
@@ -279,8 +278,8 @@ test('generated object codecs close nested schemas and keep first/all and contex
   const invalid = new Root(wire);
   // A root named by its codec id is exported as `validate_` and the id.
   const validateRoot = await loadValidator(validatorsPath, `validate_${codecId}`);
-  assert.ok(findCodecIdForConstructor(TLeafBaseModel));
-  assert.ok(findCodecIdForConstructor(TMiddleBaseModel));
+  assert.ok(findCodecIdForConstructor(Leaf));
+  assert.ok(findCodecIdForConstructor(Middle));
   assert.equal(validateRoot(wire, false).length, 1, 'the first issue only');
   assert.deepEqual(
     validateRoot(wire, true).map(issue => issue.path.join('.')).sort(),

@@ -23,14 +23,13 @@ export type $d = IModel<{ id: string }>;
 export type $D = IModel<{ at: Date }>;
 export type $d1 = IModel<{ n: number }>;
 `,
-    'a.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TABaseModel } from './a.model.generated.js';
+    'a.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { $d, $D, $d1 } from './d.model.js';
 export type TA = IModel<{ d: $d; big: $D; one: $d1 }>;
-export class A extends TABaseModel {}
+export class A extends model<TA>() {}
 `,
   });
-  const generated = await buildAndImport(root, 'a.model.generated.js');
+  const generated = await buildAndImport(root, '__golem__/models/src/a.model.generated.js');
   const parsed = generated.parseTA('{"d":{"id":"x"},"big":{"at":"2020-01-01T00:00:00.000Z"},"one":{"n":1}}');
   assert.equal(parsed.d.id, 'x');
   assert.equal(parsed.big.at.toISOString(), '2020-01-01T00:00:00.000Z');
@@ -45,14 +44,13 @@ test('an IObject alias named with a leading $ generates when another model file 
     'd.model.ts': `import type { IObject } from '@exprtlabs/golem/model';
 export type $o = IObject<{ id: string }>;
 `,
-    'a.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TABaseModel } from './a.model.generated.js';
+    'a.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { $o } from './d.model.js';
 export type TA = IModel<{ o: $o }>;
-export class A extends TABaseModel {}
+export class A extends model<TA>() {}
 `,
   });
-  const generated = await buildAndImport(root, 'a.model.generated.js');
+  const generated = await buildAndImport(root, '__golem__/models/src/a.model.generated.js');
   assert.equal(generated.parseTA('{"o":{"id":"x"}}').o.id, 'x');
   assert.throws(() => generated.parseTA('{"o":{"id":5}}'), LibError);
 });
@@ -65,15 +63,17 @@ test('two model files that import each other decode through parse when the model
 import type { Order } from './order.js';
 export type $Customer = IModel<{ name: string; orders: Order[] }>;
 `,
-    'customer.ts': `import { $CustomerBaseModel } from './customer.model.generated.js';
-export class Customer extends $CustomerBaseModel {}
+    'customer.ts': `import { model } from '@exprtlabs/golem/model';
+import type { $Customer } from './customer.model.js';
+export class Customer extends model<$Customer>() {}
 `,
     'order.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
 import type { Customer } from './customer.js';
 export type $Order = IModel<{ id: string; customer: Customer }>;
 `,
-    'order.ts': `import { $OrderBaseModel } from './order.model.generated.js';
-export class Order extends $OrderBaseModel {}
+    'order.ts': `import { model } from '@exprtlabs/golem/model';
+import type { $Order } from './order.model.js';
+export class Order extends model<$Order>() {}
 `,
     'use.ts': `import { parse } from '@exprtlabs/golem/serde';
 import type { $Order } from './order.model.js';

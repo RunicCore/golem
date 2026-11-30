@@ -1,11 +1,10 @@
-// lane: typescript6 ProgramSession: a watch reuses one program across edits and tsconfig path-mapping changes
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { stopChild, workspace } from './support/process.js';
-import { compilerChildren, generationWatchFixture, skipWithoutCompilerServer } from './support/generation-watch.js';
+import { compilerChildren, generationWatchFixture } from './support/generation-watch.js';
 import { until } from './support/watch-wait.js';
 import { runLines } from './support/watch-runs.js';
 
@@ -31,7 +30,7 @@ test('watch reuses one compiler across edits and tsconfig path-mapping changes',
   const writeModel = (imports: readonly string[], fields: string): void => {
     fs.writeFileSync(modelSource, [...imports, original.replace('note: string', `note: string; ${fields}`)].join('\n'));
   };
-  const companion = path.join(root, 'src/cart.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/cart.model.generated.ts');
   const generated = (): string => fs.existsSync(companion) ? fs.readFileSync(companion, 'utf8') : '';
 
   const binary = path.join(workspace, 'packages/golem/dist/bin/golem.js');
@@ -50,9 +49,8 @@ test('watch reuses one compiler across edits and tsconfig path-mapping changes',
 
   try {
     await until(() => runs() >= 1, () => `initial generation ${context()}`);
-    // Only TypeScript 7 runs its compiler in a child process; the edits below must regenerate on both versions.
     const [compiler] = compilerChildren(child.pid!);
-    if (!skipWithoutCompilerServer) assert.ok(compiler, 'the watch keeps its compiler process between runs');
+    assert.ok(compiler, 'the watch keeps its compiler process between runs');
 
     // Every edit must reach the warm compiler, not only the first one.
     for (const field of ['firstEdit', 'secondEdit', 'thirdEdit']) {
@@ -73,7 +71,7 @@ test('watch reuses one compiler across edits and tsconfig path-mapping changes',
     );
     writeTsconfig('./shared/v2.ts', [...tsconfig.include, 'types/**/*.d.ts']);
     await until(() => generated().includes('ambientShape'), () => `an include edit is applied ${context()}`);
-    if (!skipWithoutCompilerServer) assert.deepEqual(compilerChildren(child.pid!), [compiler], 'edits reuse the running compiler');
+    assert.deepEqual(compilerChildren(child.pid!), [compiler], 'edits reuse the running compiler');
   } finally {
     await stopChild(child);
   }

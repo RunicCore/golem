@@ -32,11 +32,10 @@ test('a validating model project runs when its sources and its companions are im
   const root = await project(t, 'loader-js-specifiers', { generate: false });
   write(root, 'golem.yaml', 'version: 1\nvalidation: true\nmodel: {}\n');
   write(root, 'src/money.model.ts', [
-    "import type { IModel } from '@exprtlabs/golem/model';",
+    "import { model, type IModel } from '@exprtlabs/golem/model';",
     "import type { MinLength } from '@exprtlabs/golem/tags';",
-    "import { TMoneyBaseModel } from './money.model.generated.js';",
     'export type TMoney = IModel<{ currency: string & MinLength<3> }>;',
-    'export class Money extends TMoneyBaseModel {}',
+    'export class Money extends model<TMoney>() {}',
     '',
   ].join('\n'));
   write(root, 'src/main.ts', [

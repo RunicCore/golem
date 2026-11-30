@@ -1,7 +1,6 @@
 
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Discriminator } from '@exprtlabs/golem/tags';
-import { TEmailBaseModel, TPhoneBaseModel, TContactBookBaseModel } from './contacts.model.generated.js';
 export type TEmail = IModel<{ kind: 'email'; address: string }>;
 export type TPhone = IModel<{ kind: 'phone'; number: string }>;
 type Contact = TEmail | TPhone;
@@ -10,6 +9,6 @@ export type TContactBook = IModel<{
  selected: Extract<Contact, {kind:'email'}>;
  excluded: Exclude<Contact, {kind:'phone'}>;
 }>;
-export class Email extends TEmailBaseModel {}
-export class Phone extends TPhoneBaseModel {}
-export class ContactBook extends TContactBookBaseModel {}
+export class Email extends model<TEmail>() {}
+export class Phone extends model<TPhone>() {}
+export class ContactBook extends model<TContactBook>() {}

@@ -323,6 +323,7 @@ Every [build tool](/guide/build) scans each TypeScript file it compiles or loads
 
 | Call | Becomes |
 | --- | --- |
+| `model<T>()` | `modelBase(...)` plus a side-effect import of the generated codec file for `T` |
 | `stringify<T>(value)` | the generated `stringify` for `T` |
 | `parse<T>(text)` | the generated `parse` for `T`, constructing your class when `T` is a class |
 | `validate<T>(value)` | the generated `validate` for `T` |
@@ -360,7 +361,7 @@ The context of the generator that writes an OpenAPI document from controllers. `
 | `info` | Yes | — | OpenAPI `info` object. |
 | `profile` | Yes | — | `GolemProfile`. |
 | `exact` | No | `true` | Default for the `exact` option of a model that sets none. `golem.yaml` passes its root `exact`. |
-| `models` | No | omitted | The `model` block of the same `golem.yaml`: `root`, `directory` and `output` as absolute paths, and `suffixes`. With it, a shared model of the app, or a class that extends the generated base class of one, matches its model. `golem.yaml` passes it. |
+| `models` | No | omitted | The `model` block of the same `golem.yaml`: `root`, `directory` and `output` as absolute paths, and `suffixes`. With it, a shared model of the app, or a class that extends `model<T>()` of one, matches its model. `golem.yaml` passes it. |
 | `sources` | No | files that end in `suffixes` below `<root>/src` | Non-empty list of controller files. |
 | `suffixes` | No | `['.controller.ts']` | File-name endings that make a file below `<root>/src` a controller source. |
 | `openapiVersion` | No | `'3.2.0'` | `'3.2.0'` or `'3.1.2'`. |
@@ -463,7 +464,7 @@ The context of the model generator. Import the type from `@exprtlabs/golem-model
 | `profile` | Yes | — | `GolemProfile`. |
 | `directory` | No | `root` | The directory of the `golem.yaml`. Its `.golem/` receives the codec keys. |
 | `exact` | No | `true` | Default for the `exact` option of a model that sets none. `golem.yaml` passes its root `exact`. |
-| `output` | No | `<root>/src/generated/models` | Directory for files shared by all models of the job, and for the generated files of shared model files. |
+| `output` | No | `<root>/.golem/models` | Directory for all generated model files: local models, controller DTOs, shared models, golem-mode SDK codecs and `models.validators.generated.ts`. |
 | `sources` | No | files that end in `suffixes` below `<root>/src` | Model files. |
 | `suffixes` | No | `['.model.ts', '.models.ts']` | File-name endings that make a file below `<root>/src` a model source. |
 | `manifestInputs` | No | `[]` | SDK `model-manifest.json` files whose types your declarations use. |
@@ -474,7 +475,7 @@ The context of the model generator. Import the type from `@exprtlabs/golem-model
 | Helper | Signature | Returns |
 | --- | --- | --- |
 | `discoverModelSources` | `(root?, onInput?, suffixes?): string[]` | Model files below `<root>/src`, sorted. |
-| `generatedFilename` | `(source: string): string` | The generated file path: `task.model.ts` → `task.model.generated.ts`, `.models.ts` → `.models.generated.ts`. |
+| `generatedFilename` | `(source: string): string` | The generated file name with `.generated` inserted before the extension (emitted inside `model.output`). |
 | `isModelSource` | `(filename: string): boolean` | Whether the name ends in `.ts`, `.mts` or `.cts`, a declaration file such as `customer.model.d.ts` included, and is not a generated file. |
 | `discoverModelManifests` | `(root?, onInput?): string[]` | [`@exprtlabs/golem/manifest`](#manifest) re-export. |
 

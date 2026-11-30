@@ -6,17 +6,16 @@ import { generate } from '#model/generator';
 import { buildModelProject, createModelProject, writeModelGolemYaml, writeModelSources } from './model-project.js';
 import { loadWireRoundTrip } from './support/recursive-fixtures.js';
 
-const MODELS = `import type { IModel } from '@exprtlabs/golem/model';
-import { TCfgBaseModel, TSettingsBaseModel, TListBaseModel } from './cfg.model.generated.js';
+const MODELS = `import { model, type IModel } from '@exprtlabs/golem/model';
 export interface Cfg { name: string; patch?: Partial<Cfg> }
 export type Settings = { name: string; patch?: Partial<Settings> };
 export type Chain = { name: string; steps: Partial<Chain>[] };
 export type TCfg = IModel<Cfg>;
 export type TSettings = IModel<Settings>;
 export type TList = IModel<{ chain: Chain; loose: Partial<Chain> }>;
-export class CfgModel extends TCfgBaseModel {}
-export class SettingsModel extends TSettingsBaseModel {}
-export class ListModel extends TListBaseModel {}
+export class CfgModel extends model<TCfg>() {}
+export class SettingsModel extends model<TSettings>() {}
+export class ListModel extends model<TList>() {}
 `;
 
 for (const [label, profile] of [['validation off', { validation: false }], ['validation on', { validation: true }]] satisfies readonly (readonly [string, GolemProfile])[]) {
@@ -27,7 +26,7 @@ for (const [label, profile] of [['validation off', { validation: false }], ['val
     writeModelGolemYaml(root, profile);
     const built = await buildModelProject(root);
     assert.equal(built.code, 0, `${built.stdout}${built.stderr}`);
-    const wire = await loadWireRoundTrip(path.join(root, 'build/cfg.model.generated.js'), ['TCfg', 'TSettings', 'TList']);
+    const wire = await loadWireRoundTrip(path.join(root, 'build/__golem__/models/src/cfg.model.generated.js'), ['TCfg', 'TSettings', 'TList']);
     const cfg = { name: 'a', patch: { patch: { name: 'c', patch: {} } } };
     assert.deepEqual(wire('TCfg', cfg), cfg);
     assert.deepEqual(wire('TSettings', cfg), cfg);

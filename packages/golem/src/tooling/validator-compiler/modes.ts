@@ -1,7 +1,7 @@
 import { code, join, literal as literalCode, nameOf, type Code } from '../code.js';
 import type { IrObject, IrPatternProperty } from './ir.js';
 import { rt } from '../rt.js';
-import { PRESENT_KEY, presentKeysCode } from '../union-conversion.js';
+import { presentKeysCode } from '../union-conversion.js';
 import { PATH, PATH_LENGTH, COMMA, ISSUES, ALL, callFunction, type CallArguments } from './function-names.js';
 import { instanceFieldsOf, stateTest } from './local-helpers.js';
 import { patternExpression } from './module-state.js';
@@ -98,6 +98,8 @@ export interface KeyTest {
   readonly list?: KeyList;
   /** A local that is true when the key test met a key that `additionalProperties: false` forbids; the test runs after `required`. */
   readonly unknown?: Code;
+  /** A local that holds the unknown keys collected in the single key pass when `additionalProperties: false` forbids them in the full validator. */
+  readonly unknownKeys?: Code;
 }
 
 /** Which own values of an object the full validator reads before its checks. */
@@ -175,7 +177,105 @@ export function objectPresence(value: Code, captured: readonly Capture[] = []): 
  * holds the names of the value's own model: program state is never read, also when its name is a captured key.
  */
 function readCaptured(writer: FunctionWriter, value: Code, captured: readonly Capture[], fields: Code): void {
-  writer.line(presentKeysCode(value, captured, { skip: stateTest(fields, PRESENT_KEY), declare: local => code`${local}${writer.state.notation.read}` }));
+  writer.line(presentKeysCode(value, captured, { skip: key => stateTest(fields, key), declare: local => code`${local}${writer.state.notation.read}` }));
+}
+
+interface KeyPassOptions {
+  readonly collectUnknownKeys: boolean;
+  readonly allowUnread: boolean;
+}
+
+/**
+ * Shared single-pass `Object.keys` emitter used by both `fullKeyTest` and `fastKeyTest`.
+ * Reads declared keys, counts properties, and either collects unknown keys (`collectUnknownKeys: true`)
+ * or flags their presence (`collectUnknownKeys: false`), skipping program state of model instances.
+ */
+function emitKeyPass(
+  writer: FunctionWriter,
+  { check, value, captured, reads }: KeyTestRequest,
+  options: KeyPassOptions,
+): KeyTest {
+  const presence = objectPresence(value, captured);
+  if (!reads.all) {
+    if (captured.length > 0) {
+      const fields = writer.fresh('fields');
+      writer.line(code`const ${fields} = ${instanceFieldsOf(value)};`);
+      readCaptured(writer, value, captured, fields);
+    }
+    return { presence };
+  }
+  const fields = writer.fresh('fields');
+  const counts = check.minProperties !== undefined || check.maxProperties !== undefined;
+  const count = counts ? writer.fresh('count') : undefined;
+  const additional = reads.visitsAdditional ? check.additional : undefined;
+  const forbidsAdditional = additional?.kind === 'forbid';
+  const unknownKeys = forbidsAdditional && options.collectUnknownKeys ? writer.fresh('unknownKeys') : undefined;
+  const unknown = forbidsAdditional && !options.collectUnknownKeys ? writer.fresh('unknown') : undefined;
+  const locals = [
+    ...captured.map(([, local]) => code`${local}${writer.state.notation.read}`),
+    ...(count === undefined ? [] : [code`${count} = 0`]),
+    ...(unknownKeys === undefined ? [] : [code`${unknownKeys}${writer.state.notation.stringList}`]),
+    ...(unknown === undefined ? [] : [code`${unknown} = false`]),
+  ];
+  if (locals.length > 0) writer.line(code`let ${join(locals, COMMA)};`);
+  writer.line(code`const ${fields} = ${instanceFieldsOf(value)};`);
+  const list = additional?.kind === 'schema' || reads.patterns.length > 0 || check.propertyNames !== undefined ? writer.fresh('keys') : undefined;
+  if (list !== undefined) writer.line(code`const ${list} = Object.keys(${value});`);
+  const key = writer.fresh('key');
+  const named = new Set(check.properties.map(property => property.key));
+  const capturedKeys = new Set(captured.map(([name]) => name));
+  // A key counts when its value is not `undefined`; when not counting, bare keys need no dead read.
+  const counted = (read: Code): Code => (count === undefined ? code`` : code` if (${read} !== undefined) ${count}++;`);
+  const cases = captured
+    .filter(([name]) => additional === undefined || named.has(name))
+    .map(([name, local]) => code`case ${literalCode(name)}: ${local} = ${value}[${literalCode(name)}];${count === undefined ? code`` : code` if (${local} !== undefined) ${count}++;`} break;`);
+  const bare = [...named].filter(name => !capturedKeys.has(name));
+  // A required or dependent key that `properties` does not name is still additional: `default` captures it.
+  const unnamed = additional === undefined ? [] : captured.filter(([name]) => !named.has(name));
+  // A pass with no case, no count, no unknown key and no captured key only reads the values. The passes over the key
+  // list read them all too, and a failure of theirs reads the rest first (`failure`), so the pass is left out.
+  if (options.allowUnread && list !== undefined && cases.length === 0 && bare.length === 0 && count === undefined && unknown === undefined && unnamed.length === 0) {
+    return { presence, list: { kind: 'unread', keys: list, stateFields: fields, failure: code`${runtime.readAll}(${value}, ${list});` } };
+  }
+  const item = writer.fresh('item');
+  writer.open(code`for (const ${key} of ${list ?? code`Object.keys(${value})`})`);
+  // Program state is never read, whatever its name: it is no declared key, no counted key and no unknown key.
+  writer.line(code`if (${stateTest(fields, key)}) continue;`);
+  writer.open(code`switch (${key})`);
+  for (const entry of cases) writer.line(entry);
+  if (bare.length > 0) {
+    writer.line(code`${join(bare.map(name => code`case ${literalCode(name)}:`), code` `)}${counted(code`${value}[${key}]`)} break;`);
+  }
+  writer.open(code`default:`);
+  writer.line(code`const ${item} = ${value}[${key}];`);
+  writer.line(code`if (${item} === undefined) continue;`);
+  if (count !== undefined) writer.line(code`${count}++;`);
+  unnamed.forEach(([name, local], position) => writer.line(code`${position === 0 ? code`` : code`else `}if (${key} === ${literalCode(name)}) ${local} = ${item};`));
+  const onUnknown = unknownKeys !== undefined
+    ? code`(${unknownKeys} ??= []).push(${key});`
+    : unknown !== undefined ? code`${unknown} = true;` : undefined;
+  if (onUnknown !== undefined) {
+    const patterns = check.patternProperties.map(entry => code`${patternExpression(writer.state, entry.pattern)}.test(${key})`);
+    writer.line(patterns.length === 0 ? onUnknown : code`if (!(${join(patterns, code` || `)})) ${onUnknown}`);
+  }
+  writer.close();
+  writer.close();
+  writer.close();
+  return {
+    presence,
+    ...(count === undefined ? {} : { count }),
+    ...(unknownKeys === undefined ? {} : { unknownKeys }),
+    ...(unknown === undefined ? {} : { unknown }),
+    ...(list === undefined ? {} : { list: { kind: 'raw', keys: list, stateFields: fields } }),
+  };
+}
+
+/**
+ * The key test of the full validator: reads declared keys, counts properties, and collects unknown keys in a single
+ * `Object.keys` pass without calling `definedKeys` or allocating on the valid path.
+ */
+function fullKeyTest(writer: FunctionWriter, request: KeyTestRequest): KeyTest {
+  return emitKeyPass(writer, request, { collectUnknownKeys: true, allowUnread: false });
 }
 
 /** The full validator: a failed check pushes its issue, then returns at once unless all errors are wanted; a key is read through `isPresent`. */
@@ -188,18 +288,7 @@ export const FULL_VALIDATOR: WriterMode = {
     leaves: false,
   },
   form: full => full,
-  // Reads the declared keys; the checks after it loop over the key list for unknown keys and patterns.
-  keyTest: (writer, { check, value, captured, reads }) => {
-    const fields = writer.fresh('fields');
-    if (captured.length > 0 || reads.all) writer.line(code`const ${fields} = ${instanceFieldsOf(value)};`);
-    if (captured.length > 0) readCaptured(writer, value, captured, fields);
-    const keys = writer.fresh('keys');
-    if (reads.all) writer.line(code`const ${keys} = ${runtime.definedKeys}(${value}, ${fields});`);
-    // `definedKeys` leaves out the program state of a model instance, so it does not count.
-    const list: KeyList = { kind: 'defined', keys };
-    if (check.minProperties === undefined && check.maxProperties === undefined) return { presence: objectPresence(value, captured), ...(reads.all ? { list } : {}) };
-    return { presence: objectPresence(value, captured), count: code`${keys}.length`, list };
-  },
+  keyTest: fullKeyTest,
   call: (writer, id, args) => {
     const target = writer.target(id);
     writer.calls.add(target);
@@ -215,76 +304,98 @@ export const FULL_VALIDATOR: WriterMode = {
 };
 
 /**
- * The key test of the fast check. An object whose full validator reads only its declared keys reads
- * them as the full validator does. Any other reads every own value in one `Object.keys` pass, as `definedKeys` does,
- * with no exit inside the pass (a caller such as `not` or a union can turn a `false` into `true`, and then the
- * reads must be the full validator's): a declared key in its own case by its name, every other key in `default`. A key
- * that `additionalProperties: false` forbids is only marked, and a schema of `additionalProperties` runs after
- * `required` in a second pass, both in the full validator's order. A key that matches a pattern of `patternProperties` is
- * not additional. A keyword that loops over the keys (a schema of `additionalProperties`, `patternProperties`,
- * `propertyNames`) gets the one key list, which also holds the keys whose value is `undefined`. The pass is written only
- * when it has a case, a count, an unknown key or a captured key to handle. Otherwise it would only read the values: the
- * passes over the key list read them, and a failure of theirs reads the rest before it leaves (`KeyList.failure`).
+ * The key test of the fast check: uses a zero-allocation `for..in` + `closedRequiredKeys` / `closedKeysMask` path
+ * for closed objects with <= 30 declared keys, and shares `emitKeyPass` with `fullKeyTest` otherwise.
  */
-function fastKeyTest(writer: FunctionWriter, { check, value, captured, reads }: KeyTestRequest): KeyTest {
-  const presence = objectPresence(value, captured);
-  const fields = writer.fresh('fields');
-  if (!reads.all) {
-    if (captured.length > 0) {
-      writer.line(code`const ${fields} = ${instanceFieldsOf(value)};`);
-      readCaptured(writer, value, captured, fields);
+function fastKeyTest(writer: FunctionWriter, request: KeyTestRequest): KeyTest {
+  const { check, value, captured, reads } = request;
+  if (
+    reads.all
+    && reads.visitsAdditional
+    && check.additional?.kind === 'forbid'
+    && check.patternProperties.length === 0
+    && check.propertyNames === undefined
+    && check.minProperties === undefined
+    && check.maxProperties === undefined
+    && check.properties.length > 0
+    && check.properties.length <= 30
+  ) {
+    const named = new Set(check.properties.map(property => property.key));
+    const allCapturedNamed = captured.length === named.size && captured.every(([name]) => named.has(name));
+    const allRequiredNamed = check.required.every(name => named.has(name));
+    if (allCapturedNamed && allRequiredNamed) {
+      const declaredKeys = [...named];
+      const requiredSet = new Set(check.required);
+      const allRequired = requiredSet.size === declaredKeys.length;
+      const key = writer.fresh('key');
+      if (allRequired) {
+        const reqSet = writer.state.constant(
+          'closedReq',
+          code``,
+          code`new Set(${literalCode(declaredKeys)})`,
+          `closedReq:${JSON.stringify([...declaredKeys].sort())}`,
+        );
+        const count = writer.fresh('count');
+        writer.open(code`if (${writer.state.notation.asPropertyRecord(value)}[${runtime.modelFieldsKey}] === undefined)`);
+        writer.line(code`let ${count} = 0;`);
+        writer.open(code`for (const ${key} in ${value})`);
+        writer.line(code`if (!Object.prototype.hasOwnProperty.call(${value}, ${key})) continue;`);
+        if (declaredKeys.length <= 6) {
+          const match = join(declaredKeys.map(name => code`${key} === ${literalCode(name)}`), code` || `);
+          writer.line(code`if (${match}) ${count}++;`);
+          writer.line(code`else if (${value}[${key}] !== undefined) ${count} = -64;`);
+        } else {
+          writer.open(code`switch (${key})`);
+          writer.line(code`${join(declaredKeys.map(name => code`case ${literalCode(name)}:`), code` `)} ${count}++; break;`);
+          writer.line(code`default: if (${value}[${key}] !== undefined) ${count} = -64;`);
+          writer.close();
+        }
+        writer.close();
+        writer.line(code`if (${count} !== ${literalCode(declaredKeys.length)}) { ${runtime.readClosedSet}(${value}, ${reqSet}); return false; }`);
+        writer.close();
+        writer.line(code`else if (!${runtime.closedRequiredKeys}(${value}, ${reqSet})) return false;`);
+        for (const [name, local] of captured) {
+          writer.line(code`const ${local} = ${value}[${literalCode(name)}];`);
+        }
+        return { presence: objectPresence(value, captured) };
+      }
+      const CLOSED_UNKNOWN_BIT = 0x40000000;
+      const requiredMask = declaredKeys.reduce((mask, name, index) => (requiredSet.has(name) ? (mask | (1 << index)) : mask), 0);
+      const keyToBit = new Map(declaredKeys.map((name, index) => [name, 1 << index] as const));
+      const keysList = writer.state.constant(
+        'closedKeys',
+        code``,
+        literalCode(declaredKeys),
+        `closedKeys:${JSON.stringify(declaredKeys)}`,
+      );
+      const seen = writer.fresh('seen');
+      writer.line(code`let ${seen} = 0;`);
+      writer.open(code`if (${writer.state.notation.asPropertyRecord(value)}[${runtime.modelFieldsKey}] === undefined)`);
+      writer.open(code`for (const ${key} in ${value})`);
+      writer.line(code`if (!Object.prototype.hasOwnProperty.call(${value}, ${key})) continue;`);
+      writer.open(code`switch (${key})`);
+      for (const [index, name] of declaredKeys.entries()) {
+        writer.line(code`case ${literalCode(name)}: ${seen} |= ${literalCode(1 << index)}; break;`);
+      }
+      writer.line(code`default: if (${value}[${key}] !== undefined) ${seen} |= ${literalCode(CLOSED_UNKNOWN_BIT)};`);
+      writer.close();
+      writer.close();
+      writer.line(code`if ((${seen} & ${literalCode(requiredMask | CLOSED_UNKNOWN_BIT)}) !== ${literalCode(requiredMask)}) { ${runtime.readClosedMask}(${value}, ${keysList}, ${seen}); return false; }`);
+      writer.close();
+      writer.line(code`else if ((${seen} = ${runtime.closedKeysMask}(${value}, ${keysList}, ${literalCode(requiredMask)})) < 0) return false;`);
+      for (const [name, local] of captured) {
+        if (requiredSet.has(name)) {
+          writer.line(code`const ${local} = ${value}[${literalCode(name)}];`);
+        } else {
+          const bit = keyToBit.get(name);
+          if (bit === undefined) throw new Error(`Missing bitmask entry for declared key ${JSON.stringify(name)}.`);
+          writer.line(code`const ${local} = (${seen} & ${literalCode(bit)}) !== 0 ? ${value}[${literalCode(name)}] : undefined;`);
+        }
+      }
+      return { presence: objectPresence(value, captured) };
     }
-    return { presence };
   }
-  const counts = check.minProperties !== undefined || check.maxProperties !== undefined;
-  const count = counts ? writer.fresh('count') : undefined;
-  const additional = reads.visitsAdditional ? check.additional : undefined;
-  const unknown = additional?.kind === 'forbid' ? writer.fresh('unknown') : undefined;
-  const locals = [...captured.map(([, local]) => code`${local}${writer.state.notation.read}`), ...(count === undefined ? [] : [code`${count} = 0`]), ...(unknown === undefined ? [] : [code`${unknown} = false`])];
-  if (locals.length > 0) writer.line(code`let ${join(locals, COMMA)};`);
-  writer.line(code`const ${fields} = ${instanceFieldsOf(value)};`);
-  const list = additional?.kind === 'schema' || reads.patterns.length > 0 || check.propertyNames !== undefined ? writer.fresh('keys') : undefined;
-  if (list !== undefined) writer.line(code`const ${list} = Object.keys(${value});`);
-  const key = writer.fresh('key');
-  const state = (name: Code): Code => stateTest(fields, name);
-  const named = new Set(check.properties.map(property => property.key));
-  const capturedKeys = new Set(captured.map(([name]) => name));
-  // A key counts when its value is not `undefined`; a key nothing else reads is read on its own.
-  const counted = (read: Code): Code => (count === undefined ? code` ${read};` : code` if (${read} !== undefined) ${count}++;`);
-  const cases = captured.filter(([name]) => additional === undefined || named.has(name)).map(([name, local]) => code`case ${literalCode(name)}: ${local} = ${value}[${literalCode(name)}];${count === undefined ? code`` : code` if (${local} !== undefined) ${count}++;`} break;`);
-  const bare = [...named].filter(name => !capturedKeys.has(name));
-  // A required or dependent key that `properties` does not name is still additional: `default` captures it.
-  const unnamed = additional === undefined ? [] : captured.filter(([name]) => !named.has(name));
-  // A pass with no case, no count, no unknown key and no captured key only reads the values. The passes over the key
-  // list read them all too, and a failure of theirs reads the rest first (`failure`), so the pass is left out.
-  if (list !== undefined && cases.length === 0 && bare.length === 0 && count === undefined && unknown === undefined && unnamed.length === 0) {
-    return { presence, list: { kind: 'unread', keys: list, stateFields: fields, failure: code`${runtime.readAll}(${value}, ${list});` } };
-  }
-  const item = writer.fresh('item');
-  writer.open(code`for (const ${key} of ${list ?? code`Object.keys(${value})`})`);
-  // Program state is never read, whatever its name: it is no declared key, no counted key and no unknown key.
-  writer.line(code`if (${state(key)}) continue;`);
-  writer.open(code`switch (${key})`);
-  for (const entry of cases) writer.line(entry);
-  if (bare.length > 0) writer.line(code`${join(bare.map(name => code`case ${literalCode(name)}:`), code` `)}${counted(code`${value}[${key}]`)} break;`);
-  writer.open(code`default:`);
-  writer.line(code`const ${item} = ${value}[${key}];`);
-  writer.line(code`if (${item} === undefined) continue;`);
-  if (count !== undefined) writer.line(code`${count}++;`);
-  unnamed.forEach(([name, local], position) => writer.line(code`${position === 0 ? code`` : code`else `}if (${key} === ${literalCode(name)}) ${local} = ${item};`));
-  if (unknown !== undefined) {
-    const patterns = check.patternProperties.map(entry => code`${patternExpression(writer.state, entry.pattern)}.test(${key})`);
-    writer.line(patterns.length === 0 ? code`${unknown} = true;` : code`if (!(${join(patterns, code` || `)})) ${unknown} = true;`);
-  }
-  writer.close();
-  writer.close();
-  writer.close();
-  return {
-    presence,
-    ...(count === undefined ? {} : { count }),
-    ...(unknown === undefined ? {} : { unknown }),
-    ...(list === undefined ? {} : { list: { kind: 'raw', keys: list, stateFields: fields } }),
-  };
+  return emitKeyPass(writer, request, { collectUnknownKeys: false, allowUnread: true });
 }
 
 /**

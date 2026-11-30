@@ -1,5 +1,4 @@
-import type { IModel, IObject } from '@exprtlabs/golem/model';
-import { TPayloadBaseModel, type TPayloadFields } from './payload.model.generated.js';
+import { model, type IModel, type IObject, type ModelInit } from '@exprtlabs/golem/model';
 export type TAlias = IObject<{ id: string }>;
 export type TPayload = IModel<{ title: string }>;
-export class Payload extends TPayloadBaseModel { extra = 1; constructor(values: Partial<TPayloadFields> = {}) { super(values); } }
+export class Payload extends model<TPayload>() { extra = 1; constructor(values: Partial<ModelInit<TPayload>> = {}) { super(values); } }

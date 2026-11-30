@@ -46,11 +46,11 @@ async function compileModel(root: string): Promise<void> {
   await buildModelProject(root);
 }
 
-/** The `profile.validation` option of each `registerGeneratedModel` call that the companion makes when it runs with its imports stubbed. */
+/** The `profile.validation` option of each `registerModelBase` call that the companion makes when it runs with its imports stubbed. */
 function registeredValidation(companion: string): unknown[] {
   const profiles: unknown[] = [];
   const runtime = openScope({
-    registerGeneratedModel: (_model: unknown, options: { readonly profile: { readonly validation: unknown } }) => { profiles.push(options.profile.validation); },
+    registerModelBase: (_id: unknown, options: { readonly profile: { readonly validation: unknown } }) => { profiles.push(options.profile.validation); },
   });
   runModule(companion, { require: () => runtime, exports: {}, module: { exports: {} } }, { format: 'cjs' });
   return profiles;
@@ -62,12 +62,12 @@ function assertModelArtifactRoles(
   result: { readonly artifacts: readonly { readonly path: string; readonly content: string }[] },
   validation: boolean,
 ): void {
-  const companionPath = source.replace(/\.model\.ts$/, '.model.generated.ts');
+  const companionPath = path.join(root, '.golem/models', path.relative(root, source).replace(/\.model\.ts$/, '.model.generated.ts'));
   const companion = result.artifacts.find(artifact => artifact.path === companionPath);
   assert.ok(companion, `generated companion artifact ${companionPath}`);
   assert.deepEqual([...new Set(registeredValidation(companion.content))], [validation], 'the companion registers every model under the validation profile');
 
-  const validatorsPath = path.join(root, 'src/generated/models/models.validators.generated.ts');
+  const validatorsPath = path.join(root, '.golem/models/models.validators.generated.ts');
 
   // The provider is pure: artifact discovery must not write either generated role.
   assert.equal(fs.existsSync(companionPath), false);
@@ -192,7 +192,7 @@ export type TOptionalLoose = IObject<{ id: string }, { exact?: false }>;
 `);
   writeModelGolemYaml(root, { ...profile(), ...(exact === undefined ? {} : { exact }) });
   await compileModel(root);
-  await import(path.toNamespacedPath(path.join(root, 'build/exact.model.generated.js')));
+  await import(path.toNamespacedPath(path.join(root, 'build/__golem__/models/src/exact.model.generated.js')));
   return name => requireObjectCodec(generatedCodecIdFromRoot(root, name)).assert({ id: 'a', extra: 1 });
 }
 

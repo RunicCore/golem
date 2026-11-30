@@ -101,6 +101,8 @@ const NEVER: ModelTypeDescriptor = { kind: 'never' };
  */
 export interface ModelBases {
   basesOf(id: string): readonly string[];
+  /** True when `basesOf` is complete for all classes in the hierarchy, so unrelated sibling models cannot extend one another at runtime. */
+  readonly complete?: boolean;
 }
 
 const NO_BASES: ModelBases = { basesOf: () => [] };

@@ -232,7 +232,6 @@ export type TOrder = IModel<{ total: TMoney; payment: TPayment }>;
 `);
   write(app, 'src/main.ts', `import { parse, stringify } from '@exprtlabs/golem/serde';
 import type { TOrder } from './order.model.js';
-import './order.model.generated.js';
 
 export const text = stringify<TOrder>({ total: { currency: 'USD', value: '5' }, payment: { id: 'p1', note: 'paid', paid: { currency: 'USD', value: '5' } } });
 export const order = parse<TOrder>(text);
@@ -360,7 +359,7 @@ test('tsc type-checks both apps with no paths entry', async (t) => {
 
 test('an app built with plain tsc runs its generated models under node with no imports entry', async (t) => {
   const { appA } = sharedFolderProject(t, 'shared-folder-plain-tsc');
-  write(appA, 'src/plain.ts', `import { parseTMoney } from './order.model.generated.js';
+  write(appA, 'src/plain.ts', `import { parseTMoney } from '../.golem/models/src/order.model.generated.js';
 
 export const money = parseTMoney('{"currency":"USD","value":"5"}');
 export const parseShortCurrency = (): unknown => parseTMoney('{"currency":"US","value":"5"}');

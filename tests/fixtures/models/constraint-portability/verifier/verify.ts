@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
-import type { TAFields } from './a.model.generated.js';
+import type { ModelInit } from '@exprtlabs/golem/model';
 import { requireObjectCodec } from '@exprtlabs/golem/internal/model-runtime';
 import { LibError, LibErrorKind } from '@exprtlabs/golem/errors';
 import { getValidator } from '@exprtlabs/golem/validation';
-import { A } from './a.model.js';
+import { A, type TA } from './a.model.js';
 import * as rules from './rules.js';
 
 const [codecIdJson, acceptedJson, rejectedJson] = process.argv.slice(2);
 if (!codecIdJson || !acceptedJson || !rejectedJson) {
   throw new Error('codec id and case data are passed to the verifier');
 }
-const accepted = JSON.parse(acceptedJson) as Partial<TAFields>[];
-const rejected = JSON.parse(rejectedJson) as Partial<TAFields>[];
+const accepted = JSON.parse(acceptedJson) as Partial<ModelInit<TA>>[];
+const rejected = JSON.parse(rejectedJson) as Partial<ModelInit<TA>>[];
 const aCodec = requireObjectCodec(JSON.parse(codecIdJson) as string);
 for (const value of accepted) {
   const model = new A(value);

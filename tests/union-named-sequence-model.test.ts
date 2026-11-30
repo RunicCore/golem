@@ -25,13 +25,12 @@ async function buildBox(t: Parameters<typeof createModelProject>[0], validation:
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-union-named-sequence-model-', name: 'union-named-sequence-model', linkTypescript: true });
   writeModelGolemYaml(root, { validation });
   writeModelSources(sourceRoot, {
-    'box.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TBoxBaseModel, TOwnerBaseModel } from './box.model.generated.js';
+    'box.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TOwner = IModel<{ name: string }>;
-export class Owner extends TOwnerBaseModel {}
+export class Owner extends model<TOwner>() {}
 export type TTree = { at: Date; owner: Owner; children?: TTree }[];
 export type TBox = IModel<{ items: TTree | string }>;
-export class Box extends TBoxBaseModel {}
+export class Box extends model<TBox>() {}
 `,
   });
   await buildModelProject(root);

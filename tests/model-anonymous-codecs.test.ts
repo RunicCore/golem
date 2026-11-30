@@ -8,22 +8,20 @@ import { generate } from '#model/generator';
 import { buildModelProject, createModelProject, writeModelGolemYaml, writeModelSources } from './model-project.js';
 
 // `billing` is an unnamed object type with its own constraint, so it gets its own codec.
-const contracts = (property: string) => `import type { IModel } from '@exprtlabs/golem/model';
+const contracts = (property: string) => `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { DependentRequired } from '@exprtlabs/golem/tags';
-import { TContractsBaseModel } from './contracts.model.generated.js';
 
 type BillingDetails = { card?: string; ${property}?: string } & DependentRequired<{ card: ['${property}'] }>;
 
 export type TContracts = IModel<{ billing: BillingDetails }>;
-export class Contracts extends TContractsBaseModel {}
+export class Contracts extends model<TContracts>() {}
 `;
 
-const other = `import type { IModel } from '@exprtlabs/golem/model';
+const other = `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { DependentRequired } from '@exprtlabs/golem/tags';
-import { TOtherBaseModel } from './other.model.generated.js';
 
 export type TOther = IModel<{ extra: { a?: string; b?: string } & DependentRequired<{ a: ['b'] }> }>;
-export class Other extends TOtherBaseModel {}
+export class Other extends model<TOther>() {}
 `;
 
 function companion(t: TestContext, sources: Record<string, string>): string {
@@ -40,7 +38,7 @@ test('an unnamed object type with its own constraint is checked by a codec that 
   writeModelSources(sourceRoot, { 'contracts.model.ts': contracts('billingAddress') });
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
-  const companionModule = await import(path.join(root, 'build/contracts.model.generated.js')) as Record<string, unknown> & { fromWireFormatTContracts(wire: unknown): unknown };
+  const companionModule = await import(path.join(root, 'build/__golem__/models/src/contracts.model.generated.js')) as Record<string, unknown> & { fromWireFormatTContracts(wire: unknown): unknown };
   assert.deepEqual(Object.entries(companionModule).filter(([name, value]) => name.includes('Anonymous_') && !name.startsWith('__golemStripPlan_') && typeof value === 'function').map(([name]) => name), []);
   assert.doesNotThrow(() => companionModule.fromWireFormatTContracts({ billing: { card: '1', billingAddress: 'a' } }));
   assert.throws(() => companionModule.fromWireFormatTContracts({ billing: { card: '1' } }), error => error instanceof LibError && error.kind === LibErrorKind.Validation);

@@ -1,6 +1,6 @@
 {
   "name": "@exprtlabs/golem",
-  "version": "1.1.0-rc.1",
+  "version": "1.2.0",
   "description": "Shared model runtime and independently extensible TypeScript generation CLI",
   "keywords": [
     "typescript",
@@ -25,7 +25,7 @@
   },
   "publishConfig": {
     "access": "public",
-    "tag": "rc"
+    "tag": "latest"
   },
   "type": "module",
   "engines": {
@@ -211,7 +211,7 @@
   "peerDependencies": {
     "esbuild": "^0.25.12",
     "eslint": "^9.0.0 || ^10.0.0",
-    "typescript": ">=6.0.0 <7 || >=7.1.0-0 <8",
+    "typescript": ">=7.1.0-0 <8",
     "vite": ">=5"
   },
   "peerDependenciesMeta": {

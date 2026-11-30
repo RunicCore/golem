@@ -55,7 +55,7 @@ ${ROWS.map((row) => `export type T${row.name} = IModel<${row.name}>;`).join('\n'
 `;
 const golemModel = onceShared(async () => {
   const project = await loadGolemModeProject(scope, 'golem-openapi-keyword-carry-model-', [GOLEM_SDK], true, { 'src/keywords.model.ts': MODEL });
-  return await import(pathToFileURL(path.join(project.root, 'build', 'src/keywords.model.generated.js')).href) as Record<string, (value: unknown) => unknown>;
+  return await import(pathToFileURL(path.join(project.root, 'build', '.golem/models/src/keywords.model.generated.js')).href) as Record<string, (value: unknown) => unknown>;
 });
 
 const isValidation = (error: unknown) => error instanceof LibError && error.kind === LibErrorKind.Validation;

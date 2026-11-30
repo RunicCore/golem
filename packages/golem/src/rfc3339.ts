@@ -11,7 +11,7 @@ function isLeapYear(year: number): boolean {
 /** True when `day` exists in `month` of `year`; `month` is 1 to 12. */
 function isCalendarDay(year: number, month: number, day: number): boolean {
   if (month < 1 || month > 12 || day < 1) return false;
-  const days = month === 2 ? (isLeapYear(year) ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  const days = month === 2 ? (isLeapYear(year) ? 29 : 28) : (month === 4 || month === 6 || month === 9 || month === 11) ? 30 : 31;
   return day <= days;
 }
 

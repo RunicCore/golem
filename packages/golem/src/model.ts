@@ -7,6 +7,13 @@
 
 import type { TSerdeWire } from './tags.js';
 import type { Validator } from './validation-runtime.js';
+import {
+  untransformedCallError,
+  type AllowGetterOptions,
+  type DecodeOptions,
+  type EncodeOptions,
+  type ValidateOptions,
+} from './object-codec.js';
 
 export interface IModelOptions {
   /** Reject additional properties. Defaults to true. */
@@ -35,8 +42,18 @@ export type IModel<
 > = IObject<Fields, Options>;
 
 
+type ModelInitBuiltin =
+  | Date
+  | RegExp
+  | URL
+  | ArrayBufferView
+  | ArrayBuffer
+  | ReadonlyMap<unknown, unknown>
+  | ReadonlySet<unknown>
+  | { readonly [Symbol.toStringTag]: `Temporal.${string}` };
+
 /** Constructor values may contain existing nested models or nested initializers. */
-export type ModelInit<Value> = Value extends Date ? Date
+export type ModelInit<Value> = Value extends ModelInitBuiltin ? Value
   : Value extends readonly (infer Item)[]
     // An array type is an interface, so a type that holds itself through an array ends. A tuple keeps its shape.
     ? PlainArray<Value, Item> extends true
@@ -136,13 +153,25 @@ export type GeneratedModelResult<Constructor extends GeneratedModelConstructor> 
 
 export type ModelField<Model extends object> = {
   [Field in keyof Model]-?: Field extends string
-    ? Field extends `$${string}`
+    ? Model[Field] extends (...arguments_: infer _Arguments) => unknown
       ? never
-      : Model[Field] extends (...arguments_: infer _Arguments) => unknown
-        ? never
-        : Field
+      : Field
     : never;
 }[keyof Model];
+
+export interface ModelClass<Fields extends object> {
+  new (values?: Partial<ModelInit<Fields>>): Fields & GeneratedModel<WireFormat<Fields>, Fields>;
+  parse<M extends Fields>(this: new (...args: never[]) => M, text: string, options?: DecodeOptions): M;
+  fromWireFormat<M extends Fields>(this: new (...args: never[]) => M, wire: unknown, options?: DecodeOptions): M;
+  stringify(value: Fields, options?: EncodeOptions & AllowGetterOptions): string;
+  toWireFormat<Value extends Fields>(value: Value, options?: EncodeOptions & AllowGetterOptions): WireFormat<Value>;
+  validate(value: unknown, options?: ValidateOptions & AllowGetterOptions): value is Fields;
+  assert(value: unknown, options?: ValidateOptions & AllowGetterOptions): Fields;
+}
+
+export function model<Fields extends object>(): ModelClass<Fields> {
+  throw untransformedCallError('model');
+}
 
 /** Supplies the validators a call uses instead of the generated ones. */
 export interface ModelValidationContext {

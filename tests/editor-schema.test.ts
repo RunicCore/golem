@@ -99,5 +99,5 @@ test('a pipeline run writes .golem/schema.json with the schema part of the insta
 
   const schema = JSON.parse(fs.readFileSync(path.join(root, '.golem/schema.json'), 'utf8')) as { properties: Record<string, { properties?: Record<string, unknown> }> };
   assert.deepEqual(Object.keys(schema.properties), [...ROOT_KEYS, 'model']);
-  assert.deepEqual(Object.keys(schema.properties.model?.properties ?? {}), ['sources', 'suffixes', 'output']);
+  assert.deepEqual(Object.keys(schema.properties.model?.properties ?? {}), ['sources', 'suffixes', 'output', 'issueMessages']);
 });

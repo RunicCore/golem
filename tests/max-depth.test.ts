@@ -19,12 +19,11 @@ import { buildRecursiveProject } from './support/recursive-fixtures.js';
 
 // `maxDepth` bounds the object and array nesting of the input to a model that reaches a recursive model (default 512).
 const sources = {
-  'depth.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
-import { TLinkBaseModel, TBagBaseModel } from './depth.model.generated.js';
+  'depth.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TLink = IModel<{ name: string; child?: TLink }>;
 export type TBag = IModel<{ data: unknown }, { allowAny: true }>;
-export class Link extends TLinkBaseModel {}
-export class Bag extends TBagBaseModel {}
+export class Link extends model<TLink>() {}
+export class Bag extends model<TBag>() {}
 `,
 };
 

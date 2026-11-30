@@ -356,7 +356,8 @@ export function decode(value: number & MinLength<3>): number { return value; }`,
     for (const item of cases) {
       const { root, sourceRoot } = fixture(t);
       if (item.bindings) fs.writeFileSync(path.join(sourceRoot, 'bindings.ts'), item.bindings.text);
-      const generated = path.join(sourceRoot, 'a.model.generated.ts');
+      const generated = path.join(root, '.golem/models/src/a.model.generated.ts');
+      fs.mkdirSync(path.dirname(generated), { recursive: true });
       fs.writeFileSync(generated, '// existing generated output must survive a failed analysis\n');
       const imports = joinSource([
         item.imports,
@@ -831,7 +832,7 @@ test('model validators are a generated TypeScript artifact that the built output
   const artifacts = generatedModelFiles(root);
   const validators = artifacts.find((artifact) => artifact.path.endsWith('/models.validators.generated.ts'));
   assert.ok(validators);
-  assert.ok(fs.existsSync(path.join(root, 'build', path.relative(sourceRoot, validators.path).replace(/\.ts$/, '.js'))), 'the build writes the validators');
+  assert.ok(fs.existsSync(path.join(root, 'build/__golem__/models/models.validators.generated.js')), 'the build writes the validators');
   const { A } = await loadModelClasses(path.join(root, 'build/a.model.js'), ['A']);
   assert.equal(await getValidator(new A({ value: 'ok' })).validate(), true);
   assert.equal(await getValidator(new A({ value: 'bad' })).validate(), false);

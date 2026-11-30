@@ -1,5 +1,4 @@
-import type { IModel } from '@exprtlabs/golem/model';
-import { TSnapshotBaseModel } from './snapshot.model.generated.js';
+import { model, type IModel } from '@exprtlabs/golem/model';
 
 export type TSnapshot = IModel<{
   names: string[];
@@ -11,4 +10,4 @@ export type TSnapshot = IModel<{
   createdAt: Date;
 }>;
 
-export class Snapshot extends TSnapshotBaseModel {}
+export class Snapshot extends model<TSnapshot>() {}

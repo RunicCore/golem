@@ -1,4 +1,3 @@
-// lane: typescript6 the program that each job opens from the tsconfig golem.yaml names, and the bundler plugin that refuses a solution tsconfig
 // Every job reads the tsconfig that golem.yaml names; a tsconfig nearer to a job root is not read.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -93,7 +92,7 @@ test('a parent tsconfig that includes a package with its own tsconfig.json is th
   // protects: T-480 the job reads the tsconfig golem.yaml names, not the package's own
   const { root } = parentWithPackageProject(t, 'job-tsconfig-parent-wins');
   await assert.rejects(runPipeline(path.join(root, 'golem.yaml')), /TS2307: Cannot find module '@lib\/ids\.js'/);
-  assert.equal(fs.existsSync(path.join(root, 'packages/app/src/generated/models')), false, 'the failed job wrote no companion');
+  assert.equal(fs.existsSync(path.join(root, '.golem/models')), false, 'the failed job wrote no companion');
 });
 
 /** A project where the tsconfig.json beside golem.yaml (the one a job would find by itself) has no `@lib` alias and the tsconfig.app.json that golem.yaml names has it. */
@@ -115,7 +114,7 @@ function namedTsconfigHoldsAlias(t: TestContext, block: string): string {
 
 // The job kinds that read a tsconfig are the plan entries that pass `context.tsconfig` on: model and ts-openapi. The openapi-ts job reads an OpenAPI document and opens no program.
 for (const [job, block, written] of [
-  ['model', 'model:\n  sources:\n    - src/item.model.ts\n', 'src/item.model.generated.ts'],
+  ['model', 'model:\n  sources:\n    - src/item.model.ts\n', '.golem/models/src/item.model.generated.ts'],
   ['ts-openapi', 'ts-openapi:\n  docs:\n    - output: generated/openapi.json\n      info: { title: Items, version: "1" }\n', 'generated/openapi.json'],
 ] as const) {
   test(`the ${job} job reads the tsconfig that golem.yaml names, not the tsconfig.json beside golem.yaml: an alias only in the named one resolves`, async (t) => {

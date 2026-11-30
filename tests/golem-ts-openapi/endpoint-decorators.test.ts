@@ -1,4 +1,3 @@
-// lane: typescript6 Checker guards: the controller generator and the rewrite code it uses run the checker in this process
 import { readFixture } from '../fixture-project.js';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -125,7 +124,7 @@ test('inherits base class Swagger responses into a subclass that declares its ow
   assert.equal(responseOf(document, '/merged-base', 'get', '400').description, 'base 400\n\nderived 400');
   assert.equal(responseSchema(document, '/merged-base', 'get', '400').type, 'object');
   assert.equal(responseOf(document, '/skip-base', 'get', '400').description, 'base 400');
-  assert.equal(operationOf(document, '/skip-base', 'get').responses['429'], undefined);
+  assert.equal(responseOf(document, '/skip-base', 'get', '429').description, 'skipped 429');
 });
 
 test('lets a later scalar Swagger type clear an earlier array response', async (t: TestContext) => {

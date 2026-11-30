@@ -1,4 +1,3 @@
-// lane: typescript6 the build.ts emit through the TypeScript 6 compiler, which resolves rootDirs and lays out the files the build compares with tsc -p
 // golem build accepts rootDirs: the compiler resolves a relative import through the virtual folders, and the build leaves a specifier alone
 // when the plain relative path does not reach its target. The files are the ones `tsc -p` writes for the same project.
 import assert from 'node:assert/strict';

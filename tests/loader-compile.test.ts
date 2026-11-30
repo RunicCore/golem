@@ -1,4 +1,3 @@
-// lane: typescript6 ProgramSession.transpileModule: the loader compiles what Node's type stripping cannot load
 // The Node loader compiles a `.tsx` file and a file with a decorator with the project's TypeScript, after it rewrites the calls.
 import assert from 'node:assert/strict';
 import path from 'node:path';

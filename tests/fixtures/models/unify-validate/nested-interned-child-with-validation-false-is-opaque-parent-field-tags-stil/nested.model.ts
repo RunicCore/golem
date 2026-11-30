@@ -1,7 +1,6 @@
-import type { IModel, IObject } from '@exprtlabs/golem/model';
+import { model, type IModel, type IObject, type ModelInit } from '@exprtlabs/golem/model';
 import type { TValidation } from '@exprtlabs/golem/tags';
 import { notBlank } from './predicates.js';
-import { TParentBaseModel, type TParentFields } from './nested.model.generated.js';
 export type TChild = IObject<{ secret: string }, { validation: false }>;
 export type TParent = IModel<{ child: TChild; note: string & TValidation<typeof notBlank> }>;
-export class Parent extends TParentBaseModel { constructor(values: Partial<TParentFields> = {}) { super(values); } }
+export class Parent extends model<TParent>() { constructor(values: Partial<ModelInit<TParent>> = {}) { super(values); } }

@@ -3,6 +3,41 @@
 This file is the complete list of changes. The documentation site's
 [release notes](docs/changelog.md) summarize the release.
 
+## 1.2.0
+
+Golem 1.2.0 introduces the zero-import `model<T>()` HOC, centralizes all generated model files under `.golem/models/`, removes TypeScript 6 support, splits standalone SDK validators per operation, and compiles model validators directly to validator IR. **Breaking** marks a change against 1.1.x.
+
+### Models
+
+- **Breaking:** `model<T>()` from `@exprtlabs/golem/model` replaces generated `*BaseModel` classes (`export class Task extends model<TTask>() { ... }`). Build tools (`golem build`, Vite, esbuild, and the Node loader) rewrite `model<T>()` to `modelBase("<codecId>")` plus a side-effect import of the generated codec file. Calling `model<T>()` without a build tool throws `LibError` of kind `ValidationUnavailable`. Clean clones type-check directly without generating first, and two-pass stub generation (`createModelStubProgram`) is removed.
+- **Breaking:** `*BaseModel` classes are no longer generated. For `IModel` types, use `WireFormat<T>` from `@exprtlabs/golem/serde` and `ModelInit<T>` from `@exprtlabs/golem/model` instead of generated `<Alias>JSON`, `<Alias>Init`, or `<Alias>Fields` (`IObject` declarations still emit `<Alias>Fields`, `<Alias>Init`, and `<Alias>JSON` in their generated file).
+- Every class extending `model<T>()` exposes static convenience methods: `parse(text, options?)`, `fromWireFormat(wire, options?)`, `stringify(value, options?)`, `toWireFormat(value, options?)`, `validate(value, options?)`, and `assert(value, options?)`. Standalone generic calls (`parse<T>()`, `stringify<T>()`, `fromWireFormat<T>()`, `toWireFormat<T>()`, `validate<T>()`, `assertValue<T>()`) continue to work.
+- `@exprtlabs/golem-model` compiles TypeScript model descriptors directly to validator IR without a JSON Schema round-trip for supported schemas, validates objects in a single pass, caches union tag indices, eliminates `Object.getPrototypeOf` and dead `undefined`/array-hole checks on closed-object fast paths, streams built-in `Date`/`Temporal` models directly without intermediate wire objects, uses zero-copy `parse()` for identity `IObject`s, and collapses dead `decode*`/`init*` boilerplate for nested plain `IObject`s.
+- **Error message i18n:** Built-in validation and serde issue messages use a keyed English message table with opt-in IR field owners, `ModelValidator.messages()` overrides, and an optional generated message-key scan file for translation catalogs.
+- **Untrusted-input security hardening:** Closes TOCTOU JSON injection in `stringifyJsonString`, cyclic JS stack overflow in `validate`/`assert` (including `maxDepth: Infinity`), exponential diamond-DAG and deep-nesting DoS via iterative memoized walks, optional `Object.prototype` key leaks, `Record<string, string>` `toJSON` hijacks, IPv6 format length amplification, `Date` prototype/`toISOString` spoofing, and unbounded reflected error tokens.
+
+### Generation
+
+- **Breaking:** Default `model.output` changes from `src/generated/models` to `.golem/models`. All generated model files (local models, controller DTOs, shared models, golem-mode SDK codecs, and `models.validators.generated.ts`) are emitted inside `model.output`. Zero `*.model.generated.ts` or `*.controller.generated.ts` files are written beside source files in `src/`.
+- When `model.output` lies outside `rootDir` (such as default `.golem/models` with `rootDir: "src"`), `golem build` emits compiled generated model modules under `<outDir>/__golem__/models/` and rewrites imports automatically.
+- `.gitignore` needs only `.golem/` (plus any configured OpenAPI document or SDK output paths); `*.generated.ts` globs in `src/` are no longer needed.
+- Automatic controller DTO discovery: when `ts-openapi` (`docs` or `extensions.nest`) is configured beside `model`, Golem automatically discovers inline `IObject` and `IModel` declarations in NestJS controller files (`*.controller.ts` or configured controller `sources`/`suffixes`) and emits their codecs into `.golem/models/`. Adding `.controller.ts` to `model.suffixes` is no longer needed.
+- **Breaking:** TypeScript 6.x support is removed. Supported TypeScript range is `>=7.1.0-0 <8` (7.1.0-beta and newer). Unsupported versions fail at load with `golem supports TypeScript 7.1+; found <version> at <path>.`, and a missing install fails with `golem needs TypeScript 7.1+ installed in <directory>.`.
+- Includes 10 bug fixes across model generation, validation, and build rewrites.
+
+### OpenAPI
+
+- A `standalone` SDK emits `validators/_shared.generated.ts` plus one `validators/<operation>.generated.ts` per operation instead of a single monolithic `validators.generated.ts`, allowing bundlers to tree-shake unused operation validators.
+
+### Migrating from 1.1.x to 1.2.0
+
+1. Replace `*BaseModel` imports and `extends <Alias>BaseModel` with `import { model } from '@exprtlabs/golem/model'` and `extends model<T>()`. Replace `IModel` `<Alias>JSON` / `<Alias>Init` references with `WireFormat<T>` and `ModelInit<T>`.
+2. Remove old `src/**/*.generated.ts` and `src/generated/models/` files and keep `.golem/` in `.gitignore`.
+3. Remove `.controller.ts` from `model.suffixes` in `golem.yaml` if previously added for inline controller DTOs.
+4. Upgrade `typescript` to `>=7.1.0-0 <8` (`npm install --save-dev typescript@~7.1.0-beta`).
+5. Update any custom scripts or paths expecting `src/generated/models` to `.golem/models` (or set `model.output` explicitly).
+6. Run `npx golem generate` and `npx golem build`.
+
 ## 1.1.0
 
 Golem 1.1.0 is the first stable release. It brings TypeScript models, NestJS controller contracts and an OpenAPI to TypeScript SDK into one generation workflow. It has four independently installable packages:

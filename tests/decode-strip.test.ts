@@ -1,4 +1,3 @@
-// lane: typescript6 The generated strip plans and the code that calls them compile with the TypeScript 6 shim
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -614,7 +613,7 @@ test('strip reaches a model of another module', async (t) => {
   writeModelGolemYaml(root, { validation: true });
   const built = await buildModelProject(root);
   assert.equal(built.code, 0, `${built.stdout}${built.stderr}`);
-  assert.ok(fs.existsSync(path.join(root, 'build/parent.model.generated.d.ts')), 'the build wrote declarations');
+  assert.ok(fs.existsSync(path.join(root, 'build/parent.model.d.ts')), 'the build wrote declarations');
   const models = await import(pathToFileURL(path.join(root, 'build/parent.model.js')).href);
   const children = await import(pathToFileURL(path.join(root, 'build/child.model.js')).href);
   const parent = requireObjectCodec(generatedCodecIdFromRoot(root, 'TParent'));
@@ -645,7 +644,7 @@ import type { Charge } from '../sdk/charges/index.js';
 export type TOrder = IModel<{ ref: string; charge: Charge; charges: Charge[] }>;
 `;
   const project = await loadGolemModeProject(t, 'decode-strip-sdk-', [sdk], true, { 'src/order.model.ts': order });
-  const generated = await loadFunctions(path.join(project.root, 'build/src/order.model.generated.js'), ['fromWireFormatTOrder', 'toWireFormatTOrder']);
+  const generated = await loadFunctions(path.join(project.root, 'build/.golem/models/src/order.model.generated.js'), ['fromWireFormatTOrder', 'toWireFormatTOrder']);
   const wire = { ref: 'r', extra: 1, charge: { id: 'c', amount: 1, x: 1 }, charges: [{ id: 'd', amount: 2, y: 2 }] };
   // protects: T-896 the plan of an app model reaches the plan of the SDK table node that it holds
   const decoded = generated.fromWireFormatTOrder(wire, strip);

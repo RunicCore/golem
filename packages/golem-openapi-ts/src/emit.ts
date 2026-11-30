@@ -27,7 +27,7 @@ import { requestBodyCheckedByConversion } from './model-schema-graph.js';
 import { operationCodecsFor } from './operation-codecs.js';
 import { withOrigins, type OriginLocator } from './origin.js';
 import { buildSchemaData } from './schemas.js';
-import { compileLevel, compileSdkValidators, uniqueDiagnostics, type CodecValidationPlan, type PlanValidators, type SchemaPlace } from '@exprtlabs/golem/internal/validation-plan';
+import { compileLevel, compileSplitSdkValidators, uniqueDiagnostics, type CodecValidationPlan, type SchemaPlace, type SplitPlanValidators } from '@exprtlabs/golem/internal/validation-plan';
 import { generateDirectionalSchemas, generateTypes } from './types.js';
 
 interface WriteSdkResult extends GolemResult {}
@@ -224,20 +224,20 @@ function buildGeneratedFiles(document: unknown, options: WriteSdkOptions, moved:
   const operationValidation = hasOperationModules
     ? buildOperationValidationSchemas(operations, document, profile, schemaData, options.locate, moved)
     : undefined;
-  const validators: { compiled?: PlanValidators } = {};
+  const validators: { compiled?: SplitPlanValidators } = {};
   const validatorOptions = {
     owner: '@exprtlabs/golem-openapi-ts',
     unknownFormats: profile.unknownFormats,
     level: compileLevel(profile.validation),
     documentName: 'the OpenAPI document',
     ...(operationValidation ? { locate: operationValidation.locate } : {}),
-    ...(specifiers ? { specifiers: specifiers('validators.generated.ts') } : {}),
+    ...(specifiers ? { specifiers: specifiers('validators/_shared.generated.ts') } : {}),
   } as const;
-  // Every root is lowered, so each schema check and diagnostic runs; the module exports the roots an operation reads and the roots of the
+  // Every root is lowered, so each schema check and diagnostic runs; the modules export the roots an operation reads and the roots of the
   // written groups, so a model no operation reaches adds no code to the SDK.
-  const compileValidators = (plan: CodecValidationPlan | undefined, locateModel?: (name: string) => SchemaPlace, reached?: ReadonlySet<string>): PlanValidators => {
+  const compileValidators = (plan: CodecValidationPlan | undefined, locateModel?: (name: string) => SchemaPlace, reached?: ReadonlySet<string>): SplitPlanValidators => {
     const operations = operationValidation?.operations ?? [];
-    validators.compiled = compileSdkValidators(
+    validators.compiled = compileSplitSdkValidators(
       { ...(plan ? { plan } : {}), operations },
       {
         ...validatorOptions,
@@ -260,8 +260,13 @@ function buildGeneratedFiles(document: unknown, options: WriteSdkOptions, moved:
   if (specifiers && operationValidation && !validators.compiled) compileValidators(undefined);
   if (validators.compiled) {
     modelDiagnostics.push(...validators.compiled.diagnostics);
-    // A source is empty when the compile reported an error; no file is written then. Only operations import the module.
-    if (operationValidation && validators.compiled.source !== '' && validators.compiled.exports.size > 0) files.set('validators.generated.ts', validators.compiled.source);
+    // Sources are empty when the compile reported an error; no file is written then. Only operations import the modules.
+    if (operationValidation && validators.compiled.exports.size > 0) {
+      if (validators.compiled.shared !== '') files.set('validators/_shared.generated.ts', validators.compiled.shared);
+      for (const [chunkName, source] of validators.compiled.chunks) {
+        if (source !== '') files.set(`validators/${chunkName}.generated.ts`, source);
+      }
+    }
   }
   files.set('model-manifest.json', stableJson(generateModelManifest(document, profile, modelAnalysis, options.mode.kind, { operations, validation: operationValidation })));
   if (plan.artifacts.has('client.ts')) {

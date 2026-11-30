@@ -38,18 +38,17 @@ function chainSources(count: number, { kind, name, minLabel }: Chain = modelChai
       ? `import type { T${name}${index - 1} } from './${file}-${index - 1}.model.js';\n`
       : '';
     const fields = index > 0 ? `; prev: T${name}${index - 1}; prevs?: T${name}${index - 1}[]` : '';
-    const base = kind === 'IModel' ? `import { T${name}${index}BaseModel } from './${file}-${index}.model.generated.js';\n` : '';
-    const cls = kind === 'IModel' ? `export class ${name}${index} extends T${name}${index}BaseModel {}\n` : '';
-    sources[`${file}-${index}.model.ts`] = `import type { ${kind} } from '@exprtlabs/golem/model';
+    const cls = kind === 'IModel' ? `export class ${name}${index} extends model<T${name}${index}>() {}\n` : '';
+    sources[`${file}-${index}.model.ts`] = `import ${kind === 'IModel' ? '{ model, type IModel }' : 'type { IObject }'} from '@exprtlabs/golem/model';
 import type { Discriminator, MinLength } from '@exprtlabs/golem/tags';
-${previous}${base}export type T${name}${index} = ${kind}<{ label: string & MinLength<${minLabel}>; at: Date; kind: ({ k: 'a'; a: Date } | { k: 'b'; b: number }) & Discriminator<'k'>${fields} }>;
+${previous}export type T${name}${index} = ${kind}<{ label: string & MinLength<${minLabel}>; at: Date; kind: ({ k: 'a'; a: Date } | { k: 'b'; b: number }) & Discriminator<'k'>${fields} }>;
 ${cls}`;
   }
   return sources;
 }
 
 const chainVerifier = (last: number, name = 'Item') => `
-const codecs = await import('./build/${name.toLowerCase()}-${last}.model.generated.js');
+const codecs = await import('./build/__golem__/models/src/${name.toLowerCase()}-${last}.model.generated.js');
 const item = (index) => ({ label: 'abc', at: '2024-01-01T00:00:00.000Z', kind: { k: 'a', a: '2024-01-02T00:00:00.000Z' }, ...(index > 0 ? { prev: item(index - 1), prevs: [item(index - 1)] } : {}) });
 const wire = item(${last});
 const model = codecs.fromWireFormatT${name}${last}(wire);
@@ -86,9 +85,8 @@ for (const [label, profile] of profiles) for (const chain of [modelChain, object
     for (const index of [0, 5, last - 1]) {
       const owner = companion(index);
       const expectations: Readonly<Record<string, boolean>> = {
-        [`function fillT${name}${index}(`]: true,
         [`function stringifyT${name}${index}Core(`]: true,
-        [`class T${name}${index}BaseModel`]: kind === 'IModel',
+        [`registerModelBase("T${name}${index}_`]: kind === 'IModel',
         [`function decodeT${name}${index}(`]: kind === 'IObject',
       };
       for (const [owned, expected] of Object.entries(expectations)) {
@@ -105,32 +103,30 @@ for (const [label, profile] of profiles) for (const chain of [modelChain, object
         assert.ok(companion(index).includes(`createObjectCodec("${codecId}", {`), `${name.toLowerCase()}-${index} imports only its own validators, not ${validator}`);
       }
     }
-    assert.ok(lastCompanion.includes(kind === 'IModel' ? `class T${name}${last}BaseModel` : `function stringifyT${name}${last}Core(`));
+    assert.ok(lastCompanion.includes(kind === 'IModel' ? `registerModelBase("T${name}${last}_` : `function stringifyT${name}${last}Core(`));
     // Each companion carries its own model; its size does not grow with the chain behind it.
     assert.ok(lastCompanion.length < companion(1).length * 1.5, `${name.toLowerCase()}-${last} ${lastCompanion.length} B vs ${name.toLowerCase()}-1 ${companion(1).length} B`);
   });
 }
 
 const cycleSources = {
-  'a.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+  'a.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { MinLength } from '@exprtlabs/golem/tags';
 import type { TB } from './b.model.js';
-import { TABaseModel } from './a.model.generated.js';
 export type TA = IModel<{ name: string & MinLength<2>; at: Date; b?: TB }>;
-export class A extends TABaseModel {}
+export class A extends model<TA>() {}
 `,
-  'b.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+  'b.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TA } from './a.model.js';
-import { TBBaseModel } from './b.model.generated.js';
 export type TB = IModel<{ at: Date; as: TA[] }>;
-export class B extends TBBaseModel {}
+export class B extends model<TB>() {}
 `,
 };
 
 const cycleVerifier = `
 const [first, validation] = process.argv.slice(2);
 const loaded = {};
-for (const name of first === 'a' ? ['a', 'b'] : ['b', 'a']) loaded[name] = await import('./build/' + name + '.model.generated.js');
+for (const name of first === 'a' ? ['a', 'b'] : ['b', 'a']) loaded[name] = await import('./build/__golem__/models/src/' + name + '.model.generated.js');
 const { a, b } = loaded;
 const wireA = { name: 'aa', at: '2024-01-01T00:00:00.000Z', b: { at: '2024-01-02T00:00:00.000Z', as: [{ name: 'cc', at: '2024-01-03T00:00:00.000Z' }] } };
 const wireB = { at: '2024-01-02T00:00:00.000Z', as: [wireA] };
@@ -151,7 +147,7 @@ console.log(JSON.stringify({
 `;
 
 const leafEditVerifier = `
-const { fromWireFormatTItem2 } = await import('./build/item-2.model.generated.js');
+const { fromWireFormatTItem2 } = await import('./build/__golem__/models/src/item-2.model.generated.js');
 const item = (index) => ({ label: 'abc', at: '2024-01-01T00:00:00.000Z', kind: { k: 'a', a: '2024-01-02T00:00:00.000Z' }, ...(index > 0 ? { prev: item(index - 1), prevs: [item(index - 1)] } : { note: 'n' }) });
 let deepest = fromWireFormatTItem2(item(2));
 while (deepest.prev) deepest = deepest.prev;
@@ -173,12 +169,11 @@ test('a dependent of an edited leaf model decodes the new field of the leaf afte
 });
 
 const mixedCycleSources = {
-  'order.model.ts': `import type { IModel } from '@exprtlabs/golem/model';
+  'order.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { MinLength } from '@exprtlabs/golem/tags';
 import type { TLine } from './line.model.js';
-import { TOrderBaseModel } from './order.model.generated.js';
 export type TOrder = IModel<{ id: string & MinLength<2>; at: Date; lines: TLine[] }>;
-export class Order extends TOrderBaseModel {}
+export class Order extends model<TOrder>() {}
 `,
   'line.model.ts': `import type { IObject } from '@exprtlabs/golem/model';
 import type { TOrder } from './order.model.js';
@@ -189,7 +184,7 @@ export type TLine = IObject<{ at: Date; qty: number; parent?: TOrder }>;
 const mixedCycleVerifier = `
 const [first, validation] = process.argv.slice(2);
 const loaded = {};
-for (const name of first === 'order' ? ['order', 'line'] : ['line', 'order']) loaded[name] = await import('./build/' + name + '.model.generated.js');
+for (const name of first === 'order' ? ['order', 'line'] : ['line', 'order']) loaded[name] = await import('./build/__golem__/models/src/' + name + '.model.generated.js');
 const { order, line } = loaded;
 const wireOrder = { id: 'o1', at: '2024-01-01T00:00:00.000Z', lines: [{ at: '2024-01-02T00:00:00.000Z', qty: 1, parent: { id: 'o2', at: '2024-01-03T00:00:00.000Z', lines: [] } }] };
 const model = order.fromWireFormatTOrder(wireOrder);
@@ -216,8 +211,8 @@ export type ${type} = IModel<{ name: string & MinLength<3> }${options}>;
 `;
 
 const toggleVerifier = `
-const { fromWireFormatTPlain } = await import('./build/plain.model.generated.js');
-const { fromWireFormatTOpted } = await import('./build/opted.model.generated.js');
+const { fromWireFormatTPlain } = await import('./build/__golem__/models/src/plain.model.generated.js');
+const { fromWireFormatTOpted } = await import('./build/__golem__/models/src/opted.model.generated.js');
 const accepts = (decode) => { try { decode({ name: 'x' }); return true; } catch { return false; } };
 console.log(JSON.stringify({ plain: accepts(fromWireFormatTPlain), opted: accepts(fromWireFormatTOpted) }));
 `;
@@ -236,7 +231,7 @@ for (const [label, profile] of profiles) {
     });
     writeModelGolemYaml(root, profile);
     await buildModelProject(root);
-    const generated = (name: string): string => fs.readFileSync(path.join(sourceRoot, name), 'utf8');
+    const generated = (name: string): string => fs.readFileSync(path.join(root, '.golem/models/src', name), 'utf8');
     const validation = profile.validation ? 'validate' : 'skip';
 
     for (const chain of [modelChain, objectChain]) {
@@ -267,10 +262,10 @@ for (const [label, profile] of profiles) {
       // protects: F-129 generated code is not duplicated: each companion of a cycle emits its own model and not the one beside it
       const companionA = generated('a.model.generated.ts');
       const companionB = generated('b.model.generated.ts');
-      assert.equal(companionA.includes('class TBBaseModel'), false);
-      assert.ok(companionB.includes('class TBBaseModel'), 'b.model.generated.ts emits its own TBBaseModel');
-      assert.equal(companionA.includes('function fillTB('), false);
-      assert.ok(companionB.includes('function fillTB('), 'b.model.generated.ts emits its own fillTB');
+      assert.equal(companionA.includes('registerModelBase("TB_'), false);
+      assert.ok(companionB.includes('registerModelBase("TB_'), 'b.model.generated.ts emits its own TB model base');
+      assert.equal(companionA.includes('function stringifyTBCore('), false);
+      assert.ok(companionB.includes('function stringifyTBCore('), 'b.model.generated.ts emits its own stringifyTBCore');
       fs.writeFileSync(path.join(root, 'verify-cycle.mjs'), cycleVerifier);
       for (const first of ['a', 'b']) {
         const result = await command(root, process.execPath, ['verify-cycle.mjs', first, validation]);
@@ -284,8 +279,8 @@ for (const [label, profile] of profiles) {
       const lineCompanion = generated('line.model.generated.ts');
       assert.equal(orderCompanion.includes('function decodeTLine('), false);
       assert.ok(lineCompanion.includes('function decodeTLine('), 'line.model.generated.ts emits its own decodeTLine');
-      assert.equal(orderCompanion.includes('function fillTLine('), false);
-      assert.ok(lineCompanion.includes('function fillTLine('), 'line.model.generated.ts emits its own fillTLine');
+      assert.equal(orderCompanion.includes('function stringifyTLineCore('), false);
+      assert.ok(lineCompanion.includes('function stringifyTLineCore('), 'line.model.generated.ts emits its own stringifyTLineCore');
       fs.writeFileSync(path.join(root, 'verify-mixed-cycle.mjs'), mixedCycleVerifier);
       for (const first of ['order', 'line']) {
         const result = await command(root, process.execPath, ['verify-mixed-cycle.mjs', first, validation]);

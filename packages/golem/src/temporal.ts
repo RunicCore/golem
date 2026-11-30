@@ -46,9 +46,9 @@ function codec<Model extends { toString(): string }, Wire extends string>(classN
     },
     deserialize(value: Wire): Model {
       const Class = runtime(LibErrorKind.Deserialization)[className] as unknown as { from(text: string): Model };
-      if (typeof value !== 'string' || !accepts(value)) throw conversionError(LibErrorKind.Deserialization, `Expected a Temporal.${className} string.`, activeConversionPath, undefined, true);
+      if (typeof value !== 'string' || !accepts(value)) throw conversionError(LibErrorKind.Deserialization, `Expected a Temporal.${className} string.`, activeConversionPath, undefined, true, { reasonKind: 'invalidTemporal', expected: className });
       try { return Class.from(read(value)); }
-      catch (cause) { throw conversionError(LibErrorKind.Deserialization, `Expected a Temporal.${className} string.`, activeConversionPath, cause, true); }
+      catch (cause) { throw conversionError(LibErrorKind.Deserialization, `Expected a Temporal.${className} string.`, activeConversionPath, cause, true, { reasonKind: 'invalidTemporal', expected: className }); }
     },
   };
 }

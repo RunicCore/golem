@@ -80,6 +80,6 @@ test('the job records the copied runtime files and a second run writes the same 
   // protects: T-694 F-34 the job owns the copy; F-133 deterministic output
   const { first, second, inventory } = await built();
   const recorded = Object.keys((JSON.parse(inventory) as { files: Record<string, unknown> }).files);
-  assert.deepEqual(['runtime/runtime.impl.ts', 'runtime/runtime.ts', 'runtime/runtime.types.ts', 'runtime/types/runtime-sdk.d.ts'].filter((name) => !recorded.includes(`src/sdk/${name}`)), []);
+  assert.deepEqual(['runtime/validation.impl.ts', 'runtime/serde.impl.ts', 'runtime/runtime.ts', 'runtime/runtime.types.ts', 'runtime/types/runtime-sdk.d.ts'].filter((name) => !recorded.includes(`src/sdk/${name}`)), []);
   assert.deepEqual(second, first);
 });

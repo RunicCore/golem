@@ -1,4 +1,4 @@
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 import type { TSerde, TValidation } from '@exprtlabs/golem/tags';
 import type { Money as WireMoney } from '../sdk/index.js';
 import type { positive, encode, decode } from './codecs.js';
@@ -11,10 +11,9 @@ export type TCart = IModel<{
 }>;
 
 import { asGenObservable } from '@exprtlabs/golem-openapi-ts/mobx';
-import { TCartBaseModel, type TCartInit } from './cart.model.generated.js';
 
-export class Cart extends TCartBaseModel {
-  constructor(values: TCartInit = {}) {
+export class Cart extends model<TCart>() {
+  constructor(values: Partial<ModelInit<TCart>> = {}) {
     super(values);
     asGenObservable(this);
   }

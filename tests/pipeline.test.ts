@@ -1,4 +1,3 @@
-// lane: typescript6 ProgramSession resolution updates and the `golem build` driver in the pipeline
 import { copyFixtureFile, createFixtureProject, linkProjectPackages, linkGolemPackages, listProjectDependencies } from './fixture-project.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,9 +23,10 @@ function fixture(t: TestContext): { root: string; config: string } {
 test('frontend models generated from an out-of-src SDK manifest read an SDK type as a plain type', async (t: TestContext) => {
   const { root, config } = fixture(t);
   const state = await runPipeline(config);
-  const generated = fs.readFileSync(path.join(root, 'src/cart.model.generated.ts'), 'utf8');
+  const generated = fs.readFileSync(path.join(root, '.golem/models/src/cart.model.generated.ts'), 'utf8');
   // The SDK writes no model class, so the companion holds the fields of Money itself.
-  assert.match(generated, /money: \{ amount: number; currency: string \}/);
+  assert.match(generated, /"amount"/);
+  assert.match(generated, /"currency"/);
   assert.equal(state.inputs.has(path.join(root, 'sdk/model-manifest.json')), false);
 });
 
@@ -109,7 +109,7 @@ test('watch regenerates model edits without rewriting SDKs or looping on outputs
     const sdkMtime = fs.statSync(sdk).mtimeMs;
     const modelSource = path.join(root, 'src/cart.model.ts');
     fs.writeFileSync(modelSource, fs.readFileSync(modelSource, 'utf8').replace('note: string', 'note: string; selected?: boolean'));
-    const generated = path.join(root, 'src/cart.model.generated.ts');
+    const generated = path.join(root, '.golem/models/src/cart.model.generated.ts');
     const runs = () => runLines(stdout).length;
     await until(() => runs() >= 2 && fs.readFileSync(generated, 'utf8').includes('selected'), `model regeneration: ${stderr}`);
     assert.equal(fs.statSync(sdk).mtimeMs, sdkMtime);
@@ -147,8 +147,8 @@ test('deleting a discovered model cleans its generated companion, and deleting t
   const extra = path.join(root, 'src/extra.model.ts');
   fs.writeFileSync(extra, "import type {IModel} from '@exprtlabs/golem/model'; export type TExtra=IModel<{value:string}>;\n");
   await runPipeline(config);
-  const companion = path.join(root, 'src/cart.model.generated.ts');
-  const extraCompanion = path.join(root, 'src/extra.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/cart.model.generated.ts');
+  const extraCompanion = path.join(root, '.golem/models/src/extra.model.generated.ts');
   assert.equal(fs.existsSync(companion), true);
   assert.equal(fs.existsSync(extraCompanion), true);
 
@@ -192,13 +192,13 @@ test('the companion of a shared alias is a recorded output of the app in models.
   write('app/tsconfig.json', JSON.stringify({ compilerOptions: { strict: true, target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', skipLibCheck: true, noEmit: true }, include: ['src/**/*.ts', '../shared/**/*.ts'] }));
   write('app/src/use.ts', 'export {};\n');
   const config = path.join(outer, 'app/golem.yaml');
-  const companion = path.join(outer, 'app/src/generated/models/@acme/shared/customer.model.generated.ts');
+  const companion = path.join(outer, 'app/.golem/models/@acme/shared/customer.model.generated.ts');
   const recorded = (): string[] => Object.keys((JSON.parse(fs.readFileSync(path.join(outer, 'app/.golem/outputs.json'), 'utf8')) as { files: Record<string, unknown> }).files);
 
   await runPipeline(config);
 
   assert.equal(fs.existsSync(companion), true);
-  assert.deepEqual(recorded().filter((file) => file.includes('customer.model.generated')), ['src/generated/models/@acme/shared/customer.model.generated.ts']);
+  assert.deepEqual(recorded().filter((file) => file.includes('customer.model.generated')), ['.golem/models/@acme/shared/customer.model.generated.ts']);
 
   fs.unlinkSync(path.join(outer, 'shared/customer.model.ts'));
   await assert.rejects(runPipeline(config, { check: true }), /stale/);
@@ -241,7 +241,7 @@ test('an unreferenced OpenAPI document does not regenerate model companions', as
     '',
   ].join('\n'));
   const first = await runPipeline(config);
-  const companion = path.join(root, 'src/cart.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/cart.model.generated.ts');
   fs.appendFileSync(companion, '\n// companion marker\n');
   const otherSdk = path.join(root, 'other-sdk');
   const otherTypes = path.join(otherSdk, 'types.ts');
@@ -270,7 +270,7 @@ test('deleting a model while editing the model its companion imports still gener
   const sharedSource = (fields: string): string => `import type { IObject } from '@exprtlabs/golem/model';\nexport type TShared = IObject<{ ${fields} }>;\n`;
   fs.writeFileSync(shared, sharedSource('value: string'));
   await runPipeline(config);
-  const ownerCompanion = path.join(root, 'src/owner.model.generated.ts');
+  const ownerCompanion = path.join(root, '.golem/models/src/owner.model.generated.ts');
   assert.equal(fs.existsSync(ownerCompanion), true);
 
   // The orphan companion imports the shared model's codec helpers, whose names carry the shared model's shape hash. After the
@@ -279,7 +279,7 @@ test('deleting a model while editing the model its companion imports still gener
   fs.writeFileSync(shared, sharedSource('value: string; extra: number'));
   await runPipeline(config);
   assert.equal(fs.existsSync(ownerCompanion), false);
-  assert.match(fs.readFileSync(path.join(root, 'src/shared.model.generated.ts'), 'utf8'), /extra/);
+  assert.match(fs.readFileSync(path.join(root, '.golem/models/src/shared.model.generated.ts'), 'utf8'), /extra/);
 });
 
 test('an openapi-only golem.yaml with no tsconfig has no project to check, and golem build names the missing tsconfig', async (t: TestContext) => {
@@ -319,7 +319,7 @@ test('an edited model source reruns the models job, an edited OpenAPI document r
   fs.writeFileSync(modelSource, fs.readFileSync(modelSource, 'utf8').replace('note: string', 'note: string; selected?: boolean'));
   const edited = await runPipeline(config);
   assert.deepEqual(ranBlocks(edited), ['model'], 'the OpenAPI job reads no model source');
-  assert.match(fs.readFileSync(path.join(root, 'src/cart.model.generated.ts'), 'utf8'), /selected/);
+  assert.match(fs.readFileSync(path.join(root, '.golem/models/src/cart.model.generated.ts'), 'utf8'), /selected/);
   assert.deepEqual(ranBlocks(await runPipeline(config)), []);
 
   const api = path.join(root, 'api.json');
@@ -330,7 +330,7 @@ test('an edited model source reruns the models job, an edited OpenAPI document r
 test('a deleted output reruns its job, and a changed option or golem code reruns the jobs it applies to', async (t: TestContext) => {
   const { root, config } = fixture(t);
   await runPipeline(config);
-  const companion = path.join(root, 'src/cart.model.generated.ts');
+  const companion = path.join(root, '.golem/models/src/cart.model.generated.ts');
   const original = fs.readFileSync(companion, 'utf8');
   fs.rmSync(companion);
   assert.deepEqual(ranBlocks(await runPipeline(config)), ['model']);
@@ -366,7 +366,7 @@ test('the mode of an openapi job is recorded with the job, and a mode change rer
 test('a generated file or the codec key table edited by hand is restored by the next run, because its job is not current', async (t: TestContext) => {
   const { root, config } = fixture(t);
   await runPipeline(config);
-  for (const edited of ['src/cart.model.generated.ts', '.golem/codec-keys.json']) {
+  for (const edited of ['.golem/models/src/cart.model.generated.ts', '.golem/codec-keys.json']) {
     const filename = path.join(root, edited);
     const original = fs.readFileSync(filename, 'utf8');
     fs.writeFileSync(filename, `${original}\n// edited by hand\n`);
@@ -423,7 +423,7 @@ export function generate(context) {
 test('a watch run after a cached start reruns the job that reads an output of an edited, skipped job', async (t: TestContext) => {
   const { root, config } = fixture(t);
   await runPipeline(config);
-  fs.rmSync(path.join(root, 'src/cart.model.generated.ts'));
+  fs.rmSync(path.join(root, '.golem/models/src/cart.model.generated.ts'));
   const cachedStart = await runPipeline(config);
   assert.deepEqual(ranBlocks(cachedStart), ['model'], 'the OpenAPI job is skipped and has no result');
   assert.equal(cachedStart.results.size, 1);
@@ -666,13 +666,15 @@ function parentTsconfigProject(t: TestContext): { root: string; jobRoot: string;
   return { root, jobRoot: path.join(root, 'pkg'), config };
 }
 
-/** Type-checks a file that assigns values to the generated `TItemFields`: the alias and the extensionless import resolve under the parent options, or both fields are `unknown` and the bad assignment compiles. */
+/** Verifies the generated companion resolved `Id` and `Label` as strings under the parent tsconfig and type-checks `TItem`. */
 async function assertItemFieldsTyped(jobRoot: string, root: string): Promise<void> {
+  const companion = fs.readFileSync(path.join(jobRoot, '.golem/models/src/item.model.generated.ts'), 'utf8');
+  assert.match(companion, /stringifyJsonString/);
   fs.writeFileSync(path.join(jobRoot, 'src/probe.ts'), [
-    "import type { TItemFields } from './item.model.generated.js';",
-    "export const good: TItemFields = { id: 'a', label: 'b' };",
+    "import type { TItem } from './item.model.js';",
+    "export const good: TItem = { id: 'a', label: 'b' };",
     '// @ts-expect-error the fields are strings, not unknown',
-    'export const bad: TItemFields = { id: 1, label: 2 };',
+    'export const bad: TItem = { id: 1, label: 2 };',
     '',
   ].join('\n'));
   await command(root, process.execPath, [TSC, '-p', 'tsconfig.json', '--noEmit']);
@@ -713,7 +715,7 @@ test('a models job writes no file for a model source outside its root that its t
 
   await runPipeline(config);
 
-  assert.equal(fs.existsSync(path.join(root, 'src/cart.model.generated.ts')), true, 'the project own model is generated');
+  assert.equal(fs.existsSync(path.join(root, '.golem/models/src/cart.model.generated.ts')), true, 'the project own model is generated');
   assert.deepEqual(fs.readdirSync(shared).sort(), ['node_modules', 'other.model.ts']);
 });
 

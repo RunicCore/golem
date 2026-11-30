@@ -1,4 +1,3 @@
-// lane: typescript6 ProgramSession resolution updates in the pipeline runtime
 import { copyFixtureFile, createFixtureProject, linkGolemPackages, linkProjectPackages, writeGeneratedArtifacts } from './fixture-project.js';
 import { createModelProject } from './model-project.js';
 import assert from 'node:assert/strict';
@@ -71,7 +70,7 @@ function modelWatchFixture(t: TestContext): ModelWatchFixture {
     root,
     config: path.join(root, 'golem.yaml'),
     manifest,
-    companion: path.join(root, 'src/cart.model.generated.ts'),
+    companion: path.join(root, '.golem/models/src/cart.model.generated.ts'),
   };
 }
 
@@ -200,7 +199,7 @@ test('initial watch failure records a missing configured input and recovers on c
     const recoveredErrorCount = errors.length;
     // The next source edit is the observation point: a retry loop would report errors before it lands.
     const source = path.join(root, 'src/cart.model.ts');
-    const companion = path.join(root, 'src/cart.model.generated.ts');
+    const companion = path.join(root, '.golem/models/src/cart.model.generated.ts');
     fs.writeFileSync(source, fs.readFileSync(source, 'utf8').replace('note: string', 'note: string; probe?: string'));
     await until(() => fs.readFileSync(companion, 'utf8').includes('probe'), 'recovered watch regenerates the next edit');
     assert.equal(errors.length, recoveredErrorCount, 'recovered watch must not retry in a loop');
@@ -254,7 +253,7 @@ test('initial model watch failures retain missing manifests and declarations in 
 
       await until(
         () => fs.existsSync(fixture.companion)
-          && fs.readFileSync(fixture.companion, 'utf8').includes('currency: string'),
+          && fs.readFileSync(fixture.companion, 'utf8').includes('registerModelBase'),
         `${order}: model companion after external inputs are complete`,
       );
       const recoveredErrorCount = errors.length;
@@ -386,7 +385,7 @@ test('exec --watch generates a model file that was created during its first run'
   let stderr = '';
   parent.stderr?.on('data', (value: Buffer) => { stderr += value.toString(); });
   try {
-    await until(() => fs.existsSync(path.join(root, 'src/pet.model.generated.ts')), () => `the model created during the first run is generated (stderr=${stderr})`);
+    await until(() => fs.existsSync(path.join(root, '.golem/models/src/pet.model.generated.ts')), () => `the model created during the first run is generated (stderr=${stderr})`);
     assert.ok(fs.existsSync(created));
   } finally {
     await stopChild(parent);

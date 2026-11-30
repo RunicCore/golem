@@ -1,4 +1,3 @@
-// lane: typescript6 TypeChecker.typeToString and createScanner of the classic API: it prints a union in the order in which the checker met its members, and golem names from the sorted text
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { buildRecursiveNames } from './support/recursive-names.js';

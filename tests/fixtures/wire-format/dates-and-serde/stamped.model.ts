@@ -1,7 +1,6 @@
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TSerde } from '@exprtlabs/golem/tags';
 import { decodeBytes, decodeLevel, encodeBytes, encodeLevel } from './codecs.js';
-import { TStampedBaseModel } from './stamped.model.generated.js';
 
 export type TStamped = IModel<{
   at: Date;
@@ -10,4 +9,4 @@ export type TStamped = IModel<{
   history: Date[];
 }>;
 
-export class Stamped extends TStampedBaseModel {}
+export class Stamped extends model<TStamped>() {}

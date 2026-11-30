@@ -13,13 +13,12 @@ const priority = (preamble: string): Record<string, string> => ({
 export function fromWord(word: string): number { return Number(word); }
 export function short(value: string): boolean { return value.length < 20; }
 `,
-  'task.model.ts': `${preamble}import type { IModel } from '@exprtlabs/golem/model';
+  'task.model.ts': `${preamble}import { model, type IModel } from '@exprtlabs/golem/model';
 import type { TSerde, TValidation } from '@exprtlabs/golem/tags';
 import type { fromWord, short, toWord } from './rules.js';
-import { TTaskBaseModel } from './task.model.generated.js';
 
 export type TTask = IModel<{ title: string & TValidation<typeof short>; priority: number & TSerde<typeof toWord, typeof fromWord> }>;
-export class Task extends TTaskBaseModel {}
+export class Task extends model<TTask>() {}
 `,
 });
 
@@ -36,16 +35,18 @@ test('reformatting model and codec sources leaves every generated file unchanged
   for (const [file, content] of before) assert.equal(after.get(file), content, file);
 });
 
-const CONSUMER = `import { assertTTask, fromWireFormatTTask, parseTTask, stringifyTTask, toWireFormatTTask, validateTTask, type TTaskFields, type TTaskJSON } from './task.model.generated.js';
+const CONSUMER = `import { assertValue, fromWireFormat, parse, stringify, toWireFormat, type WireFormat } from '@exprtlabs/golem/serde';
+import { validate } from '@exprtlabs/golem/validation';
+import type { TTask } from './task.model.js';
 
-const task: TTaskFields = { title: 'a', priority: 1 };
-export const text: string = stringifyTTask(task, { validate: false });
-export const wire: TTaskJSON = toWireFormatTTask(task);
-export const decoded: TTaskFields = fromWireFormatTTask(wire);
-export const parsed: TTaskFields = parseTTask(text);
-export function narrowed(value: unknown): TTaskFields { return validateTTask(value) ? value : assertTTask(value); }
+const task: TTask = { title: 'a', priority: 1 };
+export const text: string = stringify<TTask>(task, { validate: false });
+export const wire: WireFormat<TTask> = toWireFormat<TTask>(task);
+export const decoded: TTask = fromWireFormat<TTask>(wire);
+export const parsed: TTask = parse<TTask>(text);
+export function narrowed(value: unknown): TTask { return validate<TTask>(value) ? value : assertValue<TTask>(value); }
 // @ts-expect-error a title that is no string is no task
-stringifyTTask({ title: 1, priority: 1 });
+stringify<TTask>({ title: 1, priority: 1 });
 `;
 
 test('model companion functions take and return the model types, and assert returns a valid model and throws for another', async t => {
@@ -53,7 +54,7 @@ test('model companion functions take and return the model types, and assert retu
   writeModelSources(sourceRoot, { ...priority(''), 'consumer.ts': CONSUMER });
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
-  const { assertTTask } = await import(path.join(root, 'build/task.model.generated.js')) as { assertTTask(value: unknown): unknown };
+  const { assertTTask } = await import(path.join(root, 'build/__golem__/models/src/task.model.generated.js')) as { assertTTask(value: unknown): unknown };
   assert.deepEqual(assertTTask({ title: 'a', priority: 1 }), { title: 'a', priority: 1 });
   assert.throws(() => assertTTask({ title: 'a'.repeat(20), priority: 1 }), error => error instanceof LibError && error.kind === LibErrorKind.Validation);
 });
@@ -63,8 +64,8 @@ test('model companion assert functions share one runtime helper', t => {
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-assert-helper-', name: null, linkWorkspaceNodeModules: true });
   writeModelSources(sourceRoot, priority(''));
   const companion = generate({ root, profile: { validation: true } }).artifacts.find(artifact => artifact.path.endsWith('task.model.generated.ts'))?.content ?? '';
-  assert.match(companion, /^export function assertTTask\(value: unknown, options\?: __GolemValidateOptions\): TTaskFields \{\n  return __golemAssertModel_TTask\(value, options\);/m);
-  assert.match(companion, /^function __golemAssertModel_TTask\(value: unknown, options\?: __GolemSerdeOptions\): TTaskFields \{\n  assertModelValue\(value, options, /m);
+  assert.match(companion, /^export function assertTTask\(value: unknown, options\?: __GolemValidateOptions\): Record<string, unknown> \{\n  return __golemAssertModel_TTask\(value, options\);/m);
+  assert.match(companion, /^function __golemAssertModel_TTask\(value: unknown, options\?: __GolemSerdeOptions\): Record<string, unknown> \{\n  assertModelValue\(value, options, /m);
 });
 
 test('a model file that declares only IObject types compiles under noUnusedLocals', async t => {

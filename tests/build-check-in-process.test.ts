@@ -1,4 +1,3 @@
-// lane: typescript6 the in-process check of golem build: tsc-form diagnostics and exit status, listFiles, the refused tsc-command options and the forwarded arguments
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';

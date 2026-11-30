@@ -1,6 +1,6 @@
 import { assertNever } from '../../assert-never.js';
 import { code, identifier as identifierCode, join, joinIndented, literal as literalCode, mentions, type Code, type IndentedLine } from '../code.js';
-import type { IrArray, IrCheck, IrClass, IrDiscriminator, IrFunction, IrInstance, IrNumber, IrObject, IrPatternProperty, IrSchema, IrString, IrType, IrTypeName, IrUnion, IrValidation } from './ir.js';
+import type { IrArray, IrCheck, IrClass, IrDiscriminator, IrFunction, IrInstance, IrNumber, IrObject, IrPatternProperty, IrSchema, IrString, IrTypeName, IrUnion, IrValidation } from './ir.js';
 import { rt, runtimeFunctionCode } from '../rt.js';
 import { VALUE, PATH, NEWLINE, COMMA, ISSUES, ALL, SANITY, INHERITED, EVALUATION, type CalleeSlot, type CallArguments } from './function-names.js';
 import { isTuple, keepsFormat } from './call-graph.js';
@@ -27,6 +27,8 @@ interface LeafCheck {
   readonly issue: Lazy;
   /** The path of the issue; the current path by default. */
   readonly path?: Code;
+  /** Explicit `<Decl>.<field>` owner override for this issue (for example a missing required key). */
+  readonly owner?: string;
   /**
    * The sanity level does not run this check. `cheap`: the test is a comparison, so a value that passes it pays nothing
    * for the flag (`test && !s`). `costly`: the test costs more than the flag (`!s && test`).
@@ -42,6 +44,118 @@ function limitFields(kind: 'tooSmall' | 'tooBig', measure: string, limit: number
 /** A value of JSON that `===` compares as `jsonEqual` does. */
 function isPrimitive(value: unknown): value is string | number | boolean | null {
   return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+}
+
+type RejectTarget = 'undefined' | 'undefined-and-null';
+
+/** True only when `schema` unconditionally rejects `target` (`undefined`, or both `undefined` and `null`). */
+function schemaRejects(
+  schema: IrSchema,
+  functions: readonly IrFunction[],
+  target: RejectTarget,
+  seen: ReadonlySet<number> = new Set(),
+): boolean {
+  switch (schema.kind) {
+    case 'never': return true;
+    case 'always': return false;
+    case 'checks': return schema.checks.some(check => checkRejects(check, functions, target, seen));
+    default: return assertNever(schema);
+  }
+}
+
+function fnRejects(
+  fnId: number,
+  functions: readonly IrFunction[],
+  target: RejectTarget,
+  seen: ReadonlySet<number>,
+): boolean {
+  if (seen.has(fnId)) return false;
+  const fn = functions[fnId];
+  if (fn === undefined) return false;
+  const next = new Set(seen);
+  next.add(fnId);
+  return schemaRejects(fn.body, functions, target, next);
+}
+
+function checkRejects(
+  check: IrCheck,
+  functions: readonly IrFunction[],
+  target: RejectTarget,
+  seen: ReadonlySet<number>,
+): boolean {
+  switch (check.kind) {
+    case 'type':
+      return target === 'undefined' || !check.names.includes('null');
+    case 'literal':
+      return target === 'undefined' || !check.values.includes(null);
+    case 'class':
+      return true;
+    case 'instance':
+      return check.selects === 'of' && check.required;
+    case 'call':
+      return fnRejects(check.fn, functions, target, seen);
+    case 'allOf':
+      return check.branches.some(branch => schemaRejects(branch, functions, target, seen));
+    case 'union':
+      return check.branches.length > 0 && check.branches.every(fnId => fnRejects(fnId, functions, target, seen));
+    case 'validation':
+      return check.fn !== undefined && fnRejects(check.fn, functions, target, seen);
+    case 'format':
+    case 'string':
+    case 'number':
+    case 'array':
+    case 'object':
+    case 'not':
+    case 'conditional':
+    case 'dependentSchemas':
+    case 'unevaluatedProperties':
+    case 'unevaluatedItems':
+      return false;
+    default:
+      return assertNever(check);
+  }
+}
+
+function checkReadsNoNested(check: IrCheck): boolean {
+  switch (check.kind) {
+    case 'type':
+      return check.names.every(name => name !== 'object' && name !== 'array');
+    case 'literal':
+      return check.values.every(isPrimitive);
+    case 'string':
+    case 'number':
+    case 'format':
+    case 'class':
+    case 'instance':
+      return true;
+    case 'object':
+    case 'array':
+    case 'call':
+    case 'allOf':
+    case 'union':
+    case 'not':
+    case 'conditional':
+    case 'dependentSchemas':
+    case 'unevaluatedProperties':
+    case 'unevaluatedItems':
+    case 'validation':
+      return false;
+    default:
+      return assertNever(check);
+  }
+}
+
+/** True when `schema` never reads nested object/array properties of its value. */
+function schemaReadsNoNested(schema: IrSchema): boolean {
+  switch (schema.kind) {
+    case 'always':
+    case 'never':
+      return true;
+    case 'checks':
+      return schema.checks.every(checkReadsNoNested);
+    default:
+      return assertNever(schema);
+  }
 }
 
 /** What the passes of one object check share: its key test, and the patterns of `patternProperties` with their expressions. */
@@ -69,6 +183,8 @@ export class FunctionWriter {
   private counter = 0;
   /** The record that checks of the value being checked fill; undefined when this function keeps none, or while a child value is checked. */
   private record: Code | undefined;
+  /** Active `<Decl>.<field>` owner while emitting checks for a declared property with `owner`; undefined otherwise. */
+  private activeOwner: string | undefined;
 
   /** The full validators this one calls, by the id they have after forwarding. */
   public readonly calls = new Set<number>();
@@ -177,8 +293,10 @@ export class FunctionWriter {
   }
 
   /** A failed check with the issue `fields` at `path` (the current path by default), as the mode writes it. */
-  private issue(fields: Code, path: Code = code`${PATH}.slice()`): void {
-    for (const statement of this.mode.fail.issue(fields, path)) this.line(statement);
+  private issue(fields: Code, path: Code = code`${PATH}.slice()`, ownerOverride?: string): void {
+    const owner = ownerOverride ?? this.activeOwner;
+    const withOwner = owner === undefined ? fields : code`${fields}, owner: ${literalCode(owner)}`;
+    for (const statement of this.mode.fail.issue(withOwner, path)) this.line(statement);
   }
 
   /** A failed check whose issue a callee already reported, as the mode writes it. */
@@ -217,7 +335,7 @@ export class FunctionWriter {
     const failing = check.skip === undefined || !this.honorsSanity ? test : check.skip === 'cheap' ? code`(${test}) && !${SANITY}` : code`!${SANITY} && (${test})`;
     if (this.mode.fail.leaves) return this.failWhen(failing);
     this.open(code`if (${failing})`);
-    this.issue(resolve(check.issue), check.path);
+    this.issue(resolve(check.issue), check.path, check.owner);
     this.close();
   }
 
@@ -241,9 +359,39 @@ export class FunctionWriter {
     return this.mode.call(this, id, args);
   }
 
+  /** Stamps `owner` onto issues pushed since `mark` whose remaining path segments past `PATH.length` are array indexes only. */
+  private emitStampOwnerLoop(mark: Code, owner: string): void {
+    const idx = this.fresh('oi');
+    const depth = this.fresh('od');
+    const onlyIdx = this.fresh('oa');
+    const seg = this.fresh('ok');
+    const entry = this.fresh('oe');
+    this.line(code`const ${depth} = ${PATH}.length;`);
+    this.open(code`for (let ${idx} = ${mark}; ${idx} < ${ISSUES}.length; ${idx}++)`);
+    this.line(code`const ${entry} = ${ISSUES}[${idx}];`);
+    this.open(code`if (${entry}.owner === undefined)`);
+    this.line(code`let ${onlyIdx} = true;`);
+    this.open(code`for (let ${seg} = ${depth}; ${seg} < ${entry}.path.length; ${seg}++)`);
+    this.line(code`if (typeof ${entry}.path[${seg}] !== 'number') { ${onlyIdx} = false; break; }`);
+    this.close();
+    this.line(code`if (${onlyIdx}) Object.assign(${entry}, { owner: ${literalCode(owner)} });`);
+    this.close();
+    this.close();
+  }
+
   /** The function `id` applies to the same value in place: it fails this function when it fails, and fills this function's record. */
   private callInPlace(id: number, value: Code): void {
-    this.failWhen(code`!${this.call(id, { value, issues: ISSUES, all: ALL, ...(this.record === undefined ? {} : { record: this.record }) })}`);
+    const invocation = this.call(id, { value, issues: ISSUES, all: ALL, ...(this.record === undefined ? {} : { record: this.record }) });
+    if (this.activeOwner === undefined || this.mode.fail.leaves) {
+      this.failWhen(code`!${invocation}`);
+      return;
+    }
+    const mark = this.fresh('mark');
+    this.line(code`const ${mark} = ${ISSUES}.length;`);
+    this.open(code`if (!${invocation})`);
+    this.emitStampOwnerLoop(mark, this.activeOwner);
+    this.fail();
+    this.close();
   }
 
   public schema(schema: IrSchema, value: Code): void {
@@ -251,19 +399,57 @@ export class FunctionWriter {
     else if (schema.kind === 'checks') this.checks(schema.checks, value);
   }
 
+  private checkGuardTypes(check: IrCheck): readonly IrTypeName[] | undefined {
+    switch (check.kind) {
+      case 'string': return ['string'];
+      case 'number': return ['number', 'integer'];
+      case 'array': return ['array'];
+      case 'object': return ['object'];
+      case 'type':
+      case 'literal':
+      case 'format':
+      case 'class':
+      case 'instance':
+      case 'validation':
+      case 'call':
+      case 'allOf':
+      case 'union':
+      case 'not':
+      case 'conditional':
+      case 'dependentSchemas':
+      case 'unevaluatedProperties':
+      case 'unevaluatedItems':
+        return undefined;
+      default:
+        return assertNever(check);
+    }
+  }
+
   private checks(checks: readonly IrCheck[], value: Code): void {
     // In a mode that leaves at a failure, the checks after a type check run only on a value of its types.
     let types: readonly IrTypeName[] | undefined;
     for (let position = 0; position < checks.length; position++) {
       const check = checks[position];
-      const next = checks[position + 1];
-      // A value that is not an object has already failed the type check, so the object keywords have nothing to test.
-      if (check.kind === 'type' && check.names.every(name => name === 'object') && next?.kind === 'object') {
-        this.objectOrTypeIssue(check, next, value);
-        position++;
-      } else {
-        this.check(check, value, types);
+      if (check.kind === 'type' && !this.mode.fail.leaves) {
+        let guardedEnd = position + 1;
+        while (guardedEnd < checks.length) {
+          const guardTypes = this.checkGuardTypes(checks[guardedEnd]);
+          if (guardTypes === undefined || !check.names.every(name => guardTypes.includes(name))) break;
+          guardedEnd++;
+        }
+        if (guardedEnd > position + 1) {
+          this.open(code`if (!(${join(check.names.map(name => JSON_TYPES[name].code(value)), code` || `)}))`);
+          this.issue(code`code: 'type', expected: ${literalCode(check.names)}`);
+          this.line(code`} else {`, this.depth - 1);
+          const start = this.lines.length;
+          for (let index = position + 1; index < guardedEnd; index++) this.check(checks[index], value, check.names);
+          if (this.lines.length === start) this.lines.pop();
+          this.close();
+          position = guardedEnd - 1;
+          continue;
+        }
       }
+      this.check(check, value, types);
       if (check.kind === 'type' && this.mode.fail.leaves) types = check.names;
     }
   }
@@ -284,19 +470,18 @@ export class FunctionWriter {
       case 'literal': {
         const values = (): Code => this.state.constant('lit', this.state.notation.literals, code`Object.freeze(/*#__PURE__*/ JSON.parse(${literalCode(JSON.stringify(check.values))}))`, JSON.stringify(check.values));
         const equal = (item: Code): Code => code`${runtime.jsonEqual}(${value}, ${item})`;
+        // `jsonEqual` starts with `===`, and a JSON primitive equals nothing else, so `===` decides for a primitive.
+        // An empty `enum` allows no value.
+        const fails = (): Code => (check.values.length === 0 ? code`true` : join(check.values.map((item, position) => (isPrimitive(item) ? code`${value} !== ${literalCode(item)}` : code`!${equal(code`${values()}[${literalCode(position)}]`)}`)), code` && `));
         return this.leaf({
-          fails: () => (check.values.length === 1 ? code`!${equal(code`${values()}[0]`)}` : code`!${values()}.some(item => ${equal(code`item`)})`),
-          // `jsonEqual` starts with `===`, and a JSON primitive equals nothing else, so `===` decides for a primitive.
-          // An empty `enum` allows no value.
-          fast: () => (check.values.length === 0 ? code`true` : join(check.values.map((item, position) => (isPrimitive(item) ? code`${value} !== ${literalCode(item)}` : code`!${equal(code`${values()}[${literalCode(position)}]`)}`)), code` && `)),
+          fails,
           issue: () => code`code: 'literal', expected: ${values()}`,
         });
       }
       case 'format':
         return this.leaf({
-          fails: () => code`!${runtime.checkFormat}(${literalCode(check.format)}, ${value})`,
           // The format's test, looked up once when the module loads.
-          fast: () => code`!${this.state.constant('format', code``, code`${runtime.formatTest}(${literalCode(check.format)})`, check.format)}(${value})`,
+          fails: () => code`!${this.state.constant('format', code``, code`${runtime.formatTest}(${literalCode(check.format)})`, check.format)}(${value})`,
           issue: code`code: 'format', format: ${literalCode(check.format)}`,
           ...(keepsFormat(check.format) ? {} : { skip: 'costly' as const }),
         });
@@ -379,10 +564,14 @@ export class FunctionWriter {
       }
     });
     if (check.fn === undefined) return runCalls();
-    this.open(code`if (${this.call(check.fn, { value, issues: ISSUES, all: ALL, ...(this.record === undefined ? {} : { record: this.record }) })})`);
+    const invocation = this.call(check.fn, { value, issues: ISSUES, all: ALL, ...(this.record === undefined ? {} : { record: this.record }) });
+    const mark = this.activeOwner !== undefined && !this.mode.fail.leaves ? this.fresh('mark') : undefined;
+    if (mark !== undefined) this.line(code`const ${mark} = ${ISSUES}.length;`);
+    this.open(code`if (${invocation})`);
     if (check.calls.length > 0) runCalls();
     this.close();
     this.open(code`else`);
+    if (mark !== undefined && this.activeOwner !== undefined) this.emitStampOwnerLoop(mark, this.activeOwner);
     this.fail();
     this.close();
   }
@@ -478,6 +667,16 @@ export class FunctionWriter {
    * `undefined` item only. Without a schema, the hole test is all there is.
    */
   private arrayItem(index: Code, value: Code, schema: IrSchema | undefined): void {
+    if (this.mode.fail.leaves && schema !== undefined && schemaRejects(schema, this.functions, 'undefined-and-null')) {
+      this.atChild(index, () => {
+        const item = this.fresh('item');
+        const declaration = this.lines.length;
+        this.line(code`const ${item}${this.state.notation.read} = ${value}[${index}];`);
+        this.schema(schema, item);
+        if (!this.readsFrom(item, declaration + 1)) this.lines.splice(declaration, 1);
+      });
+      return;
+    }
     const hole = code`!(${index} in ${value})`;
     const issue = code`code: 'type', expected: ${literalCode(JSON_TYPE_NAMES)}`;
     if (schema === undefined) {
@@ -547,22 +746,6 @@ export class FunctionWriter {
     this.guarded(code`if (${objectTest(value)})`, ['object'], types, () => this.objectKeywords(check, value), true);
   }
 
-  /** The type check that requires an object, and the object keywords in its `else`: the value is tested once. */
-  private objectOrTypeIssue(type: IrType, check: IrObject, value: Code): void {
-    // A mode that leaves at a failure needs no `else`: the keywords follow the type test.
-    if (this.mode.fail.leaves) {
-      this.failWhen(code`!${objectTest(value)}`);
-      return this.objectKeywords(check, value);
-    }
-    this.open(code`if (!${objectTest(value)})`);
-    this.issue(code`code: 'type', expected: ${literalCode(type.names)}`);
-    this.line(code`} else {`, this.depth - 1);
-    const start = this.lines.length;
-    this.objectKeywords(check, value);
-    // No keyword wrote a line: the `else` is left out.
-    if (this.lines.length === start) this.lines.pop();
-    this.close();
-  }
 
   /** `prepared` is the key test a caller already wrote for this object; without it the mode's key test is written here. */
   private objectKeywords(check: IrObject, value: Code, prepared?: KeyTest): void {
@@ -574,9 +757,19 @@ export class FunctionWriter {
     const test = prepared ?? this.mode.keyTest(this, { check, value, captured, reads });
     const pass: ObjectPass = { check, value, marks, test, patterns, patternsToRun: patterns.filter(({ entry }) => reads.patterns.includes(entry)) };
     this.limitLeaves('properties', () => leftByKeyTest(test.count), check.minProperties, check.maxProperties, undefined, 'cheap');
+    const outerOwner = this.activeOwner;
+    this.activeOwner = undefined;
     this.requiredKeys(pass);
     // Ahead of `properties`: with fail-fast the first issue is the object's own unknown key. A key test that made `unknown` ran it.
     if (test.unknown !== undefined) this.failWhen(test.unknown);
+    if (test.unknownKeys !== undefined) {
+      const key = this.fresh('key');
+      this.open(code`if (${test.unknownKeys} !== undefined)`);
+      this.open(code`for (const ${key} of ${test.unknownKeys})`);
+      this.issue(code`code: 'unknownKey', key: ${key}`, code`[...${PATH}, ${key}]`);
+      this.close();
+      this.close();
+    }
     // The passes below fail only after the values are read, which the key test left to them.
     const outer = this.mode;
     // A failure of the passes reads this object's values, then fails as the enclosing object does, which reads its own.
@@ -584,19 +777,37 @@ export class FunctionWriter {
       const chained = code`{ ${test.list.failure} ${outer.fail.fail()} }`;
       this.mode = { ...outer, fail: { ...outer.fail, issue: () => [chained], fail: () => chained } };
     }
-    if (check.additional && reads.visitsAdditional && test.list !== undefined && test.unknown === undefined) this.additionalKeys(pass, check.additional, test.list);
+    if (check.additional && reads.visitsAdditional && test.list !== undefined && test.unknown === undefined && test.unknownKeys === undefined) this.additionalKeys(pass, check.additional, test.list);
     this.declaredProperties(pass);
     if (pass.patternsToRun.length > 0) this.patternKeys(pass);
     // `additionalProperties` takes every key the other two did not.
     if (check.additional !== undefined) this.mark(record => code`${record}.allKeys = true;`);
     if (check.propertyNames !== undefined) this.propertyNames(pass, check.propertyNames);
     this.mode = outer;
+    this.activeOwner = outerOwner;
   }
 
   /** `required` and `dependentRequired`. */
-  private requiredKeys({ check, test: { presence } }: ObjectPass): void {
-    const required = (key: string): LeafCheck => ({ fails: code`!${presence.present(key)}`, issue: code`code: 'required', key: ${literalCode(key)}`, path: code`[...${PATH}, ${literalCode(key)}]` });
-    for (const key of check.required) this.leaf(required(key));
+  private requiredKeys({ check, test }: ObjectPass): void {
+    const { presence } = test;
+    const elidableRequired = new Set<string>();
+    if (this.mode.fail.leaves && check.dependentRequired.length === 0 && (check.additional?.kind !== 'schema' || test.list === undefined)) {
+      let nestedSeen = false;
+      for (const prop of check.properties) {
+        if (!nestedSeen && schemaRejects(prop.schema, this.functions, 'undefined')) elidableRequired.add(prop.key);
+        if (!schemaReadsNoNested(prop.schema)) nestedSeen = true;
+      }
+    }
+    const required = (key: string): LeafCheck => ({
+      fails: code`!${presence.present(key)}`,
+      issue: code`code: 'required', key: ${literalCode(key)}`,
+      path: code`[...${PATH}, ${literalCode(key)}]`,
+      ...(check.ownerPrefix === undefined ? {} : { owner: `${check.ownerPrefix}.${key}` }),
+    });
+    for (const key of check.required) {
+      if (elidableRequired.has(key)) continue;
+      this.leaf(required(key));
+    }
     for (const { trigger, keys: dependents } of check.dependentRequired) {
       if (dependents.length === 0) continue;
       this.open(code`if (${presence.present(trigger)})`);
@@ -621,6 +832,7 @@ export class FunctionWriter {
     if (skipped.length > 0) this.line(code`if (${join(skipped, code` || `)}) continue;`);
     if (list.kind === 'raw') this.skipState(list.stateFields, key);
     if (additional.kind === 'forbid') {
+      if (list.kind === 'raw') this.line(code`if (${value}[${key}] === undefined) continue;`);
       this.issue(code`code: 'unknownKey', key: ${key}`, code`[...${PATH}, ${key}]`);
     } else {
       const schema = additional.schema;
@@ -659,7 +871,10 @@ export class FunctionWriter {
       this.mark(record => code`${record}.keys.add(${literalCode(property.key)});`);
       if (schema.kind !== 'always') {
         const member = this.fresh('member');
+        const previousOwner = this.activeOwner;
+        this.activeOwner = property.owner;
         this.memberLocal(member, presence.read(property.key), () => this.atChild(literalCode(property.key), () => this.schema(schema, member)));
+        this.activeOwner = previousOwner;
       }
       if (guarded) this.close();
     }

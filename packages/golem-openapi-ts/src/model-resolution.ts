@@ -257,8 +257,8 @@ export function modelBases(definition: ModelDefinition | undefined): readonly st
 }
 
 /** The bases that each model declares, which the composition check and the codec emitter both read. */
-export function declaredModelBases(definitions: ModelDefinitions): Pick<CompositionReader<never>, 'basesOf'> {
-  return { basesOf: (id) => modelBases(definitions.get(id)) };
+export function declaredModelBases(definitions: ModelDefinitions): Pick<CompositionReader<never>, 'basesOf'> & { readonly complete: true } {
+  return { basesOf: (id) => modelBases(definitions.get(id)), complete: true };
 }
 
 function modelSchemaReference(schema: unknown, env: ModelResolveEnv): string | null {

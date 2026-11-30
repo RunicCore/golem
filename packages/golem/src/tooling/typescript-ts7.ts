@@ -153,7 +153,9 @@ interface CompatType {
   readonly flags: TypeFlags;
   readonly objectFlags: ObjectFlags;
   readonly value?: string | number | boolean | bigint;
+  readonly texts?: readonly string[];
   readonly aliasTypeArguments?: readonly CompatType[];
+  readonly typeArguments?: readonly CompatType[];
   isUnion(): boolean;
   isIntersection(): boolean;
   isUnionType(): boolean;
@@ -256,6 +258,8 @@ const originalTypes = new WeakMap<object, SyncType>();
 const originalSymbols = new WeakMap<object, SyncSymbol>();
 const originalSignatures = new WeakMap<object, SyncSignature>();
 
+const EMPTY_ELEMENT_FLAGS: readonly ElementFlags[] = [];
+
 function unwrapType(type: CompatType | SyncType): SyncType {
   return originalTypes.get(type) ?? (type as SyncType);
 }
@@ -268,10 +272,220 @@ function unwrapSignature(signature: CompatSignature | SyncSignature): SyncSignat
   return originalSignatures.get(signature) ?? (signature as SyncSignature);
 }
 
-/** A member the proxy does not rewrite: read from the compiler's object, a function bound to it. */
-function passThrough(target: object, property: string | symbol, receiver: unknown): unknown {
-  const value = Reflect.get(target, property, receiver);
-  return typeof value === 'function' ? (value as (...args: never[]) => unknown).bind(target) : value;
+class WrappedType implements CompatType {
+  private _types: readonly CompatType[] | undefined;
+  private _symbolLoaded = false;
+  private _symbol: CompatSymbol | undefined;
+  private _aliasSymbolLoaded = false;
+  private _aliasSymbol: CompatSymbol | undefined;
+  private _aliasTypeArguments: readonly CompatType[] | undefined;
+  private _target: CompatType | undefined;
+
+  public constructor(
+    private readonly raw: SyncType,
+    private readonly checker: CompatChecker,
+  ) {}
+
+  get flags(): TypeFlags {
+    return this.raw.flags;
+  }
+
+  get objectFlags(): ObjectFlags {
+    return (this.raw as SyncType & { readonly objectFlags?: ObjectFlags }).objectFlags ?? (0 as ObjectFlags);
+  }
+
+  get value(): string | number | boolean | bigint | undefined {
+    return (this.raw as SyncType & { readonly value?: string | number | boolean | bigint }).value;
+  }
+
+  get texts(): readonly string[] | undefined {
+    return (this.raw as SyncType & { readonly texts?: readonly string[] }).texts;
+  }
+
+  get elementFlags(): readonly ElementFlags[] {
+    return (this.raw as SyncType & { readonly elementFlags?: readonly ElementFlags[] }).elementFlags ?? EMPTY_ELEMENT_FLAGS;
+  }
+
+  isUnion(): boolean {
+    return this.raw.isUnionType();
+  }
+
+  isIntersection(): boolean {
+    return this.raw.isIntersectionType();
+  }
+
+  isUnionType(): boolean {
+    return this.raw.isUnionType();
+  }
+
+  isIntersectionType(): boolean {
+    return this.raw.isIntersectionType();
+  }
+
+  isTypeReference(): boolean {
+    return this.raw.isTypeReference();
+  }
+
+  isClassOrInterface(): boolean {
+    return this.raw.isClassOrInterface();
+  }
+
+  get types(): readonly CompatType[] {
+    if (this._types === undefined) {
+      const members = (this.raw as SyncType & { getTypes?: () => readonly SyncType[] | undefined }).getTypes?.() ?? [];
+      this._types = members.map((member) => wrapType(member, this.checker));
+    }
+    return this._types;
+  }
+
+  get symbol(): CompatSymbol | undefined {
+    if (!this._symbolLoaded) {
+      this._symbolLoaded = true;
+      const symbol = this.raw.getSymbol();
+      this._symbol = symbol ? wrapSymbol(symbol, this.checker) : undefined;
+    }
+    return this._symbol;
+  }
+
+  get aliasSymbol(): CompatSymbol | undefined {
+    if (!this._aliasSymbolLoaded) {
+      this._aliasSymbolLoaded = true;
+      const symbol = this.raw.getAliasSymbol();
+      this._aliasSymbol = symbol ? wrapSymbol(symbol, this.checker) : undefined;
+    }
+    return this._aliasSymbol;
+  }
+
+  get aliasTypeArguments(): readonly CompatType[] {
+    if (this._aliasTypeArguments === undefined) {
+      this._aliasTypeArguments = this.raw.getAliasTypeArguments().map((argument) => wrapType(argument, this.checker));
+    }
+    return this._aliasTypeArguments;
+  }
+
+  get target(): CompatType {
+    if (this._target === undefined) {
+      this._target = wrapType((this.raw as SyncType & { getTarget(): SyncType }).getTarget(), this.checker);
+    }
+    return this._target;
+  }
+
+  get typeArguments(): readonly CompatType[] {
+    return this.checker.getTypeArguments(this);
+  }
+
+  getCallSignatures(): readonly CompatSignature[] {
+    return this.checker.getSignaturesOfType(this, SignatureKind.Call);
+  }
+
+  getConstructSignatures(): readonly CompatSignature[] {
+    return this.checker.getSignaturesOfType(this, SignatureKind.Construct);
+  }
+
+  getProperty(name: string): CompatSymbol | undefined {
+    return this.checker.getPropertyOfType(this, name);
+  }
+
+  getProperties(): readonly CompatSymbol[] {
+    return this.checker.getPropertiesOfType(this);
+  }
+
+  getSymbol(): CompatSymbol | undefined {
+    return this.symbol;
+  }
+
+  getAliasSymbol(): CompatSymbol | undefined {
+    return this.aliasSymbol;
+  }
+
+  getAliasTypeArguments(): readonly CompatType[] {
+    return this.aliasTypeArguments;
+  }
+
+  getTarget(): CompatType {
+    return this.target;
+  }
+}
+
+class WrappedSymbol implements CompatSymbol {
+  private _valueDeclarationLoaded = false;
+  private _valueDeclaration: Node | undefined;
+  private _declarations: readonly Node[] | undefined;
+
+  public constructor(
+    private readonly raw: SyncSymbol,
+    private readonly checker: CompatChecker,
+  ) {}
+
+  get flags(): number {
+    return this.raw.flags;
+  }
+
+  get checkFlags(): number {
+    return this.raw.checkFlags;
+  }
+
+  get name(): string {
+    return this.raw.name;
+  }
+
+  getName(): string {
+    return this.raw.name;
+  }
+
+  get valueDeclaration(): Node | undefined {
+    if (!this._valueDeclarationLoaded) {
+      this._valueDeclarationLoaded = true;
+      this._valueDeclaration = this.raw.valueDeclaration?.resolve(this.checker.project);
+    }
+    return this._valueDeclaration;
+  }
+
+  get declarations(): readonly Node[] {
+    if (this._declarations === undefined) {
+      const resolved: Node[] = [];
+      for (const handle of this.raw.declarations) {
+        const node = handle.resolve(this.checker.project);
+        if (node !== undefined) resolved.push(node);
+      }
+      this._declarations = resolved;
+    }
+    return this._declarations;
+  }
+}
+
+class WrappedSignature implements CompatSignature {
+  private _parameters: readonly CompatSymbol[] | undefined;
+  private _declarationLoaded = false;
+  private _declaration: Node | undefined;
+
+  public constructor(
+    private readonly raw: SyncSignature,
+    private readonly checker: CompatChecker,
+  ) {}
+
+  get parameters(): readonly CompatSymbol[] {
+    if (this._parameters === undefined) {
+      this._parameters = this.raw.getParameters().map((parameter) => wrapSymbol(parameter, this.checker));
+    }
+    return this._parameters;
+  }
+
+  get declaration(): Node | undefined {
+    if (!this._declarationLoaded) {
+      this._declarationLoaded = true;
+      this._declaration = this.raw.declaration?.resolve(this.checker.project);
+    }
+    return this._declaration;
+  }
+
+  getParameters(): readonly CompatSymbol[] {
+    return this.parameters;
+  }
+
+  getReturnType(): CompatType {
+    return this.checker.getReturnTypeOfSignature(this);
+  }
 }
 
 function wrapType(type: SyncType | undefined, checker: CompatChecker): CompatType {
@@ -280,111 +494,28 @@ function wrapType(type: SyncType | undefined, checker: CompatChecker): CompatTyp
   }
   const cached = typeCache.get(type);
   if (cached) return cached;
-  const proxy = new Proxy(type, {
-    get(target, property, receiver) {
-      if (property === 'isUnion') return () => target.isUnionType();
-      if (property === 'isIntersection') return () => target.isIntersectionType();
-      if (property === 'types') {
-        const members = (target as SyncType & { getTypes?: () => readonly SyncType[] | undefined }).getTypes?.() ?? [];
-        return members.map((member) => wrapType(member, checker));
-      }
-      if (property === 'aliasSymbol') {
-        const symbol = target.getAliasSymbol();
-        return symbol ? wrapSymbol(symbol, checker) : undefined;
-      }
-      if (property === 'symbol') {
-        const symbol = target.getSymbol();
-        return symbol ? wrapSymbol(symbol, checker) : undefined;
-      }
-      if (property === 'aliasTypeArguments') {
-        return target.getAliasTypeArguments().map((argument) => wrapType(argument, checker));
-      }
-      if (property === 'elementFlags') {
-        return (target as SyncType & { elementFlags?: readonly ElementFlags[] }).elementFlags ?? [];
-      }
-      if (property === 'getCallSignatures') {
-        return () => checker.getSignaturesOfType(proxy, SignatureKind.Call);
-      }
-      if (property === 'getConstructSignatures') {
-        return () => checker.getSignaturesOfType(proxy, SignatureKind.Construct);
-      }
-      if (property === 'getProperty') {
-        return (name: string) => checker.getPropertyOfType(proxy, name);
-      }
-      if (property === 'getProperties') {
-        return () => checker.getPropertiesOfType(proxy);
-      }
-      if (property === 'target') {
-        return wrapType((target as SyncType & { getTarget(): SyncType }).getTarget(), checker);
-      }
-      if (property === 'getTarget') {
-        return () => wrapType((target as SyncType & { getTarget(): SyncType }).getTarget(), checker);
-      }
-      if (property === 'typeArguments') {
-        return checker.getTypeArguments(proxy);
-      }
-      if (property === 'getSymbol') {
-        return () => {
-          const symbol = target.getSymbol();
-          return symbol ? wrapSymbol(symbol, checker) : undefined;
-        };
-      }
-      if (property === 'getAliasSymbol') {
-        return () => {
-          const symbol = target.getAliasSymbol();
-          return symbol ? wrapSymbol(symbol, checker) : undefined;
-        };
-      }
-      return passThrough(target, property, receiver);
-    },
-  }) as unknown as CompatType;
-  typeCache.set(type, proxy);
-  originalTypes.set(proxy, type);
-  return proxy;
+  const wrapped = new WrappedType(type, checker);
+  typeCache.set(type, wrapped);
+  originalTypes.set(wrapped, type);
+  return wrapped;
 }
 
 function wrapSymbol(symbol: SyncSymbol, checker: CompatChecker): CompatSymbol {
   const cached = symbolCache.get(symbol);
   if (cached) return cached;
-  const proxy = new Proxy(symbol, {
-    get(target, property, receiver) {
-      if (property === 'getName') return () => target.name;
-      if (property === 'valueDeclaration') {
-        return target.valueDeclaration?.resolve(checker.project);
-      }
-      if (property === 'declarations') {
-        return target.declarations
-          .map((handle) => handle.resolve(checker.project))
-          .filter((node) => node !== undefined);
-      }
-      return passThrough(target, property, receiver);
-    },
-  }) as unknown as CompatSymbol;
-  symbolCache.set(symbol, proxy);
-  originalSymbols.set(proxy, symbol);
-  return proxy;
+  const wrapped = new WrappedSymbol(symbol, checker);
+  symbolCache.set(symbol, wrapped);
+  originalSymbols.set(wrapped, symbol);
+  return wrapped;
 }
 
 function wrapSignature(signature: SyncSignature, checker: CompatChecker): CompatSignature {
   const cached = signatureCache.get(signature);
   if (cached) return cached;
-  const proxy = new Proxy(signature, {
-    get(target, property, receiver) {
-      if (property === 'parameters') {
-        return target.getParameters().map((parameter) => wrapSymbol(parameter, checker));
-      }
-      if (property === 'declaration') {
-        return target.declaration?.resolve(checker.project);
-      }
-      if (property === 'getReturnType') {
-        return () => checker.getReturnTypeOfSignature(proxy);
-      }
-      return passThrough(target, property, receiver);
-    },
-  }) as unknown as CompatSignature;
-  signatureCache.set(signature, proxy);
-  originalSignatures.set(proxy, signature);
-  return proxy;
+  const wrapped = new WrappedSignature(signature, checker);
+  signatureCache.set(signature, wrapped);
+  originalSignatures.set(wrapped, signature);
+  return wrapped;
 }
 
 /**
@@ -424,6 +555,15 @@ class CompatChecker implements TypeChecker {
   private readonly typeStrings = new Memo<SyncType, Map<string, string>>();
   private readonly assignable = new Memo<SyncType, Memo<SyncType, boolean>>();
   private readonly arrayTypes = new Memo<SyncType, boolean>();
+  private readonly propertiesOfType = new Memo<SyncType, readonly CompatSymbol[]>();
+  private readonly propertyOfType = new Memo<SyncType, Map<string, CompatSymbol | undefined>>();
+  private readonly typeArguments = new Memo<SyncType, readonly CompatType[]>();
+  private readonly baseTypes = new Memo<SyncType, readonly CompatType[]>();
+  private readonly baseConstraint = new Memo<SyncType, CompatType | undefined>();
+  private readonly declaredType = new Memo<SyncSymbol, CompatType>();
+  private readonly exportsOfModule = new Memo<SyncSymbol, readonly CompatSymbol[]>();
+  private readonly tupleTypes = new Memo<SyncType, boolean>();
+  private readonly indexInfos = new Memo<SyncType, readonly { readonly keyType: CompatType; readonly valueType: CompatType }[]>();
   private readonly intrinsics = new Map<string, CompatType>();
 
   public constructor(
@@ -478,12 +618,18 @@ class CompatChecker implements TypeChecker {
   }
 
   getPropertiesOfType(type: CompatType): readonly CompatSymbol[] {
-    return this.inner.getPropertiesOfType(unwrapType(type)).map((symbol) => wrapSymbol(symbol, this));
+    const inner = unwrapType(type);
+    return this.propertiesOfType.get(inner, () => this.inner.getPropertiesOfType(inner).map((symbol) => wrapSymbol(symbol, this)));
   }
 
   getPropertyOfType(type: CompatType, name: string): CompatSymbol | undefined {
-    const symbol = this.inner.getPropertyOfType(unwrapType(type), name);
-    return symbol ? wrapSymbol(symbol, this) : undefined;
+    const inner = unwrapType(type);
+    const byName = this.propertyOfType.get(inner, () => new Map());
+    if (byName.has(name)) return byName.get(name);
+    const symbol = this.inner.getPropertyOfType(inner, name);
+    const wrapped = symbol ? wrapSymbol(symbol, this) : undefined;
+    byName.set(name, wrapped);
+    return wrapped;
   }
 
   getSignaturesOfType(type: CompatType, kind: SignatureKind): readonly CompatSignature[] {
@@ -498,7 +644,7 @@ class CompatChecker implements TypeChecker {
   getTypeArguments(type: CompatType): readonly CompatType[] {
     const inner = unwrapType(type);
     if (!inner.isTypeReference()) return [];
-    return this.inner.getTypeArguments(inner).map((argument) => wrapType(argument, this));
+    return this.typeArguments.get(inner, () => this.inner.getTypeArguments(inner).map((argument) => wrapType(argument, this)));
   }
 
   isTypeAssignableTo(source: CompatType, target: CompatType): boolean {
@@ -517,7 +663,8 @@ class CompatChecker implements TypeChecker {
   }
 
   isTupleType(type: CompatType): boolean {
-    return this.inner.isTupleType(unwrapType(type));
+    const inner = unwrapType(type);
+    return this.tupleTypes.get(inner, () => this.inner.isTupleType(inner));
   }
 
   typeToString(type: CompatType, enclosingDeclaration?: Node, flags?: number): string {
@@ -558,7 +705,8 @@ class CompatChecker implements TypeChecker {
   }
 
   getExportsOfModule(symbol: CompatSymbol): readonly CompatSymbol[] {
-    return this.inner.getExportsOfModule(unwrapSymbol(symbol)).map((item) => wrapSymbol(item, this));
+    const inner = unwrapSymbol(symbol);
+    return this.exportsOfModule.get(inner, () => this.inner.getExportsOfModule(inner).map((item) => wrapSymbol(item, this)));
   }
 
   tryGetMemberInModuleExports(name: string, moduleSymbol: CompatSymbol): CompatSymbol | undefined {
@@ -571,32 +719,37 @@ class CompatChecker implements TypeChecker {
   }
 
   getIndexTypeOfType(type: CompatType, kind: IndexKind): CompatType | undefined {
-    const infos = this.inner.getIndexInfosOfType(unwrapType(type));
-    const key = unwrapType(kind === IndexKind.String ? this.getStringType() : this.getNumberType());
-    const match = infos.find((info) => this.inner.isTypeAssignableTo(key, info.keyType) || this.inner.isTypeAssignableTo(info.keyType, key));
-    return match ? wrapType(match.valueType, this) : undefined;
+    const infos = this.getIndexInfosOfType(type);
+    const key = kind === IndexKind.String ? this.getStringType() : this.getNumberType();
+    const match = infos.find((info) => this.isTypeAssignableTo(key, info.keyType) || this.isTypeAssignableTo(info.keyType, key));
+    return match?.valueType;
   }
 
   getIndexInfosOfType(type: CompatType): readonly { readonly keyType: CompatType; readonly valueType: CompatType }[] {
-    return this.inner.getIndexInfosOfType(unwrapType(type)).map((info) => ({
+    const inner = unwrapType(type);
+    return this.indexInfos.get(inner, () => this.inner.getIndexInfosOfType(inner).map((info) => ({
       keyType: wrapType(info.keyType, this),
       valueType: wrapType(info.valueType, this),
-    }));
+    })));
   }
 
   getBaseTypes(type: CompatType): readonly CompatType[] {
     const inner = unwrapType(type);
     if (!inner.isClassOrInterface()) return [];
-    return this.inner.getBaseTypes(inner).map((base) => wrapType(base, this));
+    return this.baseTypes.get(inner, () => this.inner.getBaseTypes(inner).map((base) => wrapType(base, this)));
   }
 
   getBaseConstraintOfType(type: CompatType): CompatType | undefined {
-    const constraint = this.inner.getBaseConstraintOfType(unwrapType(type));
-    return constraint && wrapType(constraint, this);
+    const inner = unwrapType(type);
+    return this.baseConstraint.get(inner, () => {
+      const constraint = this.inner.getBaseConstraintOfType(inner);
+      return constraint && wrapType(constraint, this);
+    });
   }
 
   getDeclaredTypeOfSymbol(symbol: CompatSymbol): CompatType {
-    return wrapType(this.inner.getDeclaredTypeOfSymbol(unwrapSymbol(symbol)), this);
+    const inner = unwrapSymbol(symbol);
+    return this.declaredType.get(inner, () => wrapType(this.inner.getDeclaredTypeOfSymbol(inner), this));
   }
 
   getConstantValue(node: Node): string | number | undefined {

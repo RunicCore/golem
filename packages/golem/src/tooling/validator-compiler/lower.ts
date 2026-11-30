@@ -8,6 +8,7 @@ import { GolemDiagnosticSeverity, isRecord, type GolemDiagnostic } from '../gene
 import type { CompileInput, CompileOptions } from './options.js';
 import { ALWAYS, type IrAdditional, type IrCheck, type IrContains, type IrDiscriminator, type IrClass, type IrFunction, type IrInstance, type IrModule, type IrSchema, type IrValidationImport } from './ir.js';
 import { JSON_TYPES, TYPE_NAMES, isTypeName } from './json-types.js';
+import { applyModelOwners } from './owner.js';
 import { baseInside, pointerSegment, SchemaResolver, type SchemaLocation } from './resolve.js';
 
 const VALIDATE_UNSUPPORTED_KEYWORD = 'VALIDATE_UNSUPPORTED_KEYWORD';
@@ -196,7 +197,7 @@ interface LoweringResult {
  * cannot write, is an error: the callers that read a document check it against the 2020-12 meta-schema, which
  * leaves non-finite numbers to this step, and `writeSdk` takes a document unchecked.
  */
-export function lower(input: CompileInput, options: Pick<CompileOptions, 'unknownFormats' | 'documentName' | 'locate'>): LoweringResult {
+export function lower(input: CompileInput, options: Pick<CompileOptions, 'unknownFormats' | 'documentName' | 'locate' | 'modelOwners'>): LoweringResult {
   return new Lowering(input, options).run();
 }
 
@@ -217,7 +218,7 @@ class Lowering {
 
   public constructor(
     private readonly input: CompileInput,
-    private readonly options: Pick<CompileOptions, 'unknownFormats' | 'documentName' | 'locate'>,
+    private readonly options: Pick<CompileOptions, 'unknownFormats' | 'documentName' | 'locate' | 'modelOwners'>,
   ) {
     this.resolver = new SchemaResolver(input.roots, input.resources ?? new Map());
     this.tracksEvaluation = [...input.roots.values(), ...(input.resources?.values() ?? [])].some(schema => hasKey(schema, EVALUATION_KEYWORDS));
@@ -236,6 +237,7 @@ class Lowering {
     }
     this.markEvaluationReceivers();
     this.reportRefCycles();
+    applyModelOwners(this.functions, exports, this.options.modelOwners);
     return { module: { functions: this.functions, validations: this.validationImports, exports }, diagnostics: this.diagnostics };
   }
 

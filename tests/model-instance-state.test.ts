@@ -329,12 +329,9 @@ test('parse with construct keeps the extra keys of a dynamic map, converts them,
 test('a default-open model without a dynamic map generates, and parse with construct and stringify write its declared fields only', async (t) => {
   // protects: bug T-163 the dynamic-map copy was emitted for exact: false models, whose generated types have no index signature
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-model-loose-', name: 'model-loose', linkWorkspaceNodeModules: true });
-  fs.writeFileSync(path.join(sourceRoot, 'loose.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
-import { TLooseBaseModel, type TLooseFields } from './loose.model.generated.js';
+  fs.writeFileSync(path.join(sourceRoot, 'loose.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TLoose = IModel<{ id: string }>;
-export class Loose extends TLooseBaseModel {
-  constructor(values: Partial<TLooseFields> = {}) { super(values); }
-}
+export class Loose extends model<TLoose>() {}
 `);
   writeModelGolemYaml(root, { validation: true, exact: false });
   await buildModelProject(root);
@@ -411,14 +408,11 @@ const viewOf = (value: unknown) => ({ ...requireRecord(requireRecord(value, 'val
 test('an AdditionalProperties tag on a projection field keeps its extra keys in the constructor, the class-level encode and the wire form', async (t) => {
   // protects: bug T-192 a projection (Pick<Source, 'id'> & AdditionalProperties<unknown>) dropped the extra keys of its value
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-model-projection-extras-', name: 'model-projection-extras', linkWorkspaceNodeModules: true });
-  fs.writeFileSync(path.join(sourceRoot, 'view.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
+  fs.writeFileSync(path.join(sourceRoot, 'view.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { AdditionalProperties } from '@exprtlabs/golem/tags';
-import { TViewBaseModel, type TViewFields } from './view.model.generated.js';
 type Source = { id: string; name: string };
 export type TView = IModel<{ view: Pick<Source, 'id'> & AdditionalProperties<unknown> }>;
-export class View extends TViewBaseModel {
-  constructor(values: Partial<TViewFields> = {}) { super(values); }
-}
+export class View extends model<TView>() {}
 `);
   writeModelGolemYaml(root, { validation: true, exact: false });
   await buildModelProject(root);
@@ -436,10 +430,9 @@ export class View extends TViewBaseModel {
 test('the class-level decode reads the declared fields of a nested object by the JSON view', async (t) => {
   // protects: bug T-124 the model codec fromWireFormat read a nested object by plain property reads, so an inherited, non-enumerable or undefined field was decoded as present
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-model-nested-view-', name: 'model-nested-view', linkWorkspaceNodeModules: true });
-  fs.writeFileSync(path.join(sourceRoot, 'nest.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
-import { TNestBaseModel, type TNestFields } from './nest.model.generated.js';
+  fs.writeFileSync(path.join(sourceRoot, 'nest.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TNest = IModel<{ inner: { id: string; when?: Date } }>;
-export class Nest extends TNestBaseModel { constructor(values: Partial<TNestFields> = {}) { super(values); } }
+export class Nest extends model<TNest>() {}
 `);
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
@@ -457,12 +450,11 @@ export class Nest extends TNestBaseModel { constructor(values: Partial<TNestFiel
 test('a required field whose type admits undefined is absent from the wire when its value is undefined and validation is off', async (t) => {
   // protects: round-2 finding 3: toWireFormat wrote an own key set to undefined for a required field, which stringify drops
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-model-undefined-field-', name: 'model-undefined-field', linkWorkspaceNodeModules: true });
-  fs.writeFileSync(path.join(sourceRoot, 'undefined-field.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
-import { TProfileBaseModel, TStampBaseModel, type TProfileFields, type TStampFields } from './undefined-field.model.generated.js';
+  fs.writeFileSync(path.join(sourceRoot, 'undefined-field.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TProfile = IModel<{ id: string; nickname: string | undefined; inner: { tag: string | undefined } }>;
 export type TStamp = IModel<{ id: string; at: Date | undefined }>;
-export class Profile extends TProfileBaseModel { constructor(values: Partial<TProfileFields> = {}) { super(values); } }
-export class Stamp extends TStampBaseModel { constructor(values: Partial<TStampFields> = {}) { super(values); } }
+export class Profile extends model<TProfile>() {}
+export class Stamp extends model<TStamp>() {}
 `);
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);
@@ -485,14 +477,13 @@ export class Stamp extends TStampBaseModel { constructor(values: Partial<TStampF
 test('toWireFormat and the model codec leave out an own key of a nested object whose value is undefined', async (t) => {
   // protects: T-587 toWireFormat and the model codec kept an own undefined key of a nested object that stringify drops
   const { root, sourceRoot } = createModelProject(t, { prefix: 'golem-model-nested-undefined-', name: 'model-nested-undefined', linkWorkspaceNodeModules: true });
-  fs.writeFileSync(path.join(sourceRoot, 'nested-undefined.model.ts'), `import type { IModel } from '@exprtlabs/golem/model';
-import { TOptionalBaseModel, TRequiredBaseModel, TDatedBaseModel, type TOptionalFields, type TRequiredFields, type TDatedFields } from './nested-undefined.model.generated.js';
+  fs.writeFileSync(path.join(sourceRoot, 'nested-undefined.model.ts'), `import { model, type IModel } from '@exprtlabs/golem/model';
 export type TOptional = IModel<{ id: string; inner: { tag?: string; n?: number } }>;
 export type TRequired = IModel<{ id: string; inner: { tag: string | undefined } }>;
 export type TDated = IModel<{ id: string; inner: { at: Date; note?: string } }>;
-export class Optional extends TOptionalBaseModel { constructor(values: Partial<TOptionalFields> = {}) { super(values); } }
-export class Required extends TRequiredBaseModel { constructor(values: Partial<TRequiredFields> = {}) { super(values); } }
-export class Dated extends TDatedBaseModel { constructor(values: Partial<TDatedFields> = {}) { super(values); } }
+export class Optional extends model<TOptional>() {}
+export class Required extends model<TRequired>() {}
+export class Dated extends model<TDated>() {}
 `);
   writeModelGolemYaml(root, { validation: true });
   await buildModelProject(root);

@@ -1,6 +1,5 @@
 import type { AdditionalProperties, Contains, DependentRequired, DependentSchemas, IfThenElse, MaxContains, MaxProperties, MinContains, MinItems, MinProperties, Not, OneOf, Pattern, PatternProperties, PropertyNames, UnevaluatedProperties } from '@exprtlabs/golem/tags';
-import type { IModel } from '@exprtlabs/golem/model';
-import { TABaseModel, type TAFields } from './a.model.generated.js';
+import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 
 export type TA = IModel<{
   counts: { one?: string; two?: string; three?: string } & MinProperties<1> & MaxProperties<2>;
@@ -21,6 +20,6 @@ export type TA = IModel<{
   literalAdditional: { known?: string } & AdditionalProperties<false>;
 }>;
 
-export class A extends TABaseModel {
-  constructor(values: Partial<TAFields> = {}) { super(values); }
+export class A extends model<TA>() {
+  constructor(values: Partial<ModelInit<TA>> = {}) { super(values); }
 }

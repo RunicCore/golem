@@ -10,7 +10,9 @@ import { isDateTime } from './rfc3339.js';
 function shownTag(value: unknown): string {
   if (value === undefined) return 'undefined';
   try {
-    return JSON.stringify(value) ?? 'a value that JSON cannot show';
+    const raw = JSON.stringify(value);
+    if (raw === undefined) return 'a value that JSON cannot show';
+    return raw.length > 128 ? `${raw.slice(0, 125)}...` : raw;
   } catch {
     return 'a value that JSON cannot show';
   }
@@ -26,12 +28,14 @@ export function unknownDiscriminatorValue(
   value: unknown,
   direction: 'serialize' | 'deserialize',
 ): never {
+  const tag = shownTag(value);
   throw conversionError(
     direction === 'serialize' ? LibErrorKind.Serialization : LibErrorKind.Deserialization,
-    `Unknown ${property} discriminator value: ${shownTag(value)}.`,
+    `Unknown ${property} discriminator value: ${tag}.`,
     [...activeConversionPath, property],
     undefined,
     direction === 'deserialize',
+    direction === 'deserialize' ? { reasonKind: 'unknownDiscriminator', property, value: tag } : undefined,
   );
 }
 
@@ -47,7 +51,7 @@ export function isVariantObject(value: unknown): boolean {
 
 /** Generated union encoders write the selected variant's tag when the encoded object lacks it. */
 export function withDiscriminatorValue(encoded: unknown, property: string, value: unknown): unknown {
-  return (encoded as Record<string, unknown>)[property] === undefined
+  return !Object.hasOwn(encoded as object, property) || (encoded as Record<string, unknown>)[property] === undefined
     ? { ...(encoded as object), [property]: value }
     : encoded;
 }
@@ -64,7 +68,10 @@ export function jsonWithDiscriminator(text: string, encodedProperty: string, val
  */
 export function rejectModelObject(name: string, segment?: string | number): never {
   const path = segment === undefined ? activeConversionPath : [...activeConversionPath, segment];
-  throw conversionError(LibErrorKind.Deserialization, `${name} expected an object.`, path, undefined, true);
+  throw conversionError(LibErrorKind.Deserialization, `${name} expected an object.`, path, undefined, true, {
+    reasonKind: 'expectedObject',
+    expected: name,
+  });
 }
 
 /** Generated model decoders read wire fields from an object; any other input is rejected as input. */
@@ -144,7 +151,7 @@ function declaredFieldValue(value: object, name: string): unknown {
 }
 
 /** The default `maxDepth`: how many levels of objects and arrays a recursive model's input may nest. */
-const DEFAULT_MAX_DEPTH = 512;
+export const DEFAULT_MAX_DEPTH = 512;
 
 /** The `maxDepth` of a call or of an interceptor: `undefined` is the default, `Infinity` turns the bound off. */
 export function resolveMaxDepth(maxDepth: unknown): number {
@@ -163,6 +170,7 @@ export function nestingDepthError(maxDepth: number): LibError {
     [],
     undefined,
     true,
+    { reasonKind: 'maxDepth', maxDepth },
   );
 }
 
@@ -212,7 +220,7 @@ interface JsonTypeStripPlan {
  * generated code holds for the writers of the union. A negative result is a value that no variant takes (not an object, or an object that
  * the union rejects): the codec reports it, so strip leaves the value as it is.
  */
-export type StripPick = (value: object) => number;
+type StripPick = (value: object) => number;
 
 /** A tagged union: the pick of each direction, the plan of each variant in the order of the pick, and the plan of the declared default after them when there is one. */
 interface TaggedStripPlan {
@@ -473,6 +481,27 @@ function isNestingLevel(entry: object): boolean {
   return prototype === Object.prototype || prototype === null || instanceFields(entry) !== undefined;
 }
 
+const TYPED_ARRAY_PROTO: unknown = Object.getPrototypeOf(Uint8Array.prototype);
+
+function isOpaqueLeaf(entry: object): boolean {
+  return entry instanceof Date
+    || entry instanceof RegExp
+    || ArrayBuffer.isView(entry)
+    || (typeof TYPED_ARRAY_PROTO === 'object' && TYPED_ARRAY_PROTO !== null && Object.prototype.isPrototypeOf.call(TYPED_ARRAY_PROTO, entry));
+}
+
+/** A level of `valueNestsDeeperThan`: any nesting level, or a custom-prototype object (not Date/RegExp/TypedArray) that holds an own enumerable object child. */
+function isDepthLevel(entry: object): boolean {
+  if (isNestingLevel(entry)) return true;
+  if (isOpaqueLeaf(entry)) return false;
+  for (const key in entry) {
+    if (!Object.hasOwn(entry, key)) continue;
+    const child: unknown = Reflect.get(entry, key);
+    if (typeof child === 'object' && child !== null) return true;
+  }
+  return false;
+}
+
 /** The deepest level the plain walk and the strip walk follow without the objects of their path, so their recursion stays far from the call stack limit whatever `maxDepth` a caller sets. Changes speed only. */
 const PLAIN_WALK_MAX_DEPTH = 512;
 /** The most objects the plain walk visits, so a value that many paths share ends it fast and the exact walk decides. Changes speed only. */
@@ -495,29 +524,44 @@ function levelValues(level: object): readonly unknown[] {
 /**
  * True when `level` and everything below it fits in `levels` levels and the budget. Cycles and shared nodes spend the budget or
  * reach the depth, so it answers false for them. When it answers false the exact walk reads the value again, so a getter runs
- * twice. It allocates one array of values for each object (`levelValues`); an array level allocates nothing.
+ * twice. Walks arrays, model instances, and plain objects directly with zero intermediate array allocations.
  */
 function fitsPlainWalk(level: object, levels: number): boolean {
   if (levels < 1 || --plainWalkBudget < 0) return false;
-  const items = levelValues(level);
-  for (let index = 0; index < items.length; index++) {
-    const item = items[index];
-    if (typeof item === 'object' && item !== null && isNestingLevel(item) && !fitsPlainWalk(item, levels - 1)) return false;
+  if (Array.isArray(level)) {
+    for (let index = 0; index < level.length; index++) {
+      const item: unknown = level[index];
+      if (typeof item === 'object' && item !== null && isDepthLevel(item) && !fitsPlainWalk(item, levels - 1)) return false;
+    }
+    return true;
+  }
+  const declared = instanceFields(level);
+  if (declared !== undefined) {
+    for (let index = 0; index < declared.length; index++) {
+      const item = presentValue(level, declared[index] as string);
+      if (typeof item === 'object' && item !== null && isDepthLevel(item) && !fitsPlainWalk(item, levels - 1)) return false;
+    }
+    return true;
+  }
+  for (const key in level) {
+    if (!Object.hasOwn(level, key)) continue;
+    const item: unknown = Reflect.get(level, key);
+    if (typeof item === 'object' && item !== null && isDepthLevel(item) && !fitsPlainWalk(item, levels - 1)) return false;
   }
   return true;
 }
 
+export type DepthInspection = 'ok' | 'tooDeep' | 'cycle';
+
 /**
- * True when `value` nests arrays, plain objects and model instances deeper than `maxDepth`. A plain recursive walk answers
- * first for the common value, which fits; it never answers "too deep". Otherwise the walk below decides. It uses an explicit
- * stack, so a deep value cannot end the call stack, the root is always a level, and an object already on the current path is a cycle, which the cycle
- * checks report. An object that several paths share is walked again only when a path reaches it deeper than before,
- * so a DAG costs one walk for each node and depth, not one for each path.
+ * Inspects whether `value` nests arrays, plain objects, model instances, or custom-prototype object graphs deeper than `maxDepth`,
+ * or contains a cycle. A plain recursive walk answers `'ok'` first for common values that fit; otherwise the iterative walk
+ * below decides without risking call-stack overflow.
  */
-export function valueNestsDeeperThan(value: unknown, maxDepth: number): boolean {
-  if (maxDepth === Infinity || value === null || typeof value !== 'object') return false;
+export function inspectValueDepth(value: unknown, maxDepth: number): DepthInspection {
+  if (value === null || typeof value !== 'object' || isOpaqueLeaf(value)) return 'ok';
   plainWalkBudget = PLAIN_WALK_BUDGET;
-  if (fitsPlainWalk(value, Math.min(maxDepth, PLAIN_WALK_MAX_DEPTH))) return false;
+  if (fitsPlainWalk(value, Math.min(maxDepth, PLAIN_WALK_MAX_DEPTH))) return 'ok';
   const onPath = new Set<object>();
   const walkedAt = new Map<object, number>();
   const stack: unknown[] = [value];
@@ -529,8 +573,10 @@ export function valueNestsDeeperThan(value: unknown, maxDepth: number): boolean 
       depth--;
       continue;
     }
-    if (entry === null || typeof entry !== 'object' || onPath.has(entry) || (entry !== value && !isNestingLevel(entry))) continue;
-    if (++depth > maxDepth) return true;
+    if (entry === null || typeof entry !== 'object') continue;
+    if (onPath.has(entry)) return 'cycle';
+    if (entry !== value && !isDepthLevel(entry)) continue;
+    if (++depth > maxDepth) return 'tooDeep';
     if ((walkedAt.get(entry) ?? 0) >= depth) { depth--; continue; }
     walkedAt.set(entry, depth);
     onPath.add(entry);
@@ -538,7 +584,17 @@ export function valueNestsDeeperThan(value: unknown, maxDepth: number): boolean 
     const items = levelValues(entry);
     for (let index = 0; index < items.length; index++) stack.push(items[index]);
   }
-  return false;
+  return 'ok';
+}
+
+/**
+ * True when `value` nests arrays, plain objects, model instances, or custom-prototype object graphs deeper than `maxDepth`.
+ * Cycles return `false` here so `fromWireFormat` reports its dedicated cyclic error with the exact cycle path; `validate`
+ * and `assert` call `inspectValueDepth` directly so cycles are rejected before recursive validators run.
+ */
+export function valueNestsDeeperThan(value: unknown, maxDepth: number): boolean {
+  if (maxDepth === Infinity) return false;
+  return inspectValueDepth(value, maxDepth) === 'tooDeep';
 }
 
 /** True when JSON `text` opens more than `maxDepth` nested objects and arrays; it reads the text once and parses nothing. */
@@ -568,7 +624,7 @@ export function textNestsDeeperThan(text: string, maxDepth: number): boolean {
 function itemFailure(error: unknown): LibError {
   if (error instanceof LibError) return error;
   const message = error instanceof Error && error.message ? error.message : 'Field deserialization failed.';
-  return conversionError(LibErrorKind.Deserialization, message, activeConversionPath, error, true);
+  return conversionError(LibErrorKind.Deserialization, message, activeConversionPath, error, true, { reasonKind: 'serde', final: true });
 }
 
 /**
@@ -705,7 +761,15 @@ export function assertAcyclicValue(
   value: unknown,
   kind: LibErrorKind.Serialization | LibErrorKind.Deserialization = LibErrorKind.Deserialization,
 ): void {
-  walkConversionInput(value, kind, new Set(), [...activeConversionPath]);
+  walkConversionInput(value, kind, new Set(), new Set(), [...activeConversionPath], { walkCustomPrototypes: false });
+}
+
+/** Checks a value for cycles including custom-prototype object graphs (used at untrusted wire/assert boundaries). */
+export function assertAcyclicGraph(
+  value: unknown,
+  kind: LibErrorKind.Serialization | LibErrorKind.Deserialization = LibErrorKind.Deserialization,
+): void {
+  walkConversionInput(value, kind, new Set(), new Set(), [...activeConversionPath], { walkCustomPrototypes: true });
 }
 
 /**
@@ -718,7 +782,7 @@ export function assertAcyclicValue(
  */
 export function assertPropertyAcyclic(owner: object, field: string | number, value: unknown): unknown {
   if (detachedInputDepth > 0 || value === null || typeof value !== 'object') return value;
-  walkConversionInput(value, LibErrorKind.Deserialization, new Set([owner]), [...activeConversionPath, field]);
+  walkConversionInput(value, LibErrorKind.Deserialization, new Set([owner]), new Set(), [...activeConversionPath, field], { walkCustomPrototypes: true });
   return value;
 }
 
@@ -727,7 +791,7 @@ export function assertPropertyAcyclic(owner: object, field: string | number, val
  * a cyclic value until the stack ends. Shared references are allowed.
  */
 export function assertAcyclicEncodeInput(value: unknown): void {
-  assertAcyclicValue(value, LibErrorKind.Serialization);
+  assertAcyclicGraph(value, LibErrorKind.Serialization);
 }
 
 /** Objects a generated recursive encoder is writing; an object already in it is a cycle. */
@@ -748,9 +812,9 @@ export function endEncode(value: unknown): void {
   if (value !== null && typeof value === 'object') activeEncodeValues.delete(value);
 }
 
-/** `assertAcyclicValue` for generated decoders: nothing is checked over parsed JSON text. */
+/** `assertAcyclicGraph` for generated decoders: nothing is checked over parsed JSON text. */
 export function assertWireAcyclic(value: unknown): void {
-  if (detachedInputDepth === 0) assertAcyclicValue(value);
+  if (detachedInputDepth === 0) assertAcyclicGraph(value, LibErrorKind.Deserialization);
 }
 
 /**
@@ -802,53 +866,81 @@ export function decodeCheckedInput<Options, Value>(
   }
 }
 
+const fieldSetCache = new WeakMap<readonly string[], ReadonlySet<string>>();
+
+function cachedFieldSet(fields: readonly string[]): ReadonlySet<string> {
+  let known = fieldSetCache.get(fields);
+  if (known === undefined) {
+    known = new Set(fields);
+    fieldSetCache.set(fields, known);
+  }
+  return known;
+}
+
 function walkConversionInput(
-  value: unknown,
+  root: unknown,
   kind: LibErrorKind.Serialization | LibErrorKind.Deserialization,
   active: Set<object>,
+  visited: Set<object>,
   path: (string | number)[],
+  options: { readonly walkCustomPrototypes: boolean },
 ): void {
-  if (value === null || typeof value !== 'object') return;
-  if (active.has(value)) {
-    throw conversionError(kind, 'Cyclic values cannot be converted.', [...path], undefined, kind === LibErrorKind.Deserialization);
-  }
-  active.add(value);
-  if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index++) {
-      path.push(index);
-      walkConversionInput(value[index], kind, active, path);
-      path.pop();
-    }
-  } else {
-    const definition = findGeneratedModelDefinition(value);
+  type Frame =
+    | { readonly kind: 'array'; readonly node: readonly unknown[]; readonly hasKey: boolean; index: number }
+    | { readonly kind: 'object'; readonly node: object; readonly keys: readonly string[]; readonly hasKey: boolean; index: number };
+  const keysOf = (node: object): readonly string[] => {
+    const definition = findGeneratedModelDefinition(node);
     if (definition) {
-      // Existing model instances retain identity, but their declared graph still needs checking.
-      for (const field of definition.fields) {
-        path.push(field);
-        walkConversionInput(Reflect.get(value, field), kind, active, path);
-        path.pop();
-      }
-      if (definition.additionalProperties) {
-        const known = new Set(definition.fields);
-        for (const [name, item] of Object.entries(value)) {
-          if (known.has(name)) continue;
-          path.push(name);
-          walkConversionInput(item, kind, active, path);
-          path.pop();
-        }
-      }
+      if (!definition.additionalProperties) return definition.fields;
+      const known = cachedFieldSet(definition.fields);
+      const extras = Object.keys(node).filter((name) => !known.has(name));
+      return extras.length === 0 ? definition.fields : [...definition.fields, ...extras];
+    }
+    const prototype = Object.getPrototypeOf(node);
+    if (options.walkCustomPrototypes ? !isOpaqueLeaf(node) : (prototype === Object.prototype || prototype === null)) {
+      return Object.keys(node);
+    }
+    return [];
+  };
+  const stack: Frame[] = [];
+  const enter = (value: unknown, key: string | number | undefined): void => {
+    if (value === null || typeof value !== 'object') return;
+    if (key !== undefined) path.push(key);
+    if (active.has(value)) {
+      throw conversionError(kind, 'Cyclic values cannot be converted.', [...path], undefined, kind === LibErrorKind.Deserialization);
+    }
+    if (visited.has(value)) {
+      if (key !== undefined) path.pop();
+      return;
+    }
+    active.add(value);
+    if (Array.isArray(value)) {
+      stack.push({ kind: 'array', node: value, hasKey: key !== undefined, index: 0 });
     } else {
-      const prototype = Object.getPrototypeOf(value);
-      if (prototype === Object.prototype || prototype === null) {
-        for (const name of Object.keys(value)) {
-          path.push(name);
-          walkConversionInput(Reflect.get(value, name), kind, active, path);
-          path.pop();
-        }
-      }
+      stack.push({ kind: 'object', node: value, keys: keysOf(value), hasKey: key !== undefined, index: 0 });
+    }
+  };
+  enter(root, undefined);
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (frame === undefined) break;
+    const length = frame.kind === 'array' ? frame.node.length : frame.keys.length;
+    if (frame.index >= length) {
+      stack.pop();
+      active.delete(frame.node);
+      visited.add(frame.node);
+      if (frame.hasKey) path.pop();
+      continue;
+    }
+    const idx = frame.index;
+    frame.index++;
+    if (frame.kind === 'array') {
+      enter(frame.node[idx], idx);
+    } else {
+      const name = frame.keys[idx];
+      if (name !== undefined) enter(Reflect.get(frame.node, name), name);
     }
   }
-  active.delete(value);
 }
 
 function decodeGeneratedModelValue(
@@ -922,7 +1014,7 @@ export function decodeGeneratedModelTrusted(
 export function deserializeDate(value: unknown, path: IssuePath = activeConversionPath): Date {
   const date = typeof value === 'string' && isDateTime(value) ? new Date(value.startsWith('60', 17) ? `${value.slice(0, 17)}59${value.slice(19)}` : value) : undefined;
   if (!date || !Number.isFinite(date.getTime())) {
-    throw conversionError(LibErrorKind.Deserialization, 'Expected a date-time string.', path, undefined, true);
+    throw conversionError(LibErrorKind.Deserialization, 'Expected a date-time string.', path, undefined, true, { reasonKind: 'invalidDate' });
   }
   return date;
 }
@@ -933,17 +1025,27 @@ export function deserializeDate(value: unknown, path: IssuePath = activeConversi
  */
 export function wireChecked(expected: 'string' | 'number' | 'boolean', deserialize: (value: unknown) => unknown): (value: unknown) => unknown {
   return (value) => {
-    if (typeof value !== expected) throw conversionError(LibErrorKind.Deserialization, `Expected a ${expected}.`, activeConversionPath, undefined, true);
+    if (typeof value !== expected) throw conversionError(LibErrorKind.Deserialization, `Expected a ${expected}.`, activeConversionPath, undefined, true, { reasonKind: 'expectedType', expected });
     return deserialize(value);
   };
 }
 
+const dateGetTime = Date.prototype.getTime;
+const dateToISOString = Date.prototype.toISOString;
+
 /** Write a finite Date as UTC with millisecond precision. */
 export function serializeDate(value: unknown, path: IssuePath = activeConversionPath): string {
-  if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
+  let time: number;
+  try {
+    if (!(value instanceof Date)) throw new TypeError();
+    time = dateGetTime.call(value);
+  } catch {
     throw conversionError(LibErrorKind.Serialization, 'Expected a valid Date.', path);
   }
-  const serialized = value.toISOString();
+  if (!Number.isFinite(time)) {
+    throw conversionError(LibErrorKind.Serialization, 'Expected a valid Date.', path);
+  }
+  const serialized = dateToISOString.call(value);
   if (serialized.length !== 24) throw conversionError(LibErrorKind.Serialization, 'Date year must be between 0000 and 9999.', path);
   return serialized;
 }

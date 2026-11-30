@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Runs one golem test tier inside the test-runner container.
 set -euo pipefail
-tier="${1:?usage: golem-test <prepare|focused|full|full-ts6|acceptance|docs|examples|examples-check> [args]}"
+tier="${1:?usage: golem-test <prepare|focused|full|acceptance|docs|examples|examples-check> [args]}"
 
-# Full, Full TS6 and Acceptance keep a run record: `recorded` is 1 for them. Each run name is its own key and its own record, so a cut
-# run of one never resumes another. Full and Full TS6 are the two halves of a sprint-end run and each has its own ceiling.
+# Full and Acceptance keep a run record: `recorded` is 1 for them. Each run name is its own key and its own record, so a cut
+# run of one never resumes another.
 # Acceptance is three runs of one command, `acceptance`, `acceptance-rest` and `acceptance-unit` (scripts/test-tier.ts, `steps`), each with its own
 # ceiling, key, record and resume, so the gate does not have to fit one ceiling. Every other tier is one run named like the tier.
 recorded=0
-case "$tier" in full|full-ts6|acceptance) recorded=1 ;; esac
+case "$tier" in full|acceptance) recorded=1 ;; esac
 case "$tier" in acceptance) runs=(acceptance acceptance-rest acceptance-unit) ;; *) runs=("$tier") ;; esac
 
 # Every tier takes --lock-wait: the seconds to wait for /cache/run.lock when another run holds it (default 300: the focused ceiling of
-# 180 s and the build before it). Full, Full TS6 and Acceptance use three more options of the runner. --again runs the tier even when
+# 180 s and the build before it). Full and Acceptance use three more options of the runner. --again runs the tier even when
 # this tree passed it, and starts from zero instead of finishing a cut run. --load-limit and --load-wait set the host load check below.
 # The other tiers take them too and ignore them.
 again=0; load_limit=""; load_wait=""; lock_wait=300
@@ -120,7 +120,7 @@ fi
 
 lock_hash="$(sha256sum package-lock.json | cut -c1-64)"
 
-# Each run of a Full, Full TS6 or Acceptance tier is kept by the key of what it tests: the run, the source tree, the runner image, the Linux lockfile
+# Each run of a Full or Acceptance tier is kept by the key of what it tests: the run, the source tree, the runner image, the Linux lockfile
 # (its slot and content) and the host values that change what a tier checks (the denied-text rules and GOLEM_TYPESCRIPT_ROOT). A tree that passed is
 # not run again, and a run that the ceiling cut is finished by the next run of the same key (scripts/test-runner/run-state.ts). The records sit in the
 # cache volume, so any checkout of the same tree finds them; those older than 14 days are removed.
@@ -162,7 +162,7 @@ if [ "$(cat node_modules/.golem-lock-hash 2>/dev/null || true)" != "$lock_hash" 
 fi
 ceiling_message() { echo "The $1 tier exceeded its ${ceiling}s ceiling and was stopped." >&2; }
 # The examples tier runs no tests: it writes the generated files of the examples, which no commit holds, and hands them to the host
-# in /results/examples (scripts/compare-examples.sh). It skips the test build and the TypeScript 6 install below, because
+# in /results/examples (scripts/compare-examples.sh). It skips the test build below, because
 # `npm run generate:examples` builds what it needs. The examples call the workspace bin `golem`, which npm ci links only once the
 # package is built, so build and link first. The copy leaves out what the work tree leaves out. `--foreground` keeps the command
 # in this process group, so the Ctrl-C that run.sh forwards reaches it. Exit 3 means the generation failed; 2 stays for setup errors.
@@ -176,12 +176,6 @@ if [ "$tier" = examples ]; then
   exit 0
 fi
 npm run build:tests
-# TypeScript 6 lane: its tests point GOLEM_TYPESCRIPT_ROOT at a project whose `typescript` is 6.x.
-# It is installed once per spec into the cache volume. `prepare` fills the npm cache; other tiers install offline from it.
-typescript6_root=/cache/typescript6
-scripts/test-runner/install-typescript6.sh "$typescript6_root" || {
-  echo "npm install of TypeScript 6 failed. Run: npm run test:prepare" >&2; exit 2; }
-export GOLEM_TYPESCRIPT6_ROOT="$typescript6_root"
 # npm ci ran before packages/*/dist existed, so workspace bins (golem) were not linked; link them now, without lifecycle scripts.
 npm rebuild --ignore-scripts --no-audit --no-fund
 # Run-level ceiling (F1: no run exceeds 10 min). It is the one hang catcher: a test step passes no
@@ -189,10 +183,10 @@ npm rebuild --ignore-scripts --no-audit --no-fund
 # stuck await is ended here, and the files that started and did not finish are named below. A focused call that the recorded
 # seconds of its files put near the ceiling runs as several runs, each under it (see the end of this file).
 case "$tier" in
-  focused) ceiling=180 ;; full|full-ts6) ceiling=450 ;; acceptance) ceiling=600 ;; docs|examples-check) ceiling=300 ;; prepare) ceiling=300 ;;
+  focused) ceiling=180 ;; full) ceiling=450 ;; acceptance) ceiling=600 ;; docs|examples-check) ceiling=300 ;; prepare) ceiling=300 ;;
   *) ceiling=60 ;;
 esac
-# Full, Full TS6 and Acceptance wait for a quiet host: a load above the limit at the start leaves the run slower than its ceiling
+# Full and Acceptance wait for a quiet host: a load above the limit at the start leaves the run slower than its ceiling
 # allows. The wait is here, before `timeout`, so it does not use the ceiling. The load is the 1 minute average of this kernel
 # (on Docker Desktop, the Linux VM), the one the tier lines print. The defaults are one rule for every machine: the limit is
 # the CPU count, because the unit step alone runs up to 8 files at once and so makes about that load; a start above it doubles a

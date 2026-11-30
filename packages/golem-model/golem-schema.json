@@ -1,5 +1,5 @@
 {
-  "description": "The model job: it reads the model files of the project and writes the companion files and the shared model folder.",
+  "description": "The model job: it reads the model files of the project and writes the generated codecs, validators, and model metadata into the model output folder.",
   "type": ["object", "null"],
   "properties": {
     "sources": {
@@ -17,9 +17,32 @@
       "items": { "type": "string", "pattern": "^\\.(.*\\.)?[cm]?ts$" }
     },
     "output": {
-      "description": "The folder that holds the shared model files. The default is src/generated/models.",
+      "description": "The folder that holds the generated model files. The default is .golem/models.",
       "type": "string",
       "minLength": 1
+    },
+    "issueMessages": {
+      "description": "Enables field-owner stamping on generated validators and emits scan-only TypeScript files for i18n key extractors.",
+      "type": ["object", "null"],
+      "properties": {
+        "function": {
+          "description": "Translator function name written in the scan file (identifier or dotted member expression). The default is t.",
+          "type": "string",
+          "pattern": "^[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*$"
+        },
+        "output": {
+          "description": "Path of the root scan file relative to golem.yaml. The default is <model.output>/issue-messages.generated.ts.",
+          "type": "string",
+          "minLength": 1
+        },
+        "packages": {
+          "description": "Subfolders inside the golem.yaml folder that receive their own issue-messages.generated.ts scan file for models declared under them.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

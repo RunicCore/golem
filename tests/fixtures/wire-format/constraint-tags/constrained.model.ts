@@ -1,6 +1,5 @@
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type { Contains, MaxContains, MaxProperties, MinContains, MinProperties, Not, OneOf, Pattern, PropertyNames } from '@exprtlabs/golem/tags';
-import { TConstrainedBaseModel } from './constrained.model.generated.js';
 
 export type TConstrained = IModel<{
   counts: { one?: string; two?: string; three?: string } & MinProperties<1> & MaxProperties<2>;
@@ -10,4 +9,4 @@ export type TConstrained = IModel<{
   not: { forbidden?: string; allowed?: string } & Not<{ forbidden: string }>;
 }>;
 
-export class Constrained extends TConstrainedBaseModel {}
+export class Constrained extends model<TConstrained>() {}

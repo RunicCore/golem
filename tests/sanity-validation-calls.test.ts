@@ -80,30 +80,29 @@ const RULES = `export let calls = 0;
 export function notBlank(value: string): boolean | string { calls++; return value.trim().length > 0 || 'blank'; }
 export function reset(): void { calls = 0; }
 `;
-const header = (classes: readonly string[]): string => `import type { IModel } from '@exprtlabs/golem/model';
+const header = (): string => `import { model, type IModel } from '@exprtlabs/golem/model';
 import type { MaxLength, TValidation } from '@exprtlabs/golem/tags';
 import { notBlank } from './rules.js';
-import { ${classes.map(name => `T${name}BaseModel`).join(', ')} } from './models.model.generated.js';
 type Fields = { name: string & MaxLength<3>; qty: number; note?: string & TValidation<typeof notBlank> };
 export type TInherit = IModel<Fields>;
-export class Inherit extends TInheritBaseModel {}
+export class Inherit extends model<TInherit>() {}
 `;
 /** A model that chooses the sanity level; a project that is off cannot hold it. */
 const LOOSE = `export type TLoose = IModel<Fields, { validation: 'sanity' }>;
-export class Loose extends TLooseBaseModel {}
+export class Loose extends model<TLoose>() {}
 `;
 /** A holder at the full level of a sanity model, and a holder at the sanity level of a model that follows its project. */
 /** A model at false: it has no validators, and no call can check it. */
 const OFF_MODEL = `export type TOff = IModel<Fields, { validation: false }>;
-export class Off extends TOffBaseModel {}
+export class Off extends model<TOff>() {}
 `;
 const HOLDERS = `export type TOuter = IModel<{ child: TLoose }>;
 export type TLooseOuter = IModel<{ child: TInherit }, { validation: 'sanity' }>;
 `;
 const SOURCES: Record<'full' | 'sanity' | 'off', string> = {
-  full: header(['Inherit', 'Loose', 'Off']) + LOOSE + OFF_MODEL + HOLDERS,
-  sanity: header(['Inherit', 'Loose']) + LOOSE,
-  off: header(['Inherit']),
+  full: header() + LOOSE + OFF_MODEL + HOLDERS,
+  sanity: header() + LOOSE,
+  off: header(),
 };
 
 const OK = { name: 'abc', qty: 1 };
@@ -290,7 +289,7 @@ export type ${name} = IModel<{ at: TemporalInstant; zoned: TemporalZonedDateTime
   });
   writeModelGolemYaml(root, { validation: level === 'sanity' ? 'sanity' : false });
   await buildModelProject(root);
-  await import(pathToFileURL(path.join(root, 'build/event.model.generated.js')).href);
+  await import(pathToFileURL(path.join(root, 'build/__golem__/models/src/event.model.generated.js')).href);
   return requireObjectCodec(generatedCodecIdFromRoot(root, name));
 })();
 const temporalProjects: Partial<Record<'sanity' | 'off', Promise<ObjectCodec>>> = {};

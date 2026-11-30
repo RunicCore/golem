@@ -2,8 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runPipeline } from '#golem/cli';
 import { createFixtureProject, linkGolemPackages, type FixtureScope } from '../fixture-project.js';
-import { command } from '../support/process.js';
-import { TSC } from '../support/build-project.js';
+import { buildModelProject } from '../model-project.js';
 import { compileGeneratedSdk, generateMaterializedSdk, loadGeneratedClient, type GeneratedClientInstance } from './helpers.js';
 
 /** What a test of a generated client says about its SDK: the document, the client name, and how dates and checks are generated. */
@@ -48,7 +47,7 @@ export interface GolemModeSdkSetup {
 }
 
 /**
- * A project with a golem.yaml of golem-mode openapi jobs and one models job, and no model file of its own: the pipeline has run, and `tsc` has built
+ * A project with a golem.yaml of golem-mode openapi jobs and one models job, and no model file of its own: the pipeline has run, and `golem build` has built
  * the SDKs with the codecs file the models job wrote for each. `client` imports the built client of an SDK and makes a client of it.
  */
 export interface GolemModeProject {
@@ -64,7 +63,7 @@ export function writeGolemModeProject(scope: FixtureScope, prefix: string, sdks:
   fs.mkdirSync(path.join(root, 'src'));
   fs.writeFileSync(path.join(root, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', strict: true, skipLibCheck: true, rootDir: '.', outDir: 'build', lib: ['ES2023', 'DOM', 'DOM.Iterable', 'esnext.temporal'] },
-    include: ['src/**/*.ts', 'sdk/**/*.ts'],
+    include: ['src/**/*.ts', 'sdk/**/*.ts', '.golem/models/**/*.ts'],
   }));
   const jobs = sdks.map((sdk, index) => {
     fs.writeFileSync(path.join(root, `api${index}.json`), JSON.stringify(sdk.document));
@@ -79,8 +78,7 @@ export function writeGolemModeProject(scope: FixtureScope, prefix: string, sdks:
 export async function loadGolemModeProject(scope: FixtureScope, prefix: string, sdks: readonly GolemModeSdkSetup[], validation: boolean | 'sanity' = true, files: Readonly<Record<string, string>> = {}): Promise<GolemModeProject> {
   const { root, config } = writeGolemModeProject(scope, prefix, sdks, validation);
   for (const [file, content] of Object.entries(files)) fs.writeFileSync(path.join(root, file), content);
-  await runPipeline(config);
-  await command(root, process.execPath, [TSC, '-p', 'tsconfig.json']);
+  await buildModelProject(root);
   return {
     root,
     config,

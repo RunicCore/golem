@@ -12,6 +12,10 @@ export async function buildRecursiveNames(t: TestContext, sources: Record<string
   if (suffixes) fs.writeFileSync(path.join(root, 'golem.yaml'), `version: 1\nvalidation: true\nmodel:\n  suffixes: ${JSON.stringify(suffixes)}\n`);
   const built = await buildModelProject(root);
   assert.equal(built.code, 0, `${built.stdout}${built.stderr}`);
-  const generated = Object.keys(sources).map(file => fs.readFileSync(path.join(sourceRoot, file.replace(/\.ts$/, '.generated.ts')), 'utf8')).join('\n');
-  return { root, names: [...new Set([...generated.matchAll(/\btype (\w+)Fields\b/g)].map(match => match[1]!))].sort() };
+  const generated = Object.keys(sources).map(file => fs.readFileSync(path.join(root, '.golem/models/src', file.replace(/\.ts$/, '.generated.ts')), 'utf8')).join('\n');
+  const names = [
+    ...[...generated.matchAll(/\btype (\w+)Fields\b/g)].map(match => match[1]!),
+    ...[...generated.matchAll(/registerModelBase\("(\w+)_[0-9a-f]{8}"/g)].map(match => match[1]!),
+  ];
+  return { root, names: [...new Set(names)].sort() };
 }

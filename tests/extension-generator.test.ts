@@ -97,5 +97,5 @@ export function generate({ output }) {
 
   await runPipeline(path.join(root, 'golem.yaml'));
 
-  assert.equal(fs.existsSync(path.join(root, 'src/events/a.model.generated.ts')), true);
+  assert.equal(fs.existsSync(path.join(root, '.golem/models/src/events/a.model.generated.ts')), true);
 });

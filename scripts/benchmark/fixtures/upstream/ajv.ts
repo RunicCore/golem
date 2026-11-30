@@ -63,9 +63,59 @@ const checkoutPlain: SchemaObject = {
   required: ['money', 'note', 'code', 'when', 'items', 'primary', 'flags', 'channel', 'span', 'hold'],
 };
 
-// Ajv has no built-in date-time format: it takes a format as a function or an expression (its documented `formats` option).
-const dateTimeFormat = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i;
-const ajv = new Ajv({ formats: { 'date-time': dateTimeFormat } });
+// Ajv has no built-in date-time format: supply a calendar-checked RFC 3339 validator matching Golem/Typia/Zod.
+function isLeapYear(year: number): boolean {
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+}
+
+function isCalendarDay(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false;
+  const days = month === 2 ? (isLeapYear(year) ? 29 : 28) : (month === 4 || month === 6 || month === 9 || month === 11) ? 30 : 31;
+  return day <= days;
+}
+
+function isClockTime(hour: number, minute: number, second: number, offset: number): boolean {
+  if (hour > 23 || minute > 59 || second > 60) return false;
+  if (second < 60) return true;
+  return (((hour * 60 + minute - offset) % 1440) + 1440) % 1440 === 23 * 60 + 59;
+}
+
+function twoDigitsAt(text: string, index: number): number {
+  const tens = text.charCodeAt(index) - 48;
+  const ones = text.charCodeAt(index + 1) - 48;
+  return tens >= 0 && tens <= 9 && ones >= 0 && ones <= 9 ? tens * 10 + ones : -1;
+}
+
+function isDateTime(text: string): boolean {
+  const separator = text.charCodeAt(10);
+  if (text.length < 20 || (separator !== 84 && separator !== 116)) return false;
+  if (text.charCodeAt(4) !== 45 || text.charCodeAt(7) !== 45 || text.charCodeAt(13) !== 58 || text.charCodeAt(16) !== 58) return false;
+  const century = twoDigitsAt(text, 0);
+  const yearOfCentury = twoDigitsAt(text, 2);
+  const month = twoDigitsAt(text, 5);
+  const day = twoDigitsAt(text, 8);
+  const hour = twoDigitsAt(text, 11);
+  const minute = twoDigitsAt(text, 14);
+  const second = twoDigitsAt(text, 17);
+  if ((century | yearOfCentury | month | day | hour | minute | second) < 0) return false;
+  if (!isCalendarDay(century * 100 + yearOfCentury, month, day)) return false;
+  let end = 19;
+  if (text.charCodeAt(end) === 46) {
+    end++;
+    const fractionStart = end;
+    for (let digit = text.charCodeAt(end) - 48; digit >= 0 && digit <= 9; digit = text.charCodeAt(end) - 48) end++;
+    if (end === fractionStart) return false;
+  }
+  const zone = text.charCodeAt(end);
+  if ((zone === 90 || zone === 122) && end + 1 === text.length) return isClockTime(hour, minute, second, 0);
+  if ((zone !== 43 && zone !== 45) || end + 6 !== text.length || text.charCodeAt(end + 3) !== 58) return false;
+  const offsetHour = twoDigitsAt(text, end + 1);
+  const offsetMinute = twoDigitsAt(text, end + 4);
+  if (offsetHour < 0 || offsetMinute < 0 || offsetHour > 23 || offsetMinute > 59) return false;
+  return isClockTime(hour, minute, second, (zone === 45 ? -1 : 1) * (offsetHour * 60 + offsetMinute));
+}
+
+const ajv = new Ajv({ formats: { 'date-time': isDateTime } });
 
 function schemaFor(input: FixtureInput): SchemaObject {
   switch (input.name) {

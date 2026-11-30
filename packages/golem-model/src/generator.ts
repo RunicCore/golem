@@ -9,10 +9,12 @@ import type {
   HookParticipants,
   InputObserver,
 } from '@exprtlabs/golem/generator-api';
-import { buildCodecValidationPlan, compileLevel, compileSdkValidators, type CodecSchemaClosureEntry } from '@exprtlabs/golem/internal/validation-plan';
+import { compileGraphValidators, compiledGraphRootIds, compileLevel, type CodecSchemaClosureEntry } from '@exprtlabs/golem/internal/validation-plan';
+import { compiledGraphCodecIds } from '@exprtlabs/golem/internal/validator-compiler';
 import { GolemDiagnosticSeverity, compareText, isInsideDirectory, resolveProfile, type GolemDiagnostic, type ResolvedGolemProfile } from '@exprtlabs/golem/generator-api';
 import { canonicalPath, displayPath } from '@exprtlabs/golem/internal/generator-support';
-import { CODEC_DATA_HOOK, DEFAULT_MODEL_SUFFIXES, defaultModelOutput, MODEL_BLOCK, outsideModelsRootMessage, VALIDATOR_ENHANCER_HOOK, type CodecDataParticipant, type ModelContext, type ValidatorEnhancerParticipant } from './plan.js';
+import { CODEC_DATA_HOOK, DEFAULT_MODEL_SUFFIXES, defaultModelOutput, MODEL_BLOCK, outsideModelsRootMessage, VALIDATOR_ENHANCER_HOOK, type CodecDataParticipant, type IssueMessagesConfig, type ModelContext, type ValidatorEnhancerParticipant } from './plan.js';
+import { buildModelOwners, emitIssueMessageScanFiles } from './issue-messages-emit.js';
 import { codecKeysPath } from '@exprtlabs/golem/internal/generated-paths';
 import { AmbiguousUnionConversionError, ObjectUnionDiscriminatorError, reachesRecursiveNode, siblingWireWrite, type Code, type SiblingWireWrite } from '@exprtlabs/golem/internal/emitter';
 import { emitCodecDeclarationTable, sharedShortNameIds } from '@exprtlabs/golem/internal/schema-graph';
@@ -30,7 +32,7 @@ import {
 } from './emit.js';
 import type { SchemaGraph, SchemaNode } from '@exprtlabs/golem/internal/schema-graph';
 import type { ModelSpecification } from '@exprtlabs/golem/internal/type-analysis';
-import { assertModelLevelsWithinProject, collectSpecifications } from '@exprtlabs/golem/internal/type-analysis';
+import { assertModelLevelsWithinProject, collectSpecifications, countProgramModelClasses } from '@exprtlabs/golem/internal/type-analysis';
 import { discoverModelManifests } from '@exprtlabs/golem/manifest';
 import { loadModelManifests, sdkModelFiles } from '@exprtlabs/golem/internal/type-analysis';
 import type { ManifestIndex } from '@exprtlabs/golem/internal/type-analysis';
@@ -43,14 +45,13 @@ import {
   byRealPath,
   canonicalFilename,
   companionFilename,
-  createModelStubProgram,
   createOverlayProgram,
+  createProgram,
   discoverModelSources as discoverModelSourcesWith,
   formatDiagnostics,
   generatedFilename,
   ignoredSharedFileWarnings,
   includedModelSources,
-  isOrphanCompanion,
   programFilenames,
   isModelSource,
   isOwnModelFile,
@@ -84,10 +85,12 @@ interface NormalizedContext {
   readonly directory: string;
   readonly output: string;
   readonly sources: readonly string[] | undefined;
+  readonly extraSources: readonly string[];
   readonly suffixes: readonly string[];
   readonly tsconfig: string | undefined;
   readonly profile: ResolvedGolemProfile;
   readonly exact: boolean | undefined;
+  readonly issueMessages: IssueMessagesConfig | undefined;
   readonly manifestInputs: readonly string[];
   readonly sdkOutputs: readonly string[];
   readonly onInput?: InputObserver;
@@ -114,6 +117,14 @@ function validateContext(context: GolemModelContext): NormalizedContext {
       }
       return context.sources.map((filename) => assertAbsolute(filename, 'context.sources entry'));
     })();
+  const extraSources = context.extraSources === undefined
+    ? []
+    : (() => {
+      if (!Array.isArray(context.extraSources)) {
+        throw new TypeError('context.extraSources must be an array of absolute paths.');
+      }
+      return context.extraSources.map((filename) => assertAbsolute(filename, 'context.extraSources entry'));
+    })();
   const manifestInputs = context.manifestInputs === undefined
     ? []
     : (() => {
@@ -135,10 +146,16 @@ function validateContext(context: GolemModelContext): NormalizedContext {
     directory,
     output,
     sources,
+    extraSources,
     suffixes: context.suffixes ?? DEFAULT_MODEL_SUFFIXES,
     tsconfig: context.tsconfig === undefined ? undefined : assertAbsolute(context.tsconfig, 'context.tsconfig'),
     profile,
     exact: context.exact,
+    issueMessages: context.issueMessages === undefined ? undefined : {
+      function: context.issueMessages.function,
+      output: assertAbsolute(context.issueMessages.output, 'context.issueMessages.output'),
+      packages: context.issueMessages.packages.map((entry) => assertAbsolute(entry, 'context.issueMessages.packages entry')),
+    },
     manifestInputs,
     sdkOutputs,
     onInput: context.onInput,
@@ -487,18 +504,16 @@ export function generate(context: GolemModelContext): GolemModelResult {
     if (listed) assertListedSourceIsOwn(boundary, source);
   }
 
-  // Phase one reads the job's model files and reports what they declare. The program it opens reads each generated base class
-  // as a stub with the fields of its model, so a class that is not generated yet, or is stale, still has its fields. The
-  // handwritten sources can still fail on a companion export other than the base: phase two's unsuppressed diagnostics are
-  // the write gate and preserve genuine handwritten-source failures.
-  const programInfo = createModelStubProgram(
-    discovered,
+  const extraOwnSources = normalized.extraSources.filter((source) => existsSync(source) && statSync(source).isFile() && isModelSource(source));
+  for (const source of extraOwnSources) normalized.onInput?.(source);
+  const initialSources = [...new Set([...discovered, ...extraOwnSources])].sort();
+  const programInfo = createProgram(
+    initialSources,
     normalized.root,
-    boundary,
-    discovered,
     normalized.onInput,
     retainedProgramSession(normalized.session, normalized.tsconfig === undefined ? normalized.root : dirname(normalized.tsconfig)),
     normalized.tsconfig,
+    [normalized.output],
   );
   using program = programInfo.program;
   // The program holds the files the tsconfig includes and the files they import. A model file is the job's own only when its
@@ -506,8 +521,8 @@ export function generate(context: GolemModelContext): GolemModelResult {
   // workspace package or an installed package holds it, is shared: its aliases are models of this app.
   const programModelFiles = byRealPath(includedModelSources(programFilenames(program), normalized.suffixes));
   const candidates = listed || programInfo.configPath === undefined
-    ? discovered
-    : [...new Set([...discovered, ...programModelFiles])].sort();
+    ? initialSources
+    : [...new Set([...initialSources, ...programModelFiles])].sort();
   const ownCandidates = candidates.filter((source) => isOwnModelFile(boundary, source));
   const nested = nestedJobsOfBlock(MODEL_BLOCK, boundary.root, canonicalPath(normalized.directory), ownCandidates, normalized.onInput);
   if (nested.length > 0) {
@@ -539,7 +554,8 @@ export function generate(context: GolemModelContext): GolemModelResult {
   // A discovered file with no IModel or IObject alias is not a model file: it is skipped, and so is its companion.
   // A file that `model.sources` names must have one.
   const withModels = new Set(specifications.map((specification) => canonicalFilename(specification.sourceFile.fileName)));
-  const ownSources = listed ? ownCandidates : ownCandidates.filter((source) => withModels.has(canonicalFilename(source)));
+  const listedSet = new Set((normalized.sources ?? []).map(canonicalFilename));
+  const ownSources = ownCandidates.filter((source) => withModels.has(canonicalFilename(source)) || listedSet.has(canonicalFilename(source)));
   // A shared model file of the program is a source of the job: this app writes its companion in model.output.
   const sharedSources = sharedCandidates.filter((source) => withModels.has(canonicalFilename(source)));
   const sources = [...ownSources, ...sharedSources];
@@ -601,12 +617,11 @@ export function generate(context: GolemModelContext): GolemModelResult {
     graphs.flatMap((graph) => graph.schemas)
       .sort((left, right) => compareText(left.key, right.key)),
   );
-  const validationPlan = buildCodecValidationPlan(
-    schemaGraphs,
-    [],
-    Object.fromEntries(schemaEntries.map((compilation) => [compilation.id, compilation.schema])),
-    normalized.profile.validation,
-  );
+  const ownSchemaIds = compiledGraphRootIds(schemaGraphs, normalized.profile.validation);
+  const compiledCodecIds = compiledGraphCodecIds(schemaGraphs, normalized.profile.validation);
+  const modelOwners = normalized.issueMessages === undefined
+    ? undefined
+    : buildModelOwners(graphSchemaPairs, compiledCodecIds);
   const tagSchemaIds = new Set(schemaEntries.map((compilation) => compilation.id));
   const validatorsOutput = join(normalized.output, 'models.validators.generated.ts');
   // A model never validates above its project, so a project that does not validate has no validators: its SDKs have no operation roots.
@@ -614,21 +629,30 @@ export function generate(context: GolemModelContext): GolemModelResult {
   const sdkOperations = normalized.profile.validation !== false ? sdkValidatorOperations(sdks) : [];
   // The module holds the validators of the validating models and the SDK operations. Without such a root the tag schemas
   // are compiled for their diagnostics alone: no codec calls a validator, so no module is written or imported.
-  const holdsValidators = validationPlan.ownSchemas.length > 0 || sdkOperations.length > 0;
+  const holdsValidators = ownSchemaIds.size > 0 || sdkOperations.length > 0;
   const compiledValidators = holdsValidators || tagSchemaIds.size > 0
-    ? compileSdkValidators({ plan: validationPlan, operations: sdkOperations }, {
-      owner: '@exprtlabs/golem-model',
-      unknownFormats: normalized.profile.unknownFormats,
-      level: compileLevel(normalized.profile.validation),
-      validations: validatorImports(graphs, normalized.profile, validatorsOutput),
-      documentName: 'the model schemas',
-      // A tag schema is compiled for its diagnostics only: no codec calls its validator, so the module holds none.
-      emitRoots: new Set([
-        ...Object.keys(validationPlan.schemas).filter((id) => !tagSchemaIds.has(id)),
-        ...sdkOperations.flatMap((operation) => Object.keys(operation.roots)),
-      ]),
-      locate: (resource) => resource.startsWith('golem:model-tag:') ? { where: FIELD_TYPE_PLACE } : undefined,
-    })
+    ? compileGraphValidators(
+      {
+        graphs: schemaGraphs,
+        defaultValidation: normalized.profile.validation,
+        additionalSchemas: Object.fromEntries(schemaEntries.map((compilation) => [compilation.id, compilation.schema])),
+        operations: sdkOperations,
+      },
+      {
+        owner: '@exprtlabs/golem-model',
+        unknownFormats: normalized.profile.unknownFormats,
+        level: compileLevel(normalized.profile.validation),
+        validations: validatorImports(graphs, normalized.profile, validatorsOutput),
+        documentName: 'the model schemas',
+        // A tag schema is compiled for its diagnostics only: no codec calls its validator, so the module holds none.
+        emitRoots: new Set([
+          ...ownSchemaIds,
+          ...sdkOperations.flatMap((operation) => Object.keys(operation.roots)),
+        ]),
+        locate: (resource) => resource.startsWith('golem:model-tag:') ? { where: FIELD_TYPE_PLACE } : undefined,
+        ...(modelOwners === undefined ? {} : { modelOwners }),
+      },
+    )
     : undefined;
   const validators = holdsValidators ? compiledValidators : undefined;
   const validatorDiagnostics = withoutRepeatedFieldTypeWarnings(compiledValidators?.diagnostics ?? []);
@@ -645,12 +669,22 @@ export function generate(context: GolemModelContext): GolemModelResult {
   if (validators) {
     artifacts.push({ path: validatorsOutput, content: validators.source });
   }
+  const scanArtifacts = normalized.issueMessages === undefined
+    ? []
+    : emitIssueMessageScanFiles({
+      config: normalized.issueMessages,
+      ir: validators?.ir,
+      pairs: graphSchemaPairs,
+      compiledCodecIds,
+    });
+  artifacts.push(...scanArtifacts);
   // The file an SDK of mode golem imports for its codecs; the openapi job wrote the import and the models job owns the file.
   for (const sdk of sdks) {
     artifacts.push({ path: sdk.codecsFile, content: sdkCodecsSource(sdk, validators && { file: validatorsOutput, compiled: validators }, normalized.profile) });
   }
   const codecData = codecDataOf(normalized.hooks);
   const validatorEnhancer = validatorEnhancerOf(normalized.hooks);
+  const programModelClasses = countProgramModelClasses(program, checker, specifications);
   for (const { graph, schemaGraph, siblingWire, siblingRecursion, cyclicSiblings } of graphSchemaPairs) {
     const { source, output } = graph;
     const content = withUnionDiscriminatorCode(source, () => emitSource(
@@ -665,6 +699,8 @@ export function generate(context: GolemModelContext): GolemModelResult {
       {
         ...(validators ? { validators: { module: validatorsOutput, exports: validators.exports, fastExports: validators.fastExports, passExports: validators.passExports } } : {}),
         sdkCodecs: sdks.map((sdk) => ({ file: sdk.codecsFile, graph: sdk.graph, types: sdkOwnTypes(sdk) })),
+        programModelClasses,
+        root: tsconfigDirectory,
       },
       codecData,
       validatorEnhancer,
@@ -684,11 +720,11 @@ export function generate(context: GolemModelContext): GolemModelResult {
 
   const ownedCompanions = new Set(sources.map((source) => canonicalFilename(companionOf(source))));
   const outputPrefix = `${canonicalFilename(normalized.output)}${sep}`;
-  // A companion is this job's to write or remove when its source is one of the job's, it lies in the job's output
-  // directory, or its model source no longer exists. Another job's companion is real input to this program.
+  const scanOutputs = new Set(scanArtifacts.map((artifact) => canonicalFilename(artifact.path)));
+  // Every generated model file lives inside normalized.output; scan files may live at a configured output path.
   const ownsCompanion = (companion: string): boolean => ownedCompanions.has(companion)
     || companion.startsWith(outputPrefix)
-    || isOrphanCompanion(companion, normalized.suffixes);
+    || scanOutputs.has(companion);
   using prospective = createOverlayProgram(
     programInfo,
     sources,
@@ -697,7 +733,12 @@ export function generate(context: GolemModelContext): GolemModelResult {
     ownsCompanion,
   );
   // The write gate: an error in a model source or in what this job writes. Any other handwritten file is the compiler's to report.
-  const diagnostics = ownDiagnostics(ts.getPreEmitDiagnostics(prospective), artifacts.map((artifact) => artifact.path).concat(sources.map(companionOf)), sources);
+  // Generated files in model.output (default .golem/models) may live outside a user's tsconfig rootDir (for example "src"); golem build emits them under outDir/__golem__/models.
+  const isGeneratedRootDirNoise = (diagnostic: ts.Diagnostic): boolean => diagnostic.code === 6059
+    && ((diagnostic.fileName !== undefined && (canonicalFilename(diagnostic.fileName).startsWith(outputPrefix) || scanOutputs.has(canonicalFilename(diagnostic.fileName))))
+      || (diagnostic.text?.includes(normalized.output) ?? false));
+  const diagnostics = ownDiagnostics(ts.getPreEmitDiagnostics(prospective), artifacts.map((artifact) => artifact.path).concat(sources.map(companionOf)), sources)
+    .filter((diagnostic) => !isGeneratedRootDirNoise(diagnostic));
   if (diagnostics.length > 0) throw new Error(formatDiagnostics(diagnostics));
 
   return {

@@ -50,10 +50,12 @@ export function providersOf(jobs: readonly JobFacts[]): Record<string, string> {
 
 function checkOutputs(jobs: readonly JobFacts[], context: JobRuleContext): void {
   const owned = path.join(path.dirname(context.configFile), '.golem');
+  const allowedModelOutput = path.join(owned, 'models');
   const outputs = jobs.flatMap(job => job.outputs.map((output): [string, JobOutput] => [job.id, output]));
   for (const [id, output] of outputs) {
     if (overlaps(output.path, context.configFile)) throw new JobRuleError('reserved-output', `Job ${id}: output ${displayPath(output.path)} holds golem.yaml, which golem owns.`, [id]);
-    if (overlaps(output.path, owned)) throw new JobRuleError('reserved-output', `Job ${id}: output ${displayPath(output.path)} overlaps the .golem folder, which golem owns.`, [id]);
+    const isDefaultModelDir = id === 'model' && output.kind === 'folder' && output.path === allowedModelOutput;
+    if (!isDefaultModelDir && overlaps(output.path, owned)) throw new JobRuleError('reserved-output', `Job ${id}: output ${displayPath(output.path)} overlaps the .golem folder, which golem owns.`, [id]);
   }
   for (const [index, [id, output]] of outputs.entries()) {
     for (const [otherId, other] of outputs.slice(index + 1)) {

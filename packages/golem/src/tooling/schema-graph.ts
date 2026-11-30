@@ -466,6 +466,7 @@ function namedReference(
     name: node.codecId,
     ...(construct ? { construct: true as const } : {}),
     ...(construct && original.kind === 'reference' && original.className !== undefined ? { className: original.className } : {}),
+    ...(construct && original.kind === 'reference' && original.classFile !== undefined ? { classFile: original.classFile } : {}),
     ...(projection ? { projection: true as const } : {}),
     ...(original.validations ? { validations: original.validations } : {}),
     ...(original.constraints ? { constraints: original.constraints } : {}),

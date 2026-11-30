@@ -42,7 +42,7 @@ test('a golem-mode call converts its request and its response, Temporal values i
   assert.deepEqual([String(body.at), String(body.day), String(body.spent)], ['2025-01-02T03:04:05Z', '2025-01-02', 'PT5M']);
   // The models job owns the file the SDK imports: it is recorded for that job.
   const outputs = fs.readFileSync(path.join(project.root, '.golem/outputs.json'), 'utf8');
-  assert.match(outputs, /src\/generated\/models\/sdk\/charges\.sdk\.generated\.ts/);
+  assert.match(outputs, /\.golem\/models\/sdk\/charges\.sdk\.generated\.ts/);
 });
 
 test('a golem-mode call reads the duration text that Temporal writes: fractional seconds, hours with seconds, years with days', async () => {
@@ -62,7 +62,7 @@ test('two golem-mode SDKs with one operation name share one models job; a modelO
   const first: GolemModeSdkSetup = { document: charges('createCharge'), folder: 'sdk/charges', name: 'Charges' };
   const second: GolemModeSdkSetup = { document: charges('createCharge', { note: { type: 'string' } }), folder: 'sdk/refunds', name: 'Refunds' };
   const project = await loadGolemModeProject(scope, 'golem-mode-two-', [first, second]);
-  const models = path.join(project.root, 'src/generated/models');
+  const models = path.join(project.root, '.golem/models');
   const written = ['models.validators.generated.ts', 'sdk/charges.sdk.generated.ts', 'sdk/refunds.sdk.generated.ts'].map(file => [file, fs.readFileSync(path.join(models, file), 'utf8')]);
   assert.match(written[0]![1]!, /export function validate_sdk_charges_createCharge_input\(/);
   assert.match(written[0]![1]!, /export function validate_sdk_refunds_createCharge_input\(/);

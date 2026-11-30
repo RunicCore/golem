@@ -1,4 +1,4 @@
-import type { IModel } from '@exprtlabs/golem/model';
+import { model, type IModel } from '@exprtlabs/golem/model';
 import type {
   Integer,
   MaxItems,
@@ -8,28 +8,20 @@ import type {
   Minimum,
   Pattern,
 } from '@exprtlabs/golem/tags';
-import {
-  TConstrainedAccountBaseModel,
-  TConstrainedChannelBaseModel,
-  TConstrainedEnterpriseBaseModel,
-  TConstrainedMemberBaseModel,
-  TConstrainedObjectHierarchicalBaseModel,
-  TConstrainedTimestampBaseModel,
-} from './golem.constrained.model.generated.js';
 
 // #region nested
 export type TConstrainedTimestamp = IModel<{
   time: number;
   zone: number;
 }>;
-export class ConstrainedTimestamp extends TConstrainedTimestampBaseModel {}
+export class ConstrainedTimestamp extends model<TConstrainedTimestamp>() {}
 
 export type TConstrainedAccount = IModel<{
   id: number & Integer & Minimum<1>;
   code: string & MinLength<3>;
   created_at: ConstrainedTimestamp;
 }>;
-export class ConstrainedAccount extends TConstrainedAccountBaseModel {}
+export class ConstrainedAccount extends model<TConstrainedAccount>() {}
 
 export type TConstrainedEnterprise = IModel<{
   id: number & Integer & Minimum<1>;
@@ -38,7 +30,7 @@ export type TConstrainedEnterprise = IModel<{
   grade: number & Integer & Minimum<1>;
   created_at: ConstrainedTimestamp;
 }>;
-export class ConstrainedEnterprise extends TConstrainedEnterpriseBaseModel {}
+export class ConstrainedEnterprise extends model<TConstrainedEnterprise>() {}
 
 export type TConstrainedChannel = IModel<{
   id: number & Integer & Minimum<1>;
@@ -49,7 +41,7 @@ export type TConstrainedChannel = IModel<{
   priority: number & Integer & Minimum<0>;
   created_at: ConstrainedTimestamp;
 }>;
-export class ConstrainedChannel extends TConstrainedChannelBaseModel {}
+export class ConstrainedChannel extends model<TConstrainedChannel>() {}
 
 export type TConstrainedMember = IModel<{
   id: number & Integer & Minimum<1>;
@@ -59,7 +51,7 @@ export type TConstrainedMember = IModel<{
   created_at: ConstrainedTimestamp;
   authorized: boolean;
 }>;
-export class ConstrainedMember extends TConstrainedMemberBaseModel {}
+export class ConstrainedMember extends model<TConstrainedMember>() {}
 
 export type TConstrainedObjectHierarchical = IModel<{
   id: number & Integer & Minimum<1>;
@@ -71,5 +63,5 @@ export type TConstrainedObjectHierarchical = IModel<{
   ip: [number, number, number, number] & MinItems<4> & MaxItems<4>;
   created_at: ConstrainedTimestamp;
 }>;
-export class ConstrainedObjectHierarchical extends TConstrainedObjectHierarchicalBaseModel {}
+export class ConstrainedObjectHierarchical extends model<TConstrainedObjectHierarchical>() {}
 // #endregion nested

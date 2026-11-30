@@ -1,4 +1,4 @@
-import { assertImportableClassName, deduplicateProjections, exportedConcreteClass, isGeneratedBrandKey, isGolemTagKey, linkedClassNames } from '@exprtlabs/golem/internal/type-analysis';
+import { deduplicateProjections, isGeneratedBrandKey, isGolemTagKey, linkedClassNames, modelClassRegistrationKey, type ProgramModelClassCount } from '@exprtlabs/golem/internal/type-analysis';
 import { DEFAULT_MODEL_SUFFIXES } from './plan.js';
 import * as ts from '@exprtlabs/golem/internal/ts';
 import { PACKAGE_VERSION } from './package-info.js';
@@ -57,7 +57,7 @@ import {
 } from '@exprtlabs/golem/internal/emitter';
 import { anonymousShapeKeys, childDescriptors, createSchemaGraph, codecPublicId, internDescriptors, mapNamedTypes, nodeHoldsSequence, type SchemaGraph, type SchemaNode } from '@exprtlabs/golem/internal/schema-graph';
 import { compareText, type GolemProfile } from '@exprtlabs/golem/generator-api';
-import { assertNever, displayPath, RESERVED_MODEL_MEMBERS } from '@exprtlabs/golem/internal/generator-support';
+import { assertNever, canonicalPath, displayPath, RESERVED_MODEL_MEMBERS } from '@exprtlabs/golem/internal/generator-support';
 import type { ManifestIndex } from '@exprtlabs/golem/internal/type-analysis';
 import type { ModelBoundary, ModelSpecification } from '@exprtlabs/golem/internal/type-analysis';
 import { descriptorBuilder, describeRootKind, nonObjectRootDiagnostic, propertyType } from '@exprtlabs/golem/internal/type-analysis';
@@ -350,7 +350,7 @@ interface TypeNames {
   /** The local name of a class a TSerde field names, by `classImportKey`. */
   readonly classValue: (key: string) => Code | undefined;
   /** `<name><suffix>` of a model: imported from the file that holds the model, or this file's own. */
-  readonly modelType: (name: string, suffix: 'BaseModel' | 'JSON' | 'Init' | 'Fields') => Code;
+  readonly modelType: (name: string, suffix: 'JSON' | 'Init' | 'Fields') => Code;
   /** `<codec id><suffix>`: the local type of an SDK node that a descriptor names by its codec id. */
   readonly sdkNodeType: (codecId: string, suffix: 'JSON' | 'Init' | 'Fields') => Code;
 }
@@ -384,12 +384,7 @@ function descriptorType(
     }
     case 'literal': return literal(descriptor.value as JsonValue);
     case 'reference':
-      if (descriptor.projection) return names.modelType(descriptor.name, mode === 'wire' ? 'JSON' : mode === 'init' ? 'Init' : 'Fields');
-      return mode === 'wire'
-        ? names.modelType(descriptor.name, 'JSON')
-        : mode === 'init'
-          ? code`${names.modelType(descriptor.name, 'Init')} | ${names.modelType(descriptor.name, 'BaseModel')}`
-          : names.modelType(descriptor.name, 'BaseModel');
+      return names.modelType(descriptor.name, mode === 'wire' ? 'JSON' : mode === 'init' ? 'Init' : 'Fields');
     case 'generated-model': return names.sdkNodeType(descriptor.id, mode === 'wire' ? 'JSON' : mode === 'init' ? 'Init' : 'Fields');
     case 'array': return code`${descriptor.isReadonly ? code`ReadonlyArray` : code`Array`}<${descriptorType(descriptor.item, mode, names)}>`;
     case 'tuple': {
@@ -983,6 +978,10 @@ interface AppOutputs {
     /** The SDK's own type of each node it exports a type for, by codec id: the module that declares it and its export name. */
     readonly types: ReadonlyMap<string, { readonly file: string; readonly name: string }>;
   }[];
+  /** Direct `extends model<T>()` class counts across the whole program, by specification. */
+  readonly programModelClasses?: ReadonlyMap<ModelSpecification, ProgramModelClassCount>;
+  /** Project root (tsconfig directory) used for portable relative file hashes in class registration keys. */
+  readonly root?: string;
 }
 
 /** How this companion relates to the companions of the files its source imports. */
@@ -1004,6 +1003,11 @@ function objectHelperExportName(kind: 'decode' | 'init', codecId: string): strin
   return `__golem${kind[0].toUpperCase()}${kind.slice(1)}_${codecId.replace(/[^A-Za-z0-9_$]/g, '_')}`;
 }
 
+/** Export name of a class model's registered base constructor, keyed by codec id. */
+function modelBaseExportName(codecId: string): string {
+  return `__golemBase_${codecId.replace(/[^A-Za-z0-9_$]/g, '_')}`;
+}
+
 /**
  * Everything the file takes from other modules, as parts: the code holds the part of each name it uses, and the import
  * statements hold exactly those names, in the order each source declares them.
@@ -1013,14 +1017,13 @@ interface FileImports {
   readonly siblingCompanions: readonly Code[];
   /** One `import type` source for each class a TSerde field names. */
   readonly classSources: readonly ImportSource[];
-  /** The other modules in statement order: companions, sibling helpers, handwritten classes and serde functions. */
+  /** The other modules in statement order: sibling helpers and serde functions. */
   readonly sources: readonly ImportSource[];
   /** By `classImportKey`. */
   readonly classValues: ReadonlyMap<string, Code>;
-  readonly localModels: ReadonlyMap<string, Readonly<Record<'BaseModel' | 'JSON' | 'Init', Code>>>;
   readonly siblingTypes: ReadonlyMap<string, Readonly<Record<'Fields' | 'JSON' | 'Init' | 'decode' | 'init', Code>>>;
-  /** The handwritten class of a model of another file, by model name. */
-  readonly concrete: ReadonlyMap<string, Code>;
+  /** Registered base constructors of sibling class models, keyed by codec id. */
+  readonly siblingBases: ReadonlyMap<string, Code>;
   /** The imported source functions of a serde pair, by binding id. */
   readonly serde: ReadonlyMap<string, { readonly serialize: Code; readonly deserialize: Code }>;
 }
@@ -1054,14 +1057,12 @@ interface EmitContext {
   /** Object-only models of another source, converted through their companion's exported helpers. */
   readonly siblingObjects: readonly ModelSpecification[];
   readonly siblingObjectNames: ReadonlySet<string>;
-  /** Models of other files that this file names, sorted. */
-  readonly localImports: readonly ModelSpecification[];
-  readonly concreteNames: ReadonlyMap<string, string>;
   readonly linkedByName: ReadonlyMap<string, ReturnType<typeof linkedClassNames>>;
-  readonly referenceNames: ReadonlySet<string>;
   readonly projectionNames: ReadonlySet<string>;
   /** Projections that reach no serde value or model: they convert to themselves, so a use writes no call. */
   readonly identityProjections: ReadonlySet<string>;
+  /** Object-only models that need no conversion (nor do any nested references): their `decode*`/`init*` pass `data` straight through. */
+  readonly identityObjectOnly: ReadonlySet<string>;
   readonly imports: FileImports;
   readonly serdeBindings: readonly SerdeFunctions[];
   readonly serdeNames: ReadonlyMap<string, { readonly serialize: string; readonly deserialize: string }>;
@@ -1084,12 +1085,7 @@ function buildFileImports(
   output: string,
   graph: SourceModelGraph,
   schemaGraph: SchemaGraph,
-  localImports: readonly ModelSpecification[],
   siblingObjects: readonly ModelSpecification[],
-  concreteNames: ReadonlyMap<string, string>,
-  classModelNames: ReadonlySet<string>,
-  referenceNames: ReadonlySet<string>,
-  cyclicSiblings: ReadonlySet<string> | undefined,
   serdeBindings: readonly SerdeFunctions[],
   serdeNames: ReadonlyMap<string, { readonly serialize: string; readonly deserialize: string }>,
   classEntries: readonly (readonly [string, { readonly importPath: string; readonly exportName: string }])[],
@@ -1102,16 +1098,6 @@ function buildFileImports(
     return source;
   });
   const sources: ImportSource[] = [];
-  const localModels = new Map<string, Readonly<Record<'BaseModel' | 'JSON' | 'Init', Code>>>();
-  for (const item of localImports) {
-    const source = new ImportSource(sourceImportPath(companionOfSpecification(item), output));
-    localModels.set(item.name, {
-      BaseModel: source.name(`${item.name}BaseModel`),
-      JSON: source.name(`${item.name}JSON`, { typeOnly: true }),
-      Init: source.name(`${item.name}Init`, { typeOnly: true }),
-    });
-    sources.push(source);
-  }
   const siblingTypes = new Map<string, Readonly<Record<'Fields' | 'JSON' | 'Init' | 'decode' | 'init', Code>>>();
   for (const item of siblingObjects) {
     const codecId = siblingObjectCodecId(schemaGraph, item.name);
@@ -1125,13 +1111,13 @@ function buildFileImports(
     });
     sources.push(source);
   }
-  const concrete = new Map<string, Code>();
-  for (const item of localImports) {
-    const name = concreteNames.get(item.name);
-    if (cyclicSiblings?.has(item.name) || name === undefined || !(classModelNames.has(item.name) || referenceNames.has(item.name))) continue;
-    assertImportableClassName(item, name);
-    const source = new ImportSource(sourceImportPath(item.sourceFile.fileName, output));
-    concrete.set(item.name, source.name(name));
+  const siblingBases = new Map<string, Code>();
+  for (const item of graph.siblings) {
+    if (!item.emitClass) continue;
+    const node = siblingNodeOf(schemaGraph, item.name);
+    if (!node) continue;
+    const source = new ImportSource(sourceImportPath(companionOfSpecification(item), output));
+    siblingBases.set(node.codecId, source.name(modelBaseExportName(node.codecId)));
     sources.push(source);
   }
   const serde = new Map<string, { readonly serialize: Code; readonly deserialize: Code }>();
@@ -1160,9 +1146,8 @@ function buildFileImports(
     classSources,
     sources,
     classValues,
-    localModels,
     siblingTypes,
-    concrete,
+    siblingBases,
     serde,
   };
 }
@@ -1209,24 +1194,11 @@ function buildEmitContext(
       .filter((specification) => !specification.emitClass && !siblingObjectNames.has(specification.name))
       .map((specification) => specification.name),
   );
-  const concreteNames = new Map(
-    emitted
-      .filter((specification) => !cyclicSiblings?.has(specification.name))
-      .map((specification) => [specification.name, exportedConcreteClass(checker, specification, specifications)] as const)
-      .filter((entry): entry is readonly [string, string] => entry[1] !== undefined),
-  );
   const linkedByName = new Map(
     emitted
       .filter((specification) => !cyclicSiblings?.has(specification.name))
       .map((specification) => [specification.name, linkedClassNames(checker, specification, specifications)] as const),
   );
-  const referenceNames = Object.values(definitions).reduce(
-    (found, descriptor) => descriptorReferences(descriptor, found),
-    new Set<string>(),
-  );
-  const localImports = emitted
-    .filter((specification) => !local.some((item) => item === specification) && !siblingObjectNames.has(specification.name))
-    .sort((left, right) => compareText(left.name, right.name) || compareText(left.sourceFile.fileName, right.sourceFile.fileName));
   const schemaGraph = preparedSchemaGraph ?? internSourceDefinitions(definitions, emitted, { siblings: graph.siblings, defaultValidation: profile.validation });
   const classModelNames = new Set(emitted.filter((specification) => specification.emitClass).map((specification) => specification.name));
   const projectionNames = new Set([
@@ -1237,6 +1209,23 @@ function buildEmitContext(
     const body = objectOnlyNames.has(name) ? undefined : definitions[name];
     return body !== undefined && !(body.kind === 'object' && body.projection === true) && !descriptorNeedsConversion(body, (held) => definitions[held]);
   }));
+  const objectOnlyNeedsConversion = (descriptor: ModelConversionDescriptor, seen: Set<ModelConversionDescriptor> = new Set()): boolean => {
+    if (seen.has(descriptor)) return false;
+    seen.add(descriptor);
+    if (descriptor.serde !== undefined || descriptor.kind === 'generated-model') return true;
+    if (descriptor.kind === 'object' && descriptor.projection === true) return true;
+    if (descriptor.kind === 'reference') {
+      if (descriptor.construct === true) return true;
+      if (siblingObjectNames.has(descriptor.name) || classModelNames.has(descriptor.name)) return true;
+      const target = definitions[descriptor.name];
+      return target === undefined ? true : objectOnlyNeedsConversion(target, seen);
+    }
+    return childDescriptors(descriptor).some((child) => objectOnlyNeedsConversion(child, seen));
+  };
+  const identityObjectOnly = new Set([...objectOnlyNames].filter((name) => {
+    const body = definitions[name];
+    return body !== undefined && !(body.kind === 'object' && body.projection === true) && !objectOnlyNeedsConversion(body);
+  }));
   const serdeBindings = [...registry.serde.values()].sort((left, right) => compareText(left.id, right.id));
   const serdeNames = new Map<string, { readonly serialize: string; readonly deserialize: string }>();
   serdeBindings.forEach((binding, index) => serdeNames.set(binding.id, {
@@ -1244,13 +1233,13 @@ function buildEmitContext(
     deserialize: `__golemDeserialize${index}`,
   }));
   const imports = buildFileImports(
-    output, graph, schemaGraph, localImports, siblingObjects, concreteNames, classModelNames, referenceNames,
-    cyclicSiblings, serdeBindings, serdeNames, classEntries, classNames,
+    output, graph, schemaGraph, siblingObjects,
+    serdeBindings, serdeNames, classEntries, classNames,
   );
   return {
     source, output, checker, profile, siblingCodecs, appOutputs, codecData, ...(validatorEnhancer === undefined ? {} : { validatorEnhancer }), sdkNodes: sdkNodeCodecs(appOutputs.sdkCodecs, output, profile.validation), graph, schemaGraph,
-    local, localNames, fileLocalNames, classModelNames, objectOnlyNames, siblingObjects, siblingObjectNames, localImports,
-    concreteNames, linkedByName, referenceNames, projectionNames, identityProjections, imports,
+    local, localNames, fileLocalNames, classModelNames, objectOnlyNames, siblingObjects, siblingObjectNames,
+    linkedByName, projectionNames, identityProjections, identityObjectOnly, imports,
     serdeBindings, serdeNames,
   };
 }
@@ -1266,10 +1255,10 @@ function typeNamesOf(context: EmitContext): TypeNames {
 }
 
 /** `<name><suffix>`: the part imported from the companion of the file that holds the model, or the local name. */
-function modelType(context: EmitContext, name: string, suffix: 'BaseModel' | 'JSON' | 'Init' | 'Fields'): Code {
-  const fromCompanion = suffix === 'Fields' ? undefined : context.imports.localModels.get(name)?.[suffix];
-  const fromSibling = suffix === 'BaseModel' ? undefined : context.imports.siblingTypes.get(name)?.[suffix];
-  return fromCompanion ?? fromSibling ?? identifier(`${name}${suffix}`);
+function modelType(context: EmitContext, name: string, suffix: 'JSON' | 'Init' | 'Fields'): Code {
+  if (context.classModelNames.has(name)) return code`unknown`;
+  const fromSibling = context.imports.siblingTypes.get(name)?.[suffix];
+  return fromSibling ?? identifier(`${name}${suffix}`);
 }
 
 /** The type of a descriptor in this file's generated types. */
@@ -1318,28 +1307,17 @@ function unknownModel(id: string): never {
   throw new Error(`Internal error: no model "${id}" for the generated file.`);
 }
 
-function resolveLocalModel(context: EmitContext, name: string, codecId?: string): FromJsonModelResolver {
-  if (context.localNames.has(name)) {
-    const className = modelType(context, name, 'BaseModel');
-    const initType = modelType(context, name, 'Init');
-    // Same-file handwritten classes would TDZ if this companion imported them.
-    // The build-time rewrite registers the class under the hashed codec id.
-    const lookup = codecId ? code`${rt.serde.requireIModelClass}(${literal(codecId)})` : undefined;
-    const ctor = lookup
-      ? code`(${lookup} as unknown as new (values?: ${initType}) => ${className})`
-      : code`(${className} as unknown as new (values?: ${initType}) => ${className})`;
-    const decodeCtor = lookup ?? className;
-    return {
-      className,
-      decode: (value) => code`${rt.conversion.decodeGeneratedModelTrusted}(${decodeCtor}, ${value})`,
-      fromInit: (value) => code`new ${ctor}(${value} as unknown as ${initType})`,
-    };
-  }
-  return unknownModel(name);
+function resolveClassModel(codecId: string, baseClass?: Code): FromJsonModelResolver {
+  const lookup = code`${rt.serde.requireIModelClass}(${literal(codecId)})`;
+  const ctor = code`(${lookup} as unknown as new (values?: unknown) => object)`;
+  return {
+    className: baseClass ?? lookup,
+    decode: (value) => code`${rt.conversion.decodeGeneratedModelTrusted}(${lookup}, ${value})`,
+    fromInit: (value) => code`new ${ctor}(${value})`,
+  };
 }
 
 function modelResolvers(context: EmitContext, helpers: ReadonlyMap<string, ProjectionHelper>): ModelResolvers {
-  const { cyclicSiblings } = context.siblingCodecs;
   const projectionHelper = (name: string): ProjectionHelper => {
     const found = helpers.get(name);
     if (!found) throw new Error(`Generated projection functions are missing: ${name}`);
@@ -1347,30 +1325,10 @@ function modelResolvers(context: EmitContext, helpers: ReadonlyMap<string, Proje
   };
   const resolveProjection = (name: string): FromJsonModelResolver => ({
     className: identifier('Object'),
-    ...(context.identityProjections.has(name) ? { identity: true as const } : {}),
+    ...(context.identityProjections.has(name) || context.identityObjectOnly.has(name) ? { identity: true as const } : {}),
     decode: value => code`${helperName(projectionHelper(name).decode)}(${value})`,
     fromInit: value => code`${helperName(projectionHelper(name).init)}(${value})`,
   });
-  const siblingClass = (id: string): Code | undefined => {
-    if (!cyclicSiblings?.has(id)) return undefined;
-    const node = siblingNodeOf(context.schemaGraph, id);
-    return node ? code`${rt.serde.requireIModelClass}(${literal(node.codecId)})` : undefined;
-  };
-  const resolveImportedModel = (id: string): FromJsonModelResolver => {
-    const registered = siblingClass(id);
-    const concrete = context.concreteNames.get(id);
-    const cls = registered
-      ?? (concrete === undefined ? undefined : context.imports.concrete.get(id) ?? identifier(concrete))
-      ?? (context.classModelNames.has(id) ? modelType(context, id, 'BaseModel') : undefined);
-    if (!cls) return unknownModel(id);
-    // A class looked up by codec id is a value, not a type name.
-    const instance = registered ? modelType(context, id, 'BaseModel') : cls;
-    return {
-      className: cls,
-      decode: (value) => code`${rt.conversion.decodeGeneratedModelTrusted}(${cls}, ${value})`,
-      fromInit: (value) => code`new (${cls} as unknown as new (values?: unknown) => ${instance})(${value})`,
-    };
-  };
   const resolveSiblingObject = (name: string): FromJsonModelResolver => {
     const functions = context.imports.siblingTypes.get(name);
     if (!functions) throw new Error(`Generated sibling codec is missing: ${name}`);
@@ -1396,9 +1354,14 @@ function modelResolvers(context: EmitContext, helpers: ReadonlyMap<string, Proje
     if (context.siblingObjectNames.has(id)) return resolveSiblingObject(id);
     if (context.fileLocalNames.has(id)) {
       const codecId = context.schemaGraph.nodeFor(descriptorOf(context.graph.definitions, id), id)?.codecId;
-      return resolveLocalModel(context, id, codecId);
+      if (!codecId) return unknownModel(id);
+      return resolveClassModel(codecId, identifier(modelBaseExportName(codecId)));
     }
-    if (context.localImports.some((item) => item.name === id) && context.classModelNames.has(id)) return resolveImportedModel(id);
+    if (context.classModelNames.has(id)) {
+      const node = siblingNodeOf(context.schemaGraph, id);
+      if (!node) return unknownModel(id);
+      return resolveClassModel(node.codecId, context.imports.siblingBases.get(node.codecId));
+    }
     return unknownModel(id);
   };
   // The graph node of a model says whether it is a recursive array alias, which a union tells from an object by its shape.
@@ -1416,12 +1379,15 @@ interface ProjectionExpressions {
 }
 
 function projectionExpressionsOf(context: EmitContext, resolvers: ModelResolvers, name: string): ProjectionExpressions {
+  if (context.identityObjectOnly.has(name)) {
+    return { decode: identifier('data'), init: identifier('data') };
+  }
   const descriptor = context.graph.definitions[name];
   const serde = serdeResolver(context);
   const data = (expression: Code): Code => bindInput(expression, DATA, identifier('data'));
   return {
-    decode: data(emitModelFromJSON(descriptor, inputOf(DATA), resolvers.fromAny, serde)),
-    init: data(emitModelFromInit(descriptor, inputOf(DATA), resolvers.fromAny)),
+    decode: data(emitModelFromJSON(descriptor, inputOf(DATA), resolvers.fromAny, serde, { hoist: true })),
+    init: data(emitModelFromInit(descriptor, inputOf(DATA), resolvers.fromAny, { hoist: true })),
   };
 }
 
@@ -1494,16 +1460,15 @@ interface ModelFieldEmission {
   readonly init: readonly Code[];
 }
 
-const CONSTRUCTOR_VIEW = localCode('self');
-
 /**
- * The statement of a constructor that defines one declared field. A name that `this` already reaches (a setter, an accessor or a method of a
+ * The statement of a model initializer that defines one declared field. A name that `self` already reaches (a setter, an accessor or a method of a
  * subclass prototype, or an `Object.prototype` member such as `__proto__`) goes through `defineModelProperty`, so no inherited setter runs and
  * the field is an own data property. Any other name is assigned at its own site, which V8 keeps monomorphic and much faster than the shared helper.
- * The test runs at each write, so a setter added to a prototype after the first construction is still bypassed.
  */
-const constructorWrite = (name: Code, value: Code): Code =>
-  code`${name} in this ? ${rt.conversion.defineModelProperty}(this, ${name}, ${value}) : ${CONSTRUCTOR_VIEW}[${name}] = ${value};`;
+const constructorWrite = (fieldName: string, name: Code, value: Code): Code =>
+  fieldName in Object.prototype
+    ? code`${rt.conversion.defineModelProperty}(self, ${name}, ${value});`
+    : code`${name} in self ? ${rt.conversion.defineModelProperty}(self, ${name}, ${value}) : self[${name}] = ${value};`;
 
 /** The name of the module-level function that converts one root field of a model. */
 const rootHelperName = (model: string) => (index: number): string => `__convert_${model}_${index}_decode`;
@@ -1533,8 +1498,6 @@ function buildFieldEmissions(context: EmitContext, resolvers: ModelResolvers): M
     const init: Code[] = [];
     const decodeCaptures: [key: string, local: Code][] = [];
     const initCaptures: [key: string, local: Code][] = [];
-    // The constructor writes through a loosely typed view of `this`: the input type of a field and its model type can differ with no conversion (a recursive alias), as `defineModelProperty` takes any value.
-    if (fields.length > 0) init.push(code`    const ${CONSTRUCTOR_VIEW} = this as unknown as Record<string, unknown>;`);
     for (const [index, field] of fields.entries()) {
       const name = literal(field.getName());
       const initialized = localCode('converted', index);
@@ -1551,8 +1514,9 @@ function buildFieldEmissions(context: EmitContext, resolvers: ModelResolvers): M
           deserialize: (serde, value) => serdeExpressionOf(serde.id, 'deserialize', value),
           serialize: (_serde, value) => value,
         },
+        { hoist: true },
       );
-      const fromInit = emitModelFromInit(descriptor, input, resolveFromAny);
+      const fromInit = emitModelFromInit(descriptor, input, resolveFromAny, { hoist: true });
       const converted = wrapRootConversion(helpers, rootHelperName(specification.name), name, input, emitDecode, code`unknown`);
       if (!sameCode(converted, input)) {
         decodeCaptures.push([field.getName(), input]);
@@ -1560,13 +1524,12 @@ function buildFieldEmissions(context: EmitContext, resolvers: ModelResolvers): M
       }
       initCaptures.push([field.getName(), input]);
       init.push(sameCode(fromInit, input)
-        ? code`    if (${input} !== undefined) ${constructorWrite(name, input)}`
-        : code`    if (${input} !== undefined) { const ${initialized} = ${fromInit}; ${constructorWrite(name, initialized)} }`);
+        ? code`    if (${input} !== undefined) ${constructorWrite(field.getName(), name, input)}`
+        : code`    if (${input} !== undefined) { const ${initialized} = ${fromInit}; ${constructorWrite(field.getName(), name, initialized)} }`);
     }
     if (decodeCaptures.length > 0) decode.unshift(code`  ${presentKeysCode(identifier('result'), decodeCaptures, { declare: (local) => code`${local}: unknown` })}`);
     if (initCaptures.length > 0) {
-      const initType = (local: Code): Code => code`${local}: ${identifier(`${specification.name}Init`)}[${literal(initCaptures.find(([, captured]) => captured === local)?.[0] ?? null)}]`;
-      init.unshift(code`    ${presentKeysCode(identifier('values'), initCaptures, { declare: initType })}`);
+      init.unshift(code`    ${presentKeysCode(identifier('input'), initCaptures, { declare: (local) => code`${local}: unknown` })}`);
     }
     // A model with a dynamic map (an index signature) keeps the keys outside its fields as data: the constructor and
     // decode convert them, each by the conversion of the map value. An additionalProperties tag
@@ -1575,20 +1538,21 @@ function buildFieldEmissions(context: EmitContext, resolvers: ModelResolvers): M
     const mapDefinition = definitions[specification.name];
     const mapSchema = mapDefinition?.kind === 'object' ? mapDefinition.additionalProperties : undefined;
     const declaredMap = mapDefinition?.kind === 'object' && mapDefinition.additionalPropertiesDeclared === true;
-    const typedMap = typeof mapSchema === 'object' && !declaredMap;
     const mapValue: ModelConversionDescriptor | undefined = typeof mapSchema === 'object' ? mapSchema
       : declaredMap ? { kind: 'unknown' } : undefined;
     if (mapValue) {
-      const initValue = typedMap ? code`${identifier(`${specification.name}Init`)}[string]` : code`unknown`;
       const known = identifier(`__knownKeys_${specification.name}`);
       helpers.push(code`const ${known}: ReadonlySet<string> = new Set<string>([${join(fields.map((field) => literal(field.getName())), code`, `)}]);`);
       const serde = serdeResolver(context);
-      const decodeMapValue = wrapRootConversion(helpers, rootHelperName(specification.name), identifier('key'), identifier('value'), (value) => emitModelFromJSON(mapValue, value, resolveFromAny, { ...serde, serialize: (_id, value) => value }), code`unknown`);
-      const initMapValue = emitModelFromInit(mapValue, identifier('value'), resolveFromAny);
+      const decodeMapValue = wrapRootConversion(helpers, rootHelperName(specification.name), identifier('key'), identifier('value'), (value) => emitModelFromJSON(mapValue, value, resolveFromAny, { ...serde, serialize: (_id, value) => value }, { hoist: true }), code`unknown`);
+      const initMapValue = emitModelFromInit(mapValue, identifier('value'), resolveFromAny, { hoist: true });
       if (!sameCode(decodeMapValue, identifier('value'))) {
         decode.push(code`  for (const key of Object.keys(result)) if (!${known}.has(key)) { const value = result[key]; if (value !== undefined) ${rt.conversion.defineModelProperty}(result, key, ${decodeMapValue}); }`);
       }
-      init.push(code`    for (const key of Object.keys(values)) if (!${known}.has(key)) { const value = (values as Record<string, ${initValue}>)[key]; if (value !== undefined) ${rt.conversion.defineModelProperty}(this, key, ${initMapValue}); }`);
+      init.push(code`    for (const key of Object.keys(input)) if (!${known}.has(key)) { const value = input[key]; if (value !== undefined) ${rt.conversion.defineModelProperty}(self, key, ${initMapValue}); }`);
+    }
+    if (initCaptures.length > 0 || mapValue) {
+      init.unshift(code`    const input = ${rt.conversion.recordOrUndefined}(values); if (!input) return;`);
     }
     return { specification, fields, helpers, decode, init };
   });
@@ -1622,18 +1586,43 @@ function emitSerdeFunctions(context: EmitContext): Piece[] {
 function emitProjectionTypes(context: EmitContext, projections: Projections): Piece[] {
   const lines: Piece[] = [];
   const { definitions } = context.graph;
+  const initTypes = new Map<string, Code>();
   for (const [name, functions] of projections.helpers) {
     const descriptor = definitions[name];
     const representative = functions.representative;
     const own = representative === name;
-    const exported = context.objectOnlyNames.has(name) ? code`export ` : code``;
+    initTypes.set(name, own ? typeOf(context, descriptor, 'init') : identifier(`${representative}Init`));
+  }
+  // Only exported object-only models publish `*Init` types; emit internal `*Init` aliases only when an exported `*Init` reaches them.
+  const neededInits = new Set<string>(context.objectOnlyNames);
+  let growing = true;
+  while (growing) {
+    growing = false;
+    for (const active of [...neededInits]) {
+      const body = initTypes.get(active);
+      if (!body) continue;
+      const rendered = render(body);
+      for (const candidate of projections.helpers.keys()) {
+        if (!neededInits.has(candidate) && rendered.includes(`${candidate}Init`)) {
+          neededInits.add(candidate);
+          growing = true;
+        }
+      }
+    }
+  }
+  for (const [name, functions] of projections.helpers) {
+    const descriptor = definitions[name];
+    const representative = functions.representative;
+    const own = representative === name;
+    const isExported = context.objectOnlyNames.has(name);
+    const exported = isExported ? code`export ` : code``;
     const typeName = (suffix: 'Fields' | 'JSON' | 'Init'): Code => identifier(`${name}${suffix}`);
     const typeFor = (mode: 'model' | 'wire' | 'init', suffix: 'Fields' | 'JSON' | 'Init'): Code =>
       own ? typeOf(context, descriptor, mode) : identifier(`${representative}${suffix}`);
     lines.push(
       code`${exported}type ${typeName('Fields')} = ${typeFor('model', 'Fields')};`,
       code`${exported}type ${typeName('JSON')} = ${typeFor('wire', 'JSON')};`,
-      code`${exported}type ${typeName('Init')} = ${typeFor('init', 'Init')};`,
+      ...(neededInits.has(name) ? [code`${exported}type ${typeName('Init')} = ${typeFor('init', 'Init')};`] : []),
       ...(own && !context.identityProjections.has(name) ? [functions.decode, functions.init] : []),
       BLANK,
     );
@@ -1657,68 +1646,45 @@ function emitObjectHelperExports(context: EmitContext, helpers: ReadonlyMap<stri
   return lines;
 }
 
-/** One class model: its types, base class, conversion functions and registrations. */
+/** One class model: its decode helper and runtime model-base registration. */
 function emitClassModel(context: EmitContext, emission: ModelFieldEmission): Piece[] {
   const { specification, fields, helpers, decode: decodeFields, init: initFields } = emission;
   const { schemaGraph, profile } = context;
   const fieldNames = fields.map((field) => field.getName());
-  const baseName = identifier(`${specification.name}BaseModel`);
-  const fieldsName = identifier(`${specification.name}Fields`);
-  const jsonName = identifier(`${specification.name}JSON`);
-  const initName = identifier(`${specification.name}Init`);
   const definition = descriptorOf(context.graph.definitions, specification.name);
   const node = schemaGraph.nodeFor(definition, specification.name);
   if (!node) throw new Error(`Internal error: no schema node for model "${specification.name}".`);
   const codecId = literal(node.codecId);
   const decodeModel = identifier(`decode${specification.name}Model`);
+  const decodeHelper = decodeFields.length > 0
+    ? [
+      code`function ${decodeModel}(constructor: ${rtType.model.GeneratedModelConstructor}, json: unknown): object {`,
+      code`  const values = ${rt.conversion.requireModelObject}(json, ${literal(specification.name)});`,
+      code`  const result: Record<string, unknown> = { ...values };`,
+      ...decodeFields,
+      code`  return ${rt.conversion.constructModel}(constructor, result) as object;`,
+      code`}`,
+      BLANK,
+    ]
+    : [];
+  const decodeProperty = decodeFields.length > 0
+    ? code`  decode: ${decodeModel},`
+    : code`  decode: (constructor, json) => ${rt.conversion.constructModel}(constructor, ${rt.conversion.requireModelObject}(json, ${literal(specification.name)})) as object,`;
   return [
-    code`export type ${fieldsName} = ${typeOf(context, definition, 'model')};`,
-    code`export type ${jsonName} = ${typeOf(context, definition, 'wire')};`,
-    code`export type ${initName} = Partial<${typeOf(context, definition, 'init')}>;`,
-    BLANK,
-    code`export abstract class ${baseName} implements ${rtType.model.GeneratedModel}<${jsonName}, ${fieldsName}> {`,
-    code`  declare readonly [${rtType.model.generatedModelWireBrand}]: ${jsonName};`,
-    code`  declare readonly [${rtType.model.generatedModelFieldsBrand}]: ${fieldsName};`,
-    ...fields.map((field) => {
-      const optional = (field.flags & ts.SymbolFlags.Optional) !== 0 ? code`?` : code``;
-      const readonlyField = definition.kind === 'object' && definition.readonlyProperties?.includes(field.getName()) ? code`readonly ` : code``;
-      return code`  declare ${readonlyField}${propertyKey(field.getName())}${optional}: ${fieldsName}[${literal(field.getName())}];`;
-    }),
-    BLANK,
-    code`  public constructor(${identifier(initFields.length ? 'values' : '_values')}: ${initName} = {}) {`,
-    ...initFields,
-    code`  }`,
-    BLANK,
-    code`}`,
-    BLANK,
     ...helpers.flatMap((each) => [each, BLANK]),
-    code`function ${decodeModel}(constructor: ${rtType.model.GeneratedModelConstructor}, json: unknown): ${baseName} {`,
-    code`  const values = ${rt.conversion.requireModelObject}(json, ${literal(`${specification.name}BaseModel`)});`,
-    ...(decodeFields.length
-      ? [
-        code`  const result: Record<string, unknown> = { ...values };`,
-        ...decodeFields,
-        code`  return ${rt.conversion.constructModel}(constructor, result) as ${baseName};`,
-      ]
-      : [
-        code`  return ${rt.conversion.constructModel}(constructor, values) as ${baseName};`,
-      ]),
-    code`}`,
-    BLANK,
-    code`${rt.model.registerGeneratedModel}(${baseName}, {`,
+    ...decodeHelper,
+    code`export const ${identifier(modelBaseExportName(node.codecId))} = ${rt.serde.registerModelBase}(${codecId}, {`,
     code`  fields: [${join(fieldNames.map((name) => literal(name)), code`, `)}],`,
-    code`  conversion: {`,
-    code`    decode: (value, constructor) => ${decodeModel}(constructor ?? ${baseName}, value),`,
+    code`  init: (${initFields.length ? code`self, values` : code`_self, _values`}) => {`,
+    ...initFields,
     code`  },`,
-    code`  codecId: ${codecId},`,
+    decodeProperty,
     code`  profile: { validation: ${literal(specification.validation ?? profile.validation)} },`,
     ...validatorEnhancerLines(context, specification),
     // A model with a dynamic map, or an explicit additionalProperties true, has no program state: the keys outside its
     // fields are data. A default-open model declares none, so its other own keys are program state.
     ...(definition.kind === 'object' && extraKeyValues(definition) !== undefined ? [code`  additionalProperties: true,`] : []),
     code`});`,
-    BLANK,
-    code`${rt.serde.registerIModelClass}(${codecId}, ${baseName});`,
     BLANK,
   ];
 }
@@ -1746,7 +1712,7 @@ interface CodecSection {
 }
 
 function emitCodecSection(context: EmitContext): CodecSection {
-  const { output, schemaGraph, appOutputs, profile, graph, imports } = context;
+  const { output, schemaGraph, appOutputs, profile, graph } = context;
   const { definitions } = graph;
   const { localNames } = context;
   const { siblingWire, siblingRecursion } = context.siblingCodecs;
@@ -1757,22 +1723,45 @@ function emitCodecSection(context: EmitContext): CodecSection {
     if (codecId !== undefined && !sourceNames.has(codecId)) sourceNames.set(codecId, name);
   }
   const sourceName = (node: SchemaNode): string => sourceNames.get(node.codecId) ?? node.name;
-  const nestedConstruct = (name: string, className?: string): Code => {
+  const specByName = new Map(graph.emitted.map((specification) => [specification.name, specification] as const));
+  const classCountsFor = (short: string, className: string): { readonly totalForId: number; readonly sameNameCount: number; readonly specFile: string | undefined } => {
+    const spec = specByName.get(short);
+    const programCount = spec ? appOutputs.programModelClasses?.get(spec) : undefined;
+    if (programCount !== undefined) {
+      return {
+        totalForId: programCount.totalForId,
+        sameNameCount: programCount.byName.get(className) ?? 0,
+        specFile: spec?.sourceFile.fileName,
+      };
+    }
+    const linked = context.linkedByName.get(short) ?? [];
+    return {
+      totalForId: linked.length,
+      sameNameCount: linked.filter((item) => item === className).length,
+      specFile: spec?.sourceFile.fileName,
+    };
+  };
+  const nestedConstruct = (name: string, className?: string, classFile?: string): Code => {
     const node = [...schemaGraph.nodes.values()].find((item) => item.codecId === name || item.name === name);
     const short = node === undefined ? name : sourceName(node);
     const id = node?.codecId ?? name;
-    const cls = context.concreteNames.get(short);
-    if (cls !== undefined && context.localImports.some((item) => item.name === short)) return imports.concrete.get(short) ?? identifier(cls);
-    // A model with several linked classes registers each under `<id>#<class>`; the type names which one.
-    if (className !== undefined && context.linkedByName.get(short)?.includes(className) && (context.linkedByName.get(short)?.length ?? 0) > 1) {
-      return code`${rt.serde.requireIModelClass}(${literal(`${id}#${className}`)})`;
+    // A model with several linked classes registers each under `<id>#<class>` (or `<id>#<hash>:<class>` across files).
+    if (className !== undefined) {
+      const counts = classCountsFor(short, className);
+      if (counts.totalForId > 1) {
+        const file = classFile ?? counts.specFile ?? context.source;
+        const root = appOutputs.root ?? graph.identityRoot;
+        const key = modelClassRegistrationKey(
+          id,
+          className,
+          portableRelativeFilename(canonicalPath(file), canonicalPath(root)),
+          counts,
+        );
+        return code`${rt.serde.requireIModelClass}(${literal(key)})`;
+      }
     }
     return code`${rt.serde.requireIModelClass}(${literal(id)})`;
   };
-  // The generated base class of a class model this file declares or imports: a union tests an instance's class with it, so no guard looks up a registry. An IObject model has no class.
-  const nestedBase = (name: string): Code | undefined => context.classModelNames.has(name) && (context.fileLocalNames.has(name) || imports.localModels.has(name))
-    ? modelType(context, name, 'BaseModel')
-    : undefined;
   // The validators the codecs use: the model file imports those and no others.
   const validators = appOutputs.validators;
   const validatorsSource = validators ? new ImportSource(sourceImportPath(validators.module, output)) : undefined;
@@ -1792,6 +1781,10 @@ function emitCodecSection(context: EmitContext): CodecSection {
     siblingStrips.set(node.codecId, wireSource.name(stripPlanName(node.codecId)));
     siblingWireSources.push(wireSource);
   }
+  const hasProjectionTypes = (node: SchemaNode): boolean => {
+    const name = sourceName(node);
+    return (Object.hasOwn(definitions, name) || localNames.has(name)) && !context.classModelNames.has(name);
+  };
   const codecRuntime = emitCodecRuntimeCode(
     schemaGraph,
     {
@@ -1819,11 +1812,22 @@ function emitCodecSection(context: EmitContext): CodecSection {
       ...(context.codecData ? { codecData: context.codecData } : {}),
       serde: serdeResolver(context),
       nestedConstruct,
-      modelClassName: (node) => localNames.has(sourceName(node)) ? `${sourceName(node)}BaseModel` : undefined,
-      nestedBase,
+      nestedBase: (name: string, className?: string, _classFile?: string): Code | undefined => {
+        const node = [...schemaGraph.nodes.values()].find((item) => item.codecId === name || item.name === name);
+        if (!node) return undefined;
+        const short = sourceName(node);
+        if (className !== undefined && classCountsFor(short, className).totalForId > 1) {
+          return undefined;
+        }
+        if (context.fileLocalNames.has(short) && !context.objectOnlyNames.has(short)) {
+          return identifier(modelBaseExportName(node.codecId));
+        }
+        return context.imports.siblingBases.get(node.codecId);
+      },
+      modelClassName: (node) => localNames.has(sourceName(node)) ? sourceName(node) : undefined,
       siblingWireName: (codecId) => siblingWires.get(codecId) ?? identifier(wireStringifyExportName(codecId)),
-      wireType: (node) => Object.hasOwn(definitions, sourceName(node)) || localNames.has(sourceName(node)) ? modelType(context, sourceName(node), 'JSON') : undefined,
-      fieldsType: (node) => Object.hasOwn(definitions, sourceName(node)) || localNames.has(sourceName(node)) ? modelType(context, sourceName(node), 'Fields') : undefined,
+      wireType: (node) => hasProjectionTypes(node) ? modelType(context, sourceName(node), 'JSON') : undefined,
+      fieldsType: (node) => hasProjectionTypes(node) ? modelType(context, sourceName(node), 'Fields') : undefined,
       // A derived projection (an Omit, Pick or alias of a model) is not a model the user declared; other files reach it by codec id.
       privateCodec: (node) => Object.hasOwn(definitions, sourceName(node)) && !localNames.has(sourceName(node)),
       ...(siblingWire ? { siblingWire } : {}),

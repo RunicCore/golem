@@ -51,7 +51,7 @@ function builtFixture(name: string, validation: boolean): Promise<string> {
 /** The codec functions `names` of a fresh load of the generated codecs of fixture `name`. */
 async function loadCodecs<Name extends string>(name: string, names: readonly Name[], validation = false) {
   const root = await builtFixture(name, validation);
-  return loadFunctions({ file: path.join(root, `build/${name}.model.generated.js`), load: ++loads }, names);
+  return loadFunctions({ file: path.join(root, `build/__golem__/models/src/${name}.model.generated.js`), load: ++loads }, names);
 }
 
 // Retired: the cycle checks of decoding a hand-registered model through the public decode function. That function is deleted, and
@@ -180,7 +180,7 @@ test('the generated constructor and decode read each declared field once', async
 });
 
 test('decode leaves out an undeclared key whose value is undefined', async () => {
-  const { fromWireFormatTStamps } = await loadFunctions(await builtPath('stamps', 'stamps.model.generated.js'), ['fromWireFormatTStamps']);
+  const { fromWireFormatTStamps } = await loadFunctions(await builtPath('stamps', '__golem__/models/src/stamps.model.generated.js'), ['fromWireFormatTStamps']);
   const { Stamps } = await loadModelClasses(await builtPath('stamps', 'stamps.model.js'), ['Stamps']);
   const { fromWireFormatTBag } = await loadCodecs('bag', ['fromWireFormatTBag']);
   const wire = stampsWire({ stamps: { x: undefined, y: '2026-01-02T00:00:00.000Z' } });
@@ -190,7 +190,7 @@ test('decode leaves out an undeclared key whose value is undefined', async () =>
 });
 
 test('fromWireFormat leaves out a required or optional field that is undefined, and an optional one that is not enumerable', async () => {
-  const { fromWireFormatTStamps } = await loadFunctions(await builtPath('stamps', 'stamps.model.generated.js'), ['fromWireFormatTStamps']);
+  const { fromWireFormatTStamps } = await loadFunctions(await builtPath('stamps', '__golem__/models/src/stamps.model.generated.js'), ['fromWireFormatTStamps']);
   const decode = (wire: Record<string, unknown>): readonly string[] => ownKeys(fromWireFormatTStamps(wire, { validate: false }));
   assert.deepEqual(decode(stampsWire({ id: undefined })), ['at', 'stamps']);
   assert.deepEqual(decode(stampsWire({ at: undefined })), ['id', 'stamps']);

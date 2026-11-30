@@ -205,10 +205,9 @@ test('an object or array nested in an array or object parameter is a TypeError n
     assert.throws(() => addQueryParameter(runtime, query, 'filter', nested, style, explode, false), rejectsNaming('filter'), `${style} ${explode}`);
     assert.throws(() => addQueryParameter(runtime, query, 'filter', { a: nested }, style, explode, false), rejectsNaming('filter'), `object ${style} ${explode}`);
   }
-  assert.throws(() => addQueryParameter(runtime, query, 'filter', { a: [1, 2] }, 'deepObject', true, false), rejectsNaming('filter'));
   assert.deepEqual(query, []);
-  addQueryParameter(runtime, query, 'filter', { a: { b: 1, c: 'x y' } }, 'deepObject', true, false);
-  assert.deepEqual(query, ['filter[a][b]=1', 'filter[a][c]=x%20y']);
+  addQueryParameter(runtime, query, 'filter', { a: { b: 1, c: 'x y' }, tags: ['a', 'b'] }, 'deepObject', true, false);
+  assert.deepEqual(query, ['filter[a][b]=1', 'filter[a][c]=x%20y', 'filter[tags][0]=a', 'filter[tags][1]=b']);
   for (const style of ['simple', 'label', 'matrix']) {
     assert.throws(() => serializePath(runtime, 'id', nested, style, false), rejectsNaming('id'), `array ${style}`);
     assert.throws(() => serializePath(runtime, 'id', { a: nested }, style, true), rejectsNaming('id'), `object ${style}`);

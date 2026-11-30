@@ -1,6 +1,5 @@
-import type { IModel } from '@exprtlabs/golem/model';
-import { TChildBaseModel, type TChildFields } from './child.model.generated.js';
+import { model, type IModel, type ModelInit } from '@exprtlabs/golem/model';
 export type TChild = IModel<{ name: string }>;
-export class Child extends TChildBaseModel {
-  constructor(values: Partial<TChildFields> = {}) { super(values); }
+export class Child extends model<TChild>() {
+  constructor(values: Partial<ModelInit<TChild>> = {}) { super(values); }
 }
