@@ -66,7 +66,14 @@ export function verifyPackage(directory: string): void {
     }
     // The SDK runtime that golem's build bundles; a standalone SDK copies it.
     if (!manifest.files.includes('sdk-runtime')) throw new Error('OpenAPI package must publish sdk-runtime.');
-    for (const file of ['runtime.impl.ts', 'runtime.ts', 'runtime.types.ts', 'types/runtime-sdk.d.ts']) {
+    for (const file of [
+      'validation.impl.ts', 'validation.ts',
+      'serde.impl.ts', 'serde.ts',
+      'temporal.impl.ts', 'temporal.ts',
+      'client.impl.ts', 'client.ts',
+      'client-validation.impl.ts', 'client-validation.ts',
+      'runtime.ts', 'runtime.types.ts', 'types/runtime-sdk.d.ts',
+    ]) {
       if (!fs.statSync(path.join(root, 'sdk-runtime', file)).isFile()) throw new Error(`Missing SDK runtime artifact: sdk-runtime/${file}`);
     }
     if (manifest.files.some((file) => file === 'compliance' || file.startsWith('compliance/'))) {
