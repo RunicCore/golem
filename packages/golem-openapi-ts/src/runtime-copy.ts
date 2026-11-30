@@ -8,18 +8,28 @@ import { openApiModeTraits, type OpenApiMode } from './plan.js';
 
 /** The folder of a standalone SDK that holds the copy of the golem runtime. */
 const RUNTIME_FOLDER = 'runtime';
-const VALUE_FILE = 'runtime.js';
 const TYPES_FILE = 'runtime.types.js';
 const shippedFolder = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'sdk-runtime');
 
 /** What an SDK file imports its runtime from: the specifiers of the file named, relative to the SDK folder. */
 export type RuntimeSpecifiers = (file: string) => ReturnType<typeof copiedRuntimeSpecifiers>;
 
-/** The specifiers of a standalone SDK file: the facade for values and the barrel for types, both relative to the file. */
+/** The specifiers of a standalone SDK file: slim domain facades for values and the barrel for types, both relative to the file. */
 export const standaloneRuntimeSpecifiers: RuntimeSpecifiers = (file) => {
   const toRuntime = path.posix.relative(path.posix.dirname(`/${file}`), `/${RUNTIME_FOLDER}`);
   const from = (name: string): string => `${toRuntime.startsWith('.') ? toRuntime : `./${toRuntime}`}/${name}`;
-  return copiedRuntimeSpecifiers(from(VALUE_FILE), from(TYPES_FILE));
+  return copiedRuntimeSpecifiers(
+    {
+      client: from('client.js'),
+      conversion: from('serde.js'),
+      model: from('serde.js'),
+      serde: from('serde.js'),
+      temporal: from('temporal.js'),
+      validation: from('client-validation.js'),
+      'validation-runtime': from('validation.js'),
+    },
+    from(TYPES_FILE),
+  );
 };
 
 /** Where the files of an SDK of this mode import the runtime from: the copy a standalone SDK carries, or none for a golem SDK, which imports the installed `@exprtlabs/golem`. */

@@ -678,7 +678,7 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
   if (generated.ran.size > 0) session.inputsChanged(generated.owned);
   run.pipeline = generated;
   run.onGenerated?.(generated.ran);
-  const parsed = parseOptions();
+  const parsed = generated.ran.size === 0 ? configured : parseOptions();
   if (parsed.fileNames.length === 0) throw new Error(`${displayPath(configFile)} includes no files.`);
   const project = readProject(configFile, parsed);
   const referenced = readReferences(session, parsed.projectReferences, observe);

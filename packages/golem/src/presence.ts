@@ -63,25 +63,30 @@ function withoutInstanceStateAt(value: object, ancestors: Set<object>): object {
   if (declared === undefined && (ArrayBuffer.isView(value) || typeof Reflect.get(value, 'toJSON') === 'function')) return value;
   ancestors.add(value);
   const keys = Object.keys(value);
-  const hasStateKey = declared !== undefined && keys.some(key => isStateKey(declared, key));
-  let copy: Record<string, unknown> | undefined = hasStateKey ? copyOwnWithoutState(value, declared) : undefined;
-  const source = copy ?? value;
-  for (const key of Object.keys(source)) {
-    const child: unknown = Reflect.get(source, key);
-    if (child === null || typeof child !== 'object') continue;
-    const written = withoutInstanceStateAt(child, ancestors);
-    if (written === child) continue;
-    copy ??= copyOwnWithoutState(value, declared);
-    defineModelProperty(copy, key, written);
+  let copy: Record<string, unknown> | undefined;
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index] as string;
+    if (isStateKey(declared, key)) {
+      if (copy === undefined) {
+        copy = {};
+        for (let earlier = 0; earlier < index; earlier += 1) {
+          const earlierKey = keys[earlier] as string;
+          defineModelProperty(copy, earlierKey, Reflect.get(value, earlierKey));
+        }
+      }
+      continue;
+    }
+    const child: unknown = Reflect.get(value, key);
+    const written = child !== null && typeof child === 'object' ? withoutInstanceStateAt(child, ancestors) : child;
+    if (written !== child && copy === undefined) {
+      copy = {};
+      for (let earlier = 0; earlier < index; earlier += 1) {
+        const earlierKey = keys[earlier] as string;
+        defineModelProperty(copy, earlierKey, Reflect.get(value, earlierKey));
+      }
+    }
+    if (copy !== undefined) defineModelProperty(copy, key, written);
   }
   ancestors.delete(value);
   return copy ?? value;
-}
-
-function copyOwnWithoutState(value: object, declared: readonly string[] | undefined): Record<string, unknown> {
-  const copy: Record<string, unknown> = {};
-  for (const key of Object.keys(value)) {
-    if (!isStateKey(declared, key)) defineModelProperty(copy, key, Reflect.get(value, key));
-  }
-  return copy;
 }

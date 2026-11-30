@@ -499,9 +499,24 @@ function levelValues(level: object): readonly unknown[] {
  */
 function fitsPlainWalk(level: object, levels: number): boolean {
   if (levels < 1 || --plainWalkBudget < 0) return false;
-  const items = levelValues(level);
-  for (let index = 0; index < items.length; index++) {
-    const item = items[index];
+  if (Array.isArray(level)) {
+    for (let index = 0; index < level.length; index++) {
+      const item: unknown = level[index];
+      if (typeof item === 'object' && item !== null && isNestingLevel(item) && !fitsPlainWalk(item, levels - 1)) return false;
+    }
+    return true;
+  }
+  const declared = instanceFields(level);
+  if (declared !== undefined) {
+    for (let index = 0; index < declared.length; index++) {
+      const item = presentValue(level, declared[index] as string);
+      if (typeof item === 'object' && item !== null && isNestingLevel(item) && !fitsPlainWalk(item, levels - 1)) return false;
+    }
+    return true;
+  }
+  for (const key in level) {
+    if (!Object.hasOwn(level, key)) continue;
+    const item: unknown = Reflect.get(level, key);
     if (typeof item === 'object' && item !== null && isNestingLevel(item) && !fitsPlainWalk(item, levels - 1)) return false;
   }
   return true;
@@ -802,6 +817,17 @@ export function decodeCheckedInput<Options, Value>(
   }
 }
 
+const fieldSetCache = new WeakMap<readonly string[], ReadonlySet<string>>();
+
+function cachedFieldSet(fields: readonly string[]): ReadonlySet<string> {
+  let known = fieldSetCache.get(fields);
+  if (known === undefined) {
+    known = new Set(fields);
+    fieldSetCache.set(fields, known);
+  }
+  return known;
+}
+
 function walkConversionInput(
   value: unknown,
   kind: LibErrorKind.Serialization | LibErrorKind.Deserialization,
@@ -829,11 +855,11 @@ function walkConversionInput(
         path.pop();
       }
       if (definition.additionalProperties) {
-        const known = new Set(definition.fields);
-        for (const [name, item] of Object.entries(value)) {
+        const known = cachedFieldSet(definition.fields);
+        for (const name of Object.keys(value)) {
           if (known.has(name)) continue;
           path.push(name);
-          walkConversionInput(item, kind, active, path);
+          walkConversionInput(Reflect.get(value, name), kind, active, path);
           path.pop();
         }
       }

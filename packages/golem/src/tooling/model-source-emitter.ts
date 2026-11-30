@@ -50,7 +50,8 @@ export {
   type Rejected,
   type SlotRule,
 } from './composition.js';
-import { blockComment, bindInput, code, codeKey, identifier, importGroups, importLines, inputOf, inputSlot, isEmpty, join, literal, localCode, sameCode, type Code, type Helper, type ImportOptions } from './code.js';
+import { createHash } from 'node:crypto';
+import { blockComment, bindInput, code, codeKey, helperName, identifier, importGroups, importLines, inputOf, inputSlot, isEmpty, join, literal, localCode, render, sameCode, selfPlacedHelper, type Code, type Helper, type ImportOptions } from './code.js';
 import { rt } from './rt.js';
 import { MODEL_MANIFEST_FILENAME, MODEL_MANIFEST_MARKER } from './model-manifest-core.js';
 export { assertUniqueExportNames, type PublicModule } from './names.js';
@@ -195,11 +196,21 @@ const FIELD_INPUT = identifier(FIELD_CONVERSION_INPUT);
  * passes its function and the value to `convertModelField`; any other conversion becomes a value-taking arrow,
  * so no conversion captures the enclosing loop.
  */
-function atField(emit: (value: Code) => Code, input: Code, field: Code, direction: 'fromJSON' | 'fromInit'): Code {
+/** Hoist a pure single-parameter conversion callback to a module-scope constant when it captures no outer slots. */
+function hoistItemCallback(param: Code, body: Code): Code {
+  if (body.parts.some((part) => part.kind === 'input' || part.kind === 'name' || part.kind === 'export')) {
+    return code`(${param}: unknown) => (${body})`;
+  }
+  const arrow = code`(${param}: unknown): unknown => (${body})`;
+  const id = `__golemItem_${createHash('sha256').update(render(arrow)).digest('hex').slice(0, 10)}`;
+  return helperName(selfPlacedHelper(id, () => code`const ${identifier(id)} = ${arrow};`));
+}
+
+function atField(emit: (value: Code) => Code, input: Code, field: Code, direction: 'fromJSON' | 'fromInit', hoist: boolean): Code {
   if (direction === 'fromInit') return emit(input);
   const converted = emit(FIELD_INPUT);
   if (sameCode(converted, FIELD_INPUT)) return input;
-  const convert = calleeOf(converted) ?? code`(${FIELD_INPUT}: unknown) => (${converted})`;
+  const convert = calleeOf(converted) ?? (hoist ? hoistItemCallback(FIELD_INPUT, converted) : code`(${FIELD_INPUT}: unknown) => (${converted})`);
   return code`${rt.conversion.convertModelField}(${field}, ${convert}, ${input})`;
 }
 
@@ -209,12 +220,14 @@ function sequenceItems(
   resolveModel: (id: string) => FromJsonModelResolver,
   resolveSerde: SerdeResolver | undefined,
   memo: EmitMemo,
+  hoist: boolean,
 ): SequenceItems {
   return {
     output: 'value',
     ...(direction === 'fromInit' ? {} : { paths: true }),
+    ...(hoist ? { hoist: hoistItemCallback } : {}),
     item: (item, value) => {
-      const converted = emitNested(item, value, direction, resolveModel, resolveSerde, memo);
+      const converted = emitNested(item, value, direction, resolveModel, resolveSerde, memo, hoist);
       return { code: converted, throws: !sameCode(converted, value) };
     },
   };
@@ -227,14 +240,15 @@ function emitNestedUnion(
   resolveModel: (id: string) => FromJsonModelResolver,
   resolveSerde: SerdeResolver | undefined,
   memo: EmitMemo,
+  hoist: boolean,
 ): Code {
   const value = expression;
   const convert = (variant: ModelConversionDescriptor): Code =>
-    emitNested(variant, expression, direction, resolveModel, resolveSerde, memo);
+    emitNested(variant, expression, direction, resolveModel, resolveSerde, memo, hoist);
   return emitUnionConversion(descriptor, expression, 'nested', {
     convert,
     holdsSequence: (variant) => resolveModel(variant.kind === 'reference' ? variant.name : variant.id).sequence === true,
-    items: sequenceItems(direction, resolveModel, resolveSerde, memo),
+    items: sequenceItems(direction, resolveModel, resolveSerde, memo, hoist),
     tagged: ({ indices, rest, restIsInstance, fallback, fallbackVariant }) => {
       const variants = indices.map((index) => descriptor.variants[index]);
       const dispatch = unionDispatch(descriptor, indices);
@@ -307,13 +321,14 @@ function emitNested(
   resolveModel: (id: string) => FromJsonModelResolver,
   resolveSerde: SerdeResolver | undefined,
   memo: EmitMemo,
+  hoist: boolean,
 ): Code {
   const key = codeKey(expression);
   const known = memo.get(descriptor) ?? new Map<string, Code>();
   memo.set(descriptor, known);
   let emitted = known.get(key);
   if (emitted === undefined) {
-    emitted = emitNestedUncached(descriptor, expression, direction, resolveModel, resolveSerde, memo);
+    emitted = emitNestedUncached(descriptor, expression, direction, resolveModel, resolveSerde, memo, hoist);
     known.set(key, emitted);
   }
   return emitted;
@@ -326,6 +341,7 @@ function emitNestedUncached(
   resolveModel: (id: string) => FromJsonModelResolver,
   resolveSerde: SerdeResolver | undefined,
   memo: EmitMemo,
+  hoist: boolean,
 ): Code {
   const value = expression;
   const serde = descriptor.serde;
@@ -336,18 +352,18 @@ function emitNestedUncached(
   if (descriptor.kind === 'intersection') {
     const bases: ModelBases = { basesOf: (id) => resolveModel(id).bases ?? [] };
     const merged = descriptor.variants.every(variant => !variant.serde) ? requireComposedObject(descriptor.variants, bases) : undefined;
-    if (merged) return emitNested(merged, expression, direction, resolveModel, resolveSerde, memo);
+    if (merged) return emitNested(merged, expression, direction, resolveModel, resolveSerde, memo, hoist);
     // A scalar intersection converts by its one converting part.
     const conversions: Code[] = [];
     for (const variant of descriptor.variants) {
-      const converted = emitNested(variant, expression, direction, resolveModel, resolveSerde, memo);
+      const converted = emitNested(variant, expression, direction, resolveModel, resolveSerde, memo, hoist);
       if (!sameCode(converted, value) && !conversions.some(known => sameCode(known, converted))) conversions.push(converted);
     }
     if (conversions.length > 1) throw new CompositionConflictError('two parts convert it differently');
     return conversions[0] ?? value;
   }
   if (descriptor.kind === 'union') {
-    return withUnionInput(expression, (union) => emitNestedUnion(descriptor, union, direction, resolveModel, resolveSerde, memo));
+    return withUnionInput(expression, (union) => emitNestedUnion(descriptor, union, direction, resolveModel, resolveSerde, memo, hoist));
   }
   if (descriptor.kind === 'generated-model' || descriptor.kind === 'reference') {
     const modelName = descriptor.kind === 'reference' ? descriptor.name : descriptor.id;
@@ -361,10 +377,10 @@ function emitNestedUncached(
     return code`${value} == null || ${value} instanceof ${model.className} ? ${value} : ${convert}`;
   }
   if (descriptor.kind === 'array') {
-    return emitArrayConversion(descriptor.item, expression, sequenceItems(direction, resolveModel, resolveSerde, memo));
+    return emitArrayConversion(descriptor.item, expression, sequenceItems(direction, resolveModel, resolveSerde, memo, hoist));
   }
   if (descriptor.kind === 'tuple') {
-    return emitTupleConversion(descriptor, expression, sequenceItems(direction, resolveModel, resolveSerde, memo));
+    return emitTupleConversion(descriptor, expression, sequenceItems(direction, resolveModel, resolveSerde, memo, hoist));
   }
   if (descriptor.kind === 'object') {
     // A projection copies its fields inside a function whose `source` parameter is the record.
@@ -376,14 +392,14 @@ function emitNestedUncached(
       // A record is read as it is. Another expression is cast once here, so its read is not a chain.
       const slot = inputSlot(name, isRecordExpression(fieldSource) ? 'chain' : 'other');
       const sourceValue = recordIndex(fieldSource, property);
-      const convert = (input: Code): Code => atField(nested => emitNested(item, nested, direction, resolveModel, resolveSerde, memo), input, property, direction);
+      const convert = (input: Code): Code => atField(nested => emitNested(item, nested, direction, resolveModel, resolveSerde, memo, hoist), input, property, direction, hoist);
       const piece = convert(inputOf(slot));
       return { name, property, sourceValue, unchanged: sameCode(piece, inputOf(slot)), value: bindInput(piece, slot, sourceValue), presentValue: convert(projectionLocal(index)) };
     });
     const additionalItem = descriptor.additionalProperties;
     const plainValue = identifier('value');
     const additional = typeof additionalItem === 'object'
-      ? atField(nested => emitNested(additionalItem, nested, direction, resolveModel, resolveSerde, memo), plainValue, identifier('key'), direction)
+      ? atField(nested => emitNested(additionalItem, nested, direction, resolveModel, resolveSerde, memo, hoist), plainValue, identifier('key'), direction, hoist)
       : plainValue;
     const additionalChanged = !sameCode(additional, plainValue);
     const knownChanged = assignments.some(({ unchanged }) => !unchanged);
@@ -399,9 +415,9 @@ function emitNestedUncached(
       // A record with no declared field walks its entries in the runtime, which takes the conversion of one value.
       if (knownNames.length === 0 && hasExtras) {
         const converted = typeof additionalItem === 'object'
-          ? emitNested(additionalItem, FIELD_INPUT, direction, resolveModel, resolveSerde, memo)
+          ? emitNested(additionalItem, FIELD_INPUT, direction, resolveModel, resolveSerde, memo, hoist)
           : FIELD_INPUT;
-        const convert = sameCode(converted, FIELD_INPUT) ? undefined : calleeOf(converted) ?? code`(${FIELD_INPUT}: unknown) => (${converted})`;
+        const convert = sameCode(converted, FIELD_INPUT) ? undefined : calleeOf(converted) ?? (hoist ? hoistItemCallback(FIELD_INPUT, converted) : code`(${FIELD_INPUT}: unknown) => (${converted})`);
         const walk = direction !== 'fromInit' && convert
           ? code`${rt.conversion.convertModelRecord}(${convert}, ${recordExpression(expression)})`
           : code`${rt.conversion.copyModelRecord}(${recordExpression(expression)}${convert ? code`, ${convert}` : code``})`;
@@ -437,8 +453,9 @@ export function emitModelFromJSON(
   expression: Code,
   resolveModel: (id: string) => FromJsonModelResolver,
   resolveSerde?: SerdeResolver,
+  options?: { readonly hoist?: boolean },
 ): Code {
-  return emitNested(descriptor, expression, 'fromJSON', resolveModel, resolveSerde, new Map());
+  return emitNested(descriptor, expression, 'fromJSON', resolveModel, resolveSerde, new Map(), options?.hoist === true);
 }
 
 /** Emit nested construction of domain models from partial model initializers. */
@@ -446,8 +463,9 @@ export function emitModelFromInit(
   descriptor: ModelConversionDescriptor,
   expression: Code,
   resolveModel: (id: string) => FromJsonModelResolver,
+  options?: { readonly hoist?: boolean },
 ): Code {
-  return emitNested(descriptor, expression, 'fromInit', resolveModel, undefined, new Map());
+  return emitNested(descriptor, expression, 'fromInit', resolveModel, undefined, new Map(), options?.hoist === true);
 }
 
 /** The marker comment of a file that names its model manifest, as Code. */

@@ -1360,8 +1360,8 @@ function projectionExpressionsOf(context: EmitContext, resolvers: ModelResolvers
   const serde = serdeResolver(context);
   const data = (expression: Code): Code => bindInput(expression, DATA, identifier('data'));
   return {
-    decode: data(emitModelFromJSON(descriptor, inputOf(DATA), resolvers.fromAny, serde)),
-    init: data(emitModelFromInit(descriptor, inputOf(DATA), resolvers.fromAny)),
+    decode: data(emitModelFromJSON(descriptor, inputOf(DATA), resolvers.fromAny, serde, { hoist: true })),
+    init: data(emitModelFromInit(descriptor, inputOf(DATA), resolvers.fromAny, { hoist: true })),
   };
 }
 
@@ -1488,8 +1488,9 @@ function buildFieldEmissions(context: EmitContext, resolvers: ModelResolvers): M
           deserialize: (serde, value) => serdeExpressionOf(serde.id, 'deserialize', value),
           serialize: (_serde, value) => value,
         },
+        { hoist: true },
       );
-      const fromInit = emitModelFromInit(descriptor, input, resolveFromAny);
+      const fromInit = emitModelFromInit(descriptor, input, resolveFromAny, { hoist: true });
       const converted = wrapRootConversion(helpers, rootHelperName(specification.name), name, input, emitDecode, code`unknown`);
       if (!sameCode(converted, input)) {
         decodeCaptures.push([field.getName(), input]);
@@ -1517,8 +1518,8 @@ function buildFieldEmissions(context: EmitContext, resolvers: ModelResolvers): M
       const known = identifier(`__knownKeys_${specification.name}`);
       helpers.push(code`const ${known}: ReadonlySet<string> = new Set<string>([${join(fields.map((field) => literal(field.getName())), code`, `)}]);`);
       const serde = serdeResolver(context);
-      const decodeMapValue = wrapRootConversion(helpers, rootHelperName(specification.name), identifier('key'), identifier('value'), (value) => emitModelFromJSON(mapValue, value, resolveFromAny, { ...serde, serialize: (_id, value) => value }), code`unknown`);
-      const initMapValue = emitModelFromInit(mapValue, identifier('value'), resolveFromAny);
+      const decodeMapValue = wrapRootConversion(helpers, rootHelperName(specification.name), identifier('key'), identifier('value'), (value) => emitModelFromJSON(mapValue, value, resolveFromAny, { ...serde, serialize: (_id, value) => value }, { hoist: true }), code`unknown`);
+      const initMapValue = emitModelFromInit(mapValue, identifier('value'), resolveFromAny, { hoist: true });
       if (!sameCode(decodeMapValue, identifier('value'))) {
         decode.push(code`  for (const key of Object.keys(result)) if (!${known}.has(key)) { const value = result[key]; if (value !== undefined) ${rt.conversion.defineModelProperty}(result, key, ${decodeMapValue}); }`);
       }

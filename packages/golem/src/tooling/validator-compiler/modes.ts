@@ -1,7 +1,7 @@
 import { code, join, literal as literalCode, nameOf, type Code } from '../code.js';
 import type { IrObject, IrPatternProperty } from './ir.js';
 import { rt } from '../rt.js';
-import { PRESENT_KEY, presentKeysCode } from '../union-conversion.js';
+import { presentKeysCode } from '../union-conversion.js';
 import { PATH, PATH_LENGTH, COMMA, ISSUES, ALL, callFunction, type CallArguments } from './function-names.js';
 import { instanceFieldsOf, stateTest } from './local-helpers.js';
 import { patternExpression } from './module-state.js';
@@ -177,7 +177,7 @@ export function objectPresence(value: Code, captured: readonly Capture[] = []): 
  * holds the names of the value's own model: program state is never read, also when its name is a captured key.
  */
 function readCaptured(writer: FunctionWriter, value: Code, captured: readonly Capture[], fields: Code): void {
-  writer.line(presentKeysCode(value, captured, { skip: stateTest(fields, PRESENT_KEY), declare: local => code`${local}${writer.state.notation.read}` }));
+  writer.line(presentKeysCode(value, captured, { skip: key => stateTest(fields, key), declare: local => code`${local}${writer.state.notation.read}` }));
 }
 
 /**
@@ -307,8 +307,8 @@ function fastKeyTest(writer: FunctionWriter, { check, value, captured, reads }: 
   const state = (name: Code): Code => stateTest(fields, name);
   const named = new Set(check.properties.map(property => property.key));
   const capturedKeys = new Set(captured.map(([name]) => name));
-  // A key counts when its value is not `undefined`; a key nothing else reads is read on its own.
-  const counted = (read: Code): Code => (count === undefined ? code` ${read};` : code` if (${read} !== undefined) ${count}++;`);
+  // A key counts when its value is not `undefined`; when not counting, bare keys need no dead read.
+  const counted = (read: Code): Code => (count === undefined ? code`` : code` if (${read} !== undefined) ${count}++;`);
   const cases = captured.filter(([name]) => additional === undefined || named.has(name)).map(([name, local]) => code`case ${literalCode(name)}: ${local} = ${value}[${literalCode(name)}];${count === undefined ? code`` : code` if (${local} !== undefined) ${count}++;`} break;`);
   const bare = [...named].filter(name => !capturedKeys.has(name));
   // A required or dependent key that `properties` does not name is still additional: `default` captures it.

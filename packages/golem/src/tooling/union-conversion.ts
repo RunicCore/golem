@@ -79,20 +79,26 @@ export const PRESENT_KEY = localCode('key');
 export function presentKeysCode(
   object: Code,
   captures: readonly (readonly [key: string, local: Code])[],
-  options: { readonly declare?: (local: Code) => Code; readonly otherwise?: Code; readonly skip?: Code } = {},
+  options: { readonly declare?: (local: Code) => Code; readonly otherwise?: Code; readonly skip?: (key: Code) => Code } = {},
 ): Code {
   const { declare = (local: Code) => local, otherwise, skip } = options;
   if (captures.length === 0) return code``;
-  if (captures.length <= 4 && otherwise === undefined && skip === undefined) {
+  if (captures.length <= 4 && otherwise === undefined) {
     return code`const ${join(
-      captures.map(([key, local]) => code`${declare(local)} = ${presentValueCode(object, literal(key), code`${object}[${literal(key)}]`)}`),
+      captures.map(([key, local]) => {
+        const keyLiteral = literal(key);
+        const valueExpr = skip === undefined
+          ? presentValueCode(object, keyLiteral, code`${object}[${keyLiteral}]`)
+          : code`!(${skip(keyLiteral)}) && ${ownEnumerableCode(object, keyLiteral)} ? ${object}[${keyLiteral}] : undefined`;
+        return code`${declare(local)} = ${valueExpr}`;
+      }),
       code`, `,
     )};`;
   }
   const cases = join(captures.map(([key, local]) => code`case ${literal(key)}: ${local} = ${object}[${literal(key)}]; break;`), code` `);
   const other = otherwise === undefined ? code`` : code` default: ${otherwise}`;
   const pass = code`switch (${PRESENT_KEY}) { ${cases}${other} }`;
-  return code`let ${join(captures.map(([, local]) => declare(local)), code`, `)}; for (const ${PRESENT_KEY} of Object.keys(${object})) ${skip === undefined ? pass : code`{ if (${skip}) continue; ${pass} }`}`;
+  return code`let ${join(captures.map(([, local]) => declare(local)), code`, `)}; for (const ${PRESENT_KEY} of Object.keys(${object})) ${skip === undefined ? pass : code`{ if (${skip(PRESENT_KEY)}) continue; ${pass} }`}`;
 }
 
 /**
@@ -200,10 +206,18 @@ function unknownTagError(property: string, shown: Code, encode: boolean): Code {
 }
 
 /** One dispatched variant: its tag values, optional model class and conversion. */
+/** Minimal structural view of `ModelBases` for compile-time subclass guard pruning without importing `composition.ts`. */
+export interface VariantModelBases {
+  basesOf(id: string): readonly string[];
+  readonly complete?: boolean;
+}
+
 interface DispatchBranch {
   readonly values: readonly DiscriminatorValue[];
   /** Instances of this class select the branch before any tag test. */
   readonly className?: Code;
+  /** Model identifier for compile-time subclass checks against `modelBases`. */
+  readonly modelId?: string;
   readonly convert: Code;
   /**
    * JSON output only: whether `convert` writes the tag property from the value (`true`) or not at all (`false`); undefined when unknown.
@@ -233,6 +247,10 @@ export interface DispatchOptions {
   readonly fallback?: Code;
   /** The class of the instances `fallback` converts. An instance of it is no instance of a branch class it extends. */
   readonly fallbackClass?: Code;
+  /** Model identifier of `fallbackClass` for compile-time subclass checks against `modelBases`. */
+  readonly fallbackModelId?: string;
+  /** Declared inheritance hierarchy, used to prune impossible sibling subclass guards when `complete` is true. */
+  readonly modelBases?: VariantModelBases;
   /**
    * The caller's promise that the branches, `rest` and `fallback` read nothing of the function around the dispatch except
    * `expression`, so the file can hold the dispatch as a function of its own (see `selectedDispatch`).
@@ -298,12 +316,49 @@ const PICK_REJECTED = -2;
 export interface VariantPick {
   readonly property: string;
   readonly direction: 'decode' | 'encode';
-  readonly branches: readonly Pick<DispatchBranch, 'values' | 'className'>[];
+  readonly branches: readonly Pick<DispatchBranch, 'values' | 'className' | 'modelId'>[];
   /** The union has variants outside the tag table, which take a value that is no object (`DispatchOptions.rest`). */
   readonly hasRest: boolean;
   readonly restIsInstance: boolean;
   /** The declared default and the class of its instances (`DispatchOptions.fallback`); undefined when an object of an unknown tag is rejected. */
-  readonly fallback: { readonly className: Code | undefined } | undefined;
+  readonly fallback: { readonly className: Code | undefined; readonly modelId?: string } | undefined;
+  /** Declared inheritance hierarchy, used to prune impossible sibling subclass guards when `complete` is true. */
+  readonly modelBases?: VariantModelBases;
+}
+
+function extendsModel(otherId: string, selfId: string, bases: VariantModelBases): boolean {
+  const seen = new Set<string>();
+  const pending = [...bases.basesOf(otherId)];
+  for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+    if (id === selfId) return true;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    pending.push(...bases.basesOf(id));
+  }
+  return false;
+}
+
+function subclassGuards(
+  input: Code,
+  self: Code,
+  selfId: string | undefined,
+  classes: readonly { readonly className: Code; readonly modelId: string | undefined }[],
+  modelBases: VariantModelBases | undefined,
+): Code[] {
+  return classes
+    .filter((other) => {
+      if (sameCode(other.className, self)) return false;
+      if (modelBases?.complete === true && selfId !== undefined && other.modelId !== undefined) {
+        return extendsModel(other.modelId, selfId, modelBases);
+      }
+      return true;
+    })
+    .map((other) => {
+      if (modelBases?.complete === true && selfId !== undefined && other.modelId !== undefined) {
+        return code` && !((${input} as object) instanceof ${other.className})`;
+      }
+      return code` && !((${input} as object) instanceof ${other.className} && ${other.className}.prototype instanceof ${self})`;
+    });
 }
 
 /**
@@ -313,11 +368,14 @@ export interface VariantPick {
  * strip leaves the value to the codec. One pick stands for every writer of the union and for strip, so the class guards and the
  * tag tests exist once. Its id comes from its text, so the files of two TypeScript versions agree.
  */
-export function variantPick({ property, direction, branches, hasRest, restIsInstance, fallback }: VariantPick): Code {
+export function variantPick({ property, direction, branches, hasRest, restIsInstance, fallback, modelBases }: VariantPick): Code {
   const encode = direction === 'encode';
   const input = localCode('value');
   const tag = localCode('tag');
-  const classes = [...branches.flatMap((branch) => branch.className ? [branch.className] : []), ...(fallback?.className ? [fallback.className] : [])];
+  const classes = [
+    ...branches.flatMap((branch) => branch.className ? [{ className: branch.className, modelId: branch.modelId }] : []),
+    ...(fallback?.className ? [{ className: fallback.className, modelId: fallback.modelId }] : []),
+  ];
   const statements: Code[] = [
     encode && !hasRest
       ? code`if (!(${objectValueExpression(input)})) return ${input} == null ? ${literal(PICK_NOT_OBJECT)} : ${literal(PICK_REJECTED)};`
@@ -327,8 +385,7 @@ export function variantPick({ property, direction, branches, hasRest, restIsInst
   branches.forEach((branch, index) => {
     const self = branch.className;
     if (!self) return;
-    const subclasses = classes.filter((other) => !sameCode(other, self))
-      .map((other) => code` && !((${input} as object) instanceof ${other} && ${other}.prototype instanceof ${self})`);
+    const subclasses = subclassGuards(input, self, branch.modelId, classes, modelBases);
     statements.push(code`if ((${input} as object) instanceof ${self}${join(subclasses)}) return ${tag} === undefined || ${discriminatorMatch(tag, branch.values)} ? ${literal(index)} : ${literal(PICK_REJECTED)};`);
   });
   branches.forEach((branch, index) => statements.push(code`if (${discriminatorMatch(tag, branch.values)}) return ${literal(index)};`));
@@ -383,7 +440,8 @@ function selectedDispatch(options: DispatchOptions): Code | undefined {
     branches,
     hasRest: options.rest !== undefined,
     restIsInstance: options.restIsInstance === true,
-    fallback: fallback === undefined ? undefined : { className: fallbackClass },
+    fallback: fallback === undefined ? undefined : { className: fallbackClass, modelId: options.fallbackModelId },
+    modelBases: options.modelBases,
   });
   const slot = options.standalone ? onlyInputSlot(value) : undefined;
   if (slot) {
@@ -439,13 +497,15 @@ function inlineDispatch(options: DispatchOptions): Code {
   const outside = rest ?? (encode ? code`${value} == null ? ${options.nullish === undefined ? value : options.nullish} : ${reject}` : value);
   let converted = code`(${objectValueExpression(expression, options.restIsInstance)} ? ${chain} : ${outside})`;
   // The default's class counts as a subclass candidate too: an instance of it is the default, not the branch it extends.
-  const classes = [...branches.flatMap((branch) => branch.className ? [branch.className] : []), ...(fallback && fallbackClass ? [fallbackClass] : [])];
+  const classes = [
+    ...branches.flatMap((branch) => branch.className ? [{ className: branch.className, modelId: branch.modelId }] : []),
+    ...(fallback && fallbackClass ? [{ className: fallbackClass, modelId: options.fallbackModelId }] : []),
+  ];
   for (let index = branches.length - 1; index >= 0; index--) {
     const branch = branches[index];
     if (!branch.className) continue;
     const self = branch.className;
-    const subclasses = classes.filter((other) => !sameCode(other, self))
-      .map((other) => code` && !((${value} as object) instanceof ${other} && ${other}.prototype instanceof ${self})`);
+    const subclasses = subclassGuards(value, self, branch.modelId, classes, options.modelBases);
     const guard = code`(${value} as object) instanceof ${self}${join(subclasses)}`;
     const ownTag = code`(${tag} === undefined ? ${literal(branch.values[0])} : ${tag})`;
     const accepted = code`${tag} === undefined || ${discriminatorMatch(tag, branch.values)}`;

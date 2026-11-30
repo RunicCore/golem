@@ -24,9 +24,12 @@ import {
 } from '@exprtlabs/golem/internal/validation-plan';
 import { compileDescriptors } from '@exprtlabs/golem/internal/validator-compiler';
 import type { Validator } from '@exprtlabs/golem/validation';
+import { build as esbuild } from 'esbuild';
+import { generate as generateOpenApi } from '@exprtlabs/golem-openapi-ts/generator';
 import { generate } from '#model/generator';
 import { MAX_CONTROL_SPREAD, parseRunArguments } from '../scripts/benchmark/run.js';
 
+import { writeGeneratedArtifacts } from './fixture-project.js';
 import { createModelProject } from './model-project.js';
 import { compileValidatorModule } from './support/compiled-validators.js';
 import { workspace } from './support/process.js';
@@ -403,4 +406,163 @@ test('8. Direct IR delegates array/object constraints on union and reference des
 
   assert.ok(fns[minPropsNode.codecId]({ x: {} }, true).length > 0, 'expected { x: {} } to be rejected by MinProperties<1>');
   assert.deepEqual(fns[minPropsNode.codecId]({ x: { a: 'x' } }, true), []);
+});
+
+test('9. Streaming stringify* skips intermediate wire allocation without wireOnlyJsonSchema and toWireFormat*Core avoids spread allocations', () => {
+  const customSerde = {
+    id: 'test:custom-raw',
+    wireDescriptor: { kind: 'unknown' as const },
+  };
+  const eventDescriptor: ModelTypeDescriptor = {
+    kind: 'object',
+    properties: {
+      id: { kind: 'string' },
+      payload: { kind: 'number', serde: customSerde },
+      note: { kind: 'string' },
+    },
+    required: ['id', 'payload'],
+    additionalProperties: false,
+  };
+  const graph = createSchemaGraph();
+  internDescriptors(graph, [{ name: 'Event', descriptor: eventDescriptor, validation: true }]);
+  graph.seal();
+  const node = graph.nodeFor(eventDescriptor, 'Event');
+  assert.ok(node);
+  assert.equal(node.wireOnlyJsonSchema, undefined);
+
+  const source = render(emitCodecRuntimeCode(graph, {
+    validationLevel: true,
+    validatorName: (id) => identifier(`v_${id.replace(/[^A-Za-z0-9_]/g, '_')}`),
+    modelBases: { basesOf: () => [] },
+    registerCodecs: false,
+  }));
+
+  const stringifyMatch = /export function stringifyEvent\([\s\S]*?\n\}/.exec(source);
+  assert.ok(stringifyMatch, 'expected exported stringifyEvent');
+  assert.equal(stringifyMatch[0].includes('const wire ='), false, 'stringify* must not allocate intermediate wire object without wireOnlyJsonSchema');
+  assert.match(stringifyMatch[0], /return stringifyEventCore\(value as never\);/);
+
+  const toWireCoreMatch = /function toWireFormatEventCore\([\s\S]*?\n\}/.exec(source);
+  assert.ok(toWireCoreMatch, 'expected toWireFormatEventCore');
+  assert.equal(toWireCoreMatch[0].includes('...('), false, 'toWireFormat*Core must not use spread throwaway objects for optional fields');
+  assert.match(toWireCoreMatch[0], /wire\["note"\] =/);
+});
+
+test('10. Full validator parity: no double Array.isArray, no literal .some closure, hoisted formatTest', async () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      tags: { type: 'array', items: { type: 'string' }, minItems: 1 },
+      status: { enum: ['open', 'closed', 'pending'] },
+      createdAt: { type: 'string', format: 'date-time' },
+    },
+    required: ['tags', 'status', 'createdAt'],
+    additionalProperties: false,
+  };
+  const mod = await compileValidatorModule({ roots: { item: schema } });
+  const validate = mod.byRoot.item;
+
+  assert.equal(mod.source.includes('.some(item => jsonEqual'), false, 'full validator must not allocate .some closure for primitive enums');
+  assert.equal(mod.source.includes('checkFormat('), false, 'full validator must hoist formatTest instead of calling checkFormat');
+  assert.match(mod.source, /formatTest\("date-time"\)/);
+  assert.equal(/if \(!Array\.isArray\([^\n]*\)\)[\s\S]{0,200}?\}\s*\n\s*if \(Array\.isArray\(/.test(mod.source), false, 'full validator must not emit duplicate Array.isArray guard');
+
+  assert.deepEqual(validate({ tags: ['a'], status: 'open', createdAt: '2026-01-01T00:00:00Z' }, true), []);
+  const bad = validate({ tags: 'not-array', status: 'bad', createdAt: 'not-a-date' }, true);
+  assert.deepEqual(
+    bad.map(i => ({ path: i.path, code: i.code })),
+    [
+      { path: ['tags'], code: 'type' },
+      { path: ['status'], code: 'literal' },
+      { path: ['createdAt'], code: 'format' },
+    ],
+  );
+});
+
+test('11. Open small object validator (<= 4 fields) uses inline propertyIsEnumerable without Object.keys even with instanceFields', async () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      id: { type: 'string' },
+      count: { type: 'number' },
+    },
+    required: ['id'],
+  };
+  const mod = await compileValidatorModule({ roots: { openSmall: schema } });
+  const validate = mod.byRoot.openSmall;
+
+  assert.match(mod.source, /propertyIsEnumerable/);
+  assert.equal(mod.source.includes('Object.keys('), false, 'open small object validator must not allocate Object.keys array');
+  assert.deepEqual(validate({ id: 'abc', count: 3, extra: true }, true), []);
+  assert.deepEqual(
+    validate({ count: 'nope' }, true).map(i => ({ path: i.path, code: i.code })),
+    [
+      { path: ['id'], code: 'required' },
+      { path: ['count'], code: 'type' },
+    ],
+  );
+});
+
+test('12. Standalone SDK split runtime: validator imports ../runtime/validation.js and esbuild bundle excludes ClientRuntime and fetch', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), `golem-sdk-split-${tempCounter++}-`));
+  try {
+    const specPath = path.join(dir, 'pet.yaml');
+    writeFileSync(specPath, `openapi: 3.1.0
+info:
+  title: Pet API
+  version: 1.0.0
+paths:
+  /pets:
+    post:
+      operationId: createPet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
+`);
+    const outDir = path.join(dir, 'sdk');
+    const generated = await generateOpenApi({
+      input: specPath,
+      output: outDir,
+      name: 'PetClient',
+      mode: 'standalone',
+      profile: { validation: true },
+    });
+    writeGeneratedArtifacts(generated.artifacts);
+    const validatorArtifact = generated.artifacts.find(a => a.path.includes('validators/') && a.path.endsWith('.generated.ts'));
+    assert.ok(validatorArtifact, 'expected a generated validator file');
+    assert.match(validatorArtifact.content, /\.\.\/runtime\/validation\.js/);
+    assert.equal(validatorArtifact.content.includes('../runtime/runtime.js'), false, 'validator must import slim validation.js facade, not monolithic runtime.js');
+
+    const bundled = await esbuild({
+      entryPoints: [path.resolve(outDir, validatorArtifact.path)],
+      bundle: true,
+      format: 'esm',
+      platform: 'neutral',
+      write: false,
+    });
+    const bundleText = bundled.outputFiles[0].text;
+    assert.equal(bundleText.includes('ClientRuntime'), false, 'validator bundle must not pull in ClientRuntime');
+    assert.equal(/\bfetch\(/.test(bundleText), false, 'validator bundle must not pull in fetch');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

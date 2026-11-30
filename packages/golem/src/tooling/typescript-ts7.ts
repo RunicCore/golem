@@ -555,6 +555,15 @@ class CompatChecker implements TypeChecker {
   private readonly typeStrings = new Memo<SyncType, Map<string, string>>();
   private readonly assignable = new Memo<SyncType, Memo<SyncType, boolean>>();
   private readonly arrayTypes = new Memo<SyncType, boolean>();
+  private readonly propertiesOfType = new Memo<SyncType, readonly CompatSymbol[]>();
+  private readonly propertyOfType = new Memo<SyncType, Map<string, CompatSymbol | undefined>>();
+  private readonly typeArguments = new Memo<SyncType, readonly CompatType[]>();
+  private readonly baseTypes = new Memo<SyncType, readonly CompatType[]>();
+  private readonly baseConstraint = new Memo<SyncType, CompatType | undefined>();
+  private readonly declaredType = new Memo<SyncSymbol, CompatType>();
+  private readonly exportsOfModule = new Memo<SyncSymbol, readonly CompatSymbol[]>();
+  private readonly tupleTypes = new Memo<SyncType, boolean>();
+  private readonly indexInfos = new Memo<SyncType, readonly { readonly keyType: CompatType; readonly valueType: CompatType }[]>();
   private readonly intrinsics = new Map<string, CompatType>();
 
   public constructor(
@@ -609,12 +618,18 @@ class CompatChecker implements TypeChecker {
   }
 
   getPropertiesOfType(type: CompatType): readonly CompatSymbol[] {
-    return this.inner.getPropertiesOfType(unwrapType(type)).map((symbol) => wrapSymbol(symbol, this));
+    const inner = unwrapType(type);
+    return this.propertiesOfType.get(inner, () => this.inner.getPropertiesOfType(inner).map((symbol) => wrapSymbol(symbol, this)));
   }
 
   getPropertyOfType(type: CompatType, name: string): CompatSymbol | undefined {
-    const symbol = this.inner.getPropertyOfType(unwrapType(type), name);
-    return symbol ? wrapSymbol(symbol, this) : undefined;
+    const inner = unwrapType(type);
+    const byName = this.propertyOfType.get(inner, () => new Map());
+    if (byName.has(name)) return byName.get(name);
+    const symbol = this.inner.getPropertyOfType(inner, name);
+    const wrapped = symbol ? wrapSymbol(symbol, this) : undefined;
+    byName.set(name, wrapped);
+    return wrapped;
   }
 
   getSignaturesOfType(type: CompatType, kind: SignatureKind): readonly CompatSignature[] {
@@ -629,7 +644,7 @@ class CompatChecker implements TypeChecker {
   getTypeArguments(type: CompatType): readonly CompatType[] {
     const inner = unwrapType(type);
     if (!inner.isTypeReference()) return [];
-    return this.inner.getTypeArguments(inner).map((argument) => wrapType(argument, this));
+    return this.typeArguments.get(inner, () => this.inner.getTypeArguments(inner).map((argument) => wrapType(argument, this)));
   }
 
   isTypeAssignableTo(source: CompatType, target: CompatType): boolean {
@@ -648,7 +663,8 @@ class CompatChecker implements TypeChecker {
   }
 
   isTupleType(type: CompatType): boolean {
-    return this.inner.isTupleType(unwrapType(type));
+    const inner = unwrapType(type);
+    return this.tupleTypes.get(inner, () => this.inner.isTupleType(inner));
   }
 
   typeToString(type: CompatType, enclosingDeclaration?: Node, flags?: number): string {
@@ -689,7 +705,8 @@ class CompatChecker implements TypeChecker {
   }
 
   getExportsOfModule(symbol: CompatSymbol): readonly CompatSymbol[] {
-    return this.inner.getExportsOfModule(unwrapSymbol(symbol)).map((item) => wrapSymbol(item, this));
+    const inner = unwrapSymbol(symbol);
+    return this.exportsOfModule.get(inner, () => this.inner.getExportsOfModule(inner).map((item) => wrapSymbol(item, this)));
   }
 
   tryGetMemberInModuleExports(name: string, moduleSymbol: CompatSymbol): CompatSymbol | undefined {
@@ -702,32 +719,37 @@ class CompatChecker implements TypeChecker {
   }
 
   getIndexTypeOfType(type: CompatType, kind: IndexKind): CompatType | undefined {
-    const infos = this.inner.getIndexInfosOfType(unwrapType(type));
-    const key = unwrapType(kind === IndexKind.String ? this.getStringType() : this.getNumberType());
-    const match = infos.find((info) => this.inner.isTypeAssignableTo(key, info.keyType) || this.inner.isTypeAssignableTo(info.keyType, key));
-    return match ? wrapType(match.valueType, this) : undefined;
+    const infos = this.getIndexInfosOfType(type);
+    const key = kind === IndexKind.String ? this.getStringType() : this.getNumberType();
+    const match = infos.find((info) => this.isTypeAssignableTo(key, info.keyType) || this.isTypeAssignableTo(info.keyType, key));
+    return match?.valueType;
   }
 
   getIndexInfosOfType(type: CompatType): readonly { readonly keyType: CompatType; readonly valueType: CompatType }[] {
-    return this.inner.getIndexInfosOfType(unwrapType(type)).map((info) => ({
+    const inner = unwrapType(type);
+    return this.indexInfos.get(inner, () => this.inner.getIndexInfosOfType(inner).map((info) => ({
       keyType: wrapType(info.keyType, this),
       valueType: wrapType(info.valueType, this),
-    }));
+    })));
   }
 
   getBaseTypes(type: CompatType): readonly CompatType[] {
     const inner = unwrapType(type);
     if (!inner.isClassOrInterface()) return [];
-    return this.inner.getBaseTypes(inner).map((base) => wrapType(base, this));
+    return this.baseTypes.get(inner, () => this.inner.getBaseTypes(inner).map((base) => wrapType(base, this)));
   }
 
   getBaseConstraintOfType(type: CompatType): CompatType | undefined {
-    const constraint = this.inner.getBaseConstraintOfType(unwrapType(type));
-    return constraint && wrapType(constraint, this);
+    const inner = unwrapType(type);
+    return this.baseConstraint.get(inner, () => {
+      const constraint = this.inner.getBaseConstraintOfType(inner);
+      return constraint && wrapType(constraint, this);
+    });
   }
 
   getDeclaredTypeOfSymbol(symbol: CompatSymbol): CompatType {
-    return wrapType(this.inner.getDeclaredTypeOfSymbol(unwrapSymbol(symbol)), this);
+    const inner = unwrapSymbol(symbol);
+    return this.declaredType.get(inner, () => wrapType(this.inner.getDeclaredTypeOfSymbol(inner), this));
   }
 
   getConstantValue(node: Node): string | number | undefined {

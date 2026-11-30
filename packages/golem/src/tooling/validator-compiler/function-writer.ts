@@ -1,6 +1,6 @@
 import { assertNever } from '../../assert-never.js';
 import { code, identifier as identifierCode, join, joinIndented, literal as literalCode, mentions, type Code, type IndentedLine } from '../code.js';
-import type { IrArray, IrCheck, IrClass, IrDiscriminator, IrFunction, IrInstance, IrNumber, IrObject, IrPatternProperty, IrSchema, IrString, IrType, IrTypeName, IrUnion, IrValidation } from './ir.js';
+import type { IrArray, IrCheck, IrClass, IrDiscriminator, IrFunction, IrInstance, IrNumber, IrObject, IrPatternProperty, IrSchema, IrString, IrTypeName, IrUnion, IrValidation } from './ir.js';
 import { rt, runtimeFunctionCode } from '../rt.js';
 import { VALUE, PATH, NEWLINE, COMMA, ISSUES, ALL, SANITY, INHERITED, EVALUATION, type CalleeSlot, type CallArguments } from './function-names.js';
 import { isTuple, keepsFormat } from './call-graph.js';
@@ -251,19 +251,57 @@ export class FunctionWriter {
     else if (schema.kind === 'checks') this.checks(schema.checks, value);
   }
 
+  private checkGuardTypes(check: IrCheck): readonly IrTypeName[] | undefined {
+    switch (check.kind) {
+      case 'string': return ['string'];
+      case 'number': return ['number', 'integer'];
+      case 'array': return ['array'];
+      case 'object': return ['object'];
+      case 'type':
+      case 'literal':
+      case 'format':
+      case 'class':
+      case 'instance':
+      case 'validation':
+      case 'call':
+      case 'allOf':
+      case 'union':
+      case 'not':
+      case 'conditional':
+      case 'dependentSchemas':
+      case 'unevaluatedProperties':
+      case 'unevaluatedItems':
+        return undefined;
+      default:
+        return assertNever(check);
+    }
+  }
+
   private checks(checks: readonly IrCheck[], value: Code): void {
     // In a mode that leaves at a failure, the checks after a type check run only on a value of its types.
     let types: readonly IrTypeName[] | undefined;
     for (let position = 0; position < checks.length; position++) {
       const check = checks[position];
-      const next = checks[position + 1];
-      // A value that is not an object has already failed the type check, so the object keywords have nothing to test.
-      if (check.kind === 'type' && check.names.every(name => name === 'object') && next?.kind === 'object') {
-        this.objectOrTypeIssue(check, next, value);
-        position++;
-      } else {
-        this.check(check, value, types);
+      if (check.kind === 'type' && !this.mode.fail.leaves) {
+        let guardedEnd = position + 1;
+        while (guardedEnd < checks.length) {
+          const guardTypes = this.checkGuardTypes(checks[guardedEnd]);
+          if (guardTypes === undefined || !check.names.every(name => guardTypes.includes(name))) break;
+          guardedEnd++;
+        }
+        if (guardedEnd > position + 1) {
+          this.open(code`if (!(${join(check.names.map(name => JSON_TYPES[name].code(value)), code` || `)}))`);
+          this.issue(code`code: 'type', expected: ${literalCode(check.names)}`);
+          this.line(code`} else {`, this.depth - 1);
+          const start = this.lines.length;
+          for (let index = position + 1; index < guardedEnd; index++) this.check(checks[index], value, check.names);
+          if (this.lines.length === start) this.lines.pop();
+          this.close();
+          position = guardedEnd - 1;
+          continue;
+        }
       }
+      this.check(check, value, types);
       if (check.kind === 'type' && this.mode.fail.leaves) types = check.names;
     }
   }
@@ -284,19 +322,18 @@ export class FunctionWriter {
       case 'literal': {
         const values = (): Code => this.state.constant('lit', this.state.notation.literals, code`Object.freeze(/*#__PURE__*/ JSON.parse(${literalCode(JSON.stringify(check.values))}))`, JSON.stringify(check.values));
         const equal = (item: Code): Code => code`${runtime.jsonEqual}(${value}, ${item})`;
+        // `jsonEqual` starts with `===`, and a JSON primitive equals nothing else, so `===` decides for a primitive.
+        // An empty `enum` allows no value.
+        const fails = (): Code => (check.values.length === 0 ? code`true` : join(check.values.map((item, position) => (isPrimitive(item) ? code`${value} !== ${literalCode(item)}` : code`!${equal(code`${values()}[${literalCode(position)}]`)}`)), code` && `));
         return this.leaf({
-          fails: () => (check.values.length === 1 ? code`!${equal(code`${values()}[0]`)}` : code`!${values()}.some(item => ${equal(code`item`)})`),
-          // `jsonEqual` starts with `===`, and a JSON primitive equals nothing else, so `===` decides for a primitive.
-          // An empty `enum` allows no value.
-          fast: () => (check.values.length === 0 ? code`true` : join(check.values.map((item, position) => (isPrimitive(item) ? code`${value} !== ${literalCode(item)}` : code`!${equal(code`${values()}[${literalCode(position)}]`)}`)), code` && `)),
+          fails,
           issue: () => code`code: 'literal', expected: ${values()}`,
         });
       }
       case 'format':
         return this.leaf({
-          fails: () => code`!${runtime.checkFormat}(${literalCode(check.format)}, ${value})`,
           // The format's test, looked up once when the module loads.
-          fast: () => code`!${this.state.constant('format', code``, code`${runtime.formatTest}(${literalCode(check.format)})`, check.format)}(${value})`,
+          fails: () => code`!${this.state.constant('format', code``, code`${runtime.formatTest}(${literalCode(check.format)})`, check.format)}(${value})`,
           issue: code`code: 'format', format: ${literalCode(check.format)}`,
           ...(keepsFormat(check.format) ? {} : { skip: 'costly' as const }),
         });
@@ -547,22 +584,6 @@ export class FunctionWriter {
     this.guarded(code`if (${objectTest(value)})`, ['object'], types, () => this.objectKeywords(check, value), true);
   }
 
-  /** The type check that requires an object, and the object keywords in its `else`: the value is tested once. */
-  private objectOrTypeIssue(type: IrType, check: IrObject, value: Code): void {
-    // A mode that leaves at a failure needs no `else`: the keywords follow the type test.
-    if (this.mode.fail.leaves) {
-      this.failWhen(code`!${objectTest(value)}`);
-      return this.objectKeywords(check, value);
-    }
-    this.open(code`if (!${objectTest(value)})`);
-    this.issue(code`code: 'type', expected: ${literalCode(type.names)}`);
-    this.line(code`} else {`, this.depth - 1);
-    const start = this.lines.length;
-    this.objectKeywords(check, value);
-    // No keyword wrote a line: the `else` is left out.
-    if (this.lines.length === start) this.lines.pop();
-    this.close();
-  }
 
   /** `prepared` is the key test a caller already wrote for this object; without it the mode's key test is written here. */
   private objectKeywords(check: IrObject, value: Code, prepared?: KeyTest): void {
