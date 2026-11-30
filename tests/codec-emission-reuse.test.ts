@@ -9,13 +9,20 @@ import { instantiateRuntime, emitCodecRuntimeText } from './emitted-runtime.js';
 import { compileValidationPlanBinding } from './support/compiled-validators.js';
 import { DATE_FIELD, DATE_SERDE } from './support/date-field.js';
 
-/** A parent that nests a model with a date, so the wire differs from the model and validation is on. */
+if (!DATE_FIELD.serde) throw new Error('DATE_FIELD must define serde');
+/** A custom-id serde field whose wire form still requires post-encode wire-only validation (unlike provably valid built-in Date). */
+const CUSTOM_DATE_FIELD: ModelTypeDescriptor = {
+  ...DATE_FIELD,
+  serde: { ...DATE_FIELD.serde, id: 'test-custom#date' },
+};
+
+/** A parent that nests a model with a custom serde, so the wire differs from the model and requires wire-only validation. */
 function paymentGraph(): ReturnType<typeof createSchemaGraph> {
   const money: ModelTypeDescriptor = {
     kind: 'object',
     properties: {
       currency: { kind: 'string' },
-      at: DATE_FIELD,
+      at: CUSTOM_DATE_FIELD,
       tags: { kind: 'array', item: { kind: 'string' } },
     },
     required: ['currency', 'at', 'tags'],

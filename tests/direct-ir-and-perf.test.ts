@@ -566,3 +566,226 @@ paths:
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('13. Closed-object fast validator (is*): zero Object.keys, uses for..in + closedRequiredKeys/closedKeysMask, exact parity with validate* and 1 getter read per field', async () => {
+  const allReqSchema = {
+    type: 'object',
+    properties: {
+      a: { type: 'string' },
+      b: { type: 'number' },
+    },
+    required: ['a', 'b'],
+    additionalProperties: false,
+  };
+  const withOptSchema = {
+    type: 'object',
+    properties: {
+      a: { type: 'string' },
+      b: { type: 'number' },
+      c: { type: 'boolean' },
+    },
+    required: ['a'],
+    additionalProperties: false,
+  };
+  const mod = await compileValidatorModule({
+    roots: { allReq: allReqSchema, withOpt: withOptSchema },
+    fastPath: true,
+  });
+
+  // Extract the fast check functions referenced by `export const is_allReq` / `is_withOpt` and verify zero Object.keys and expected runtime helpers.
+  const fastFnNames = [...mod.source.matchAll(/^export const is_(?:allReq|withOpt)\b[^=]*=\s*(\w+);/gm)].map(m => m[1]);
+  assert.equal(fastFnNames.length, 2, 'expected two fast check exports');
+  for (const fnName of fastFnNames) {
+    const fnMatch = new RegExp(`^function ${fnName}\\([\\s\\S]*?\\n\\}`, 'm').exec(mod.source);
+    assert.ok(fnMatch, `expected fast check function ${fnName}`);
+    const fnSrc = fnMatch[0];
+    assert.equal(fnSrc.includes('Object.keys('), false, `fast check must not call Object.keys:\n${fnSrc}`);
+    assert.match(fnSrc, /for \(const \w+ in /);
+  }
+  assert.match(mod.source, /closedRequiredKeys\(/);
+  assert.match(mod.source, /closedKeysMask\(/);
+
+  const fieldsSym = Symbol.for('@exprtlabs/golem:modelFields');
+
+  // Build representative instances: plain, IModel-like with program state, Object.create(null), inherited enumerable, non-enumerable, undefined extra.
+  class ModelWithState {
+    a = 'hi';
+    b = 42;
+    _internalState = 'ignored';
+  }
+  Object.defineProperty(ModelWithState.prototype, fieldsSym, { value: Object.freeze(['a', 'b']) });
+
+  class ModelWithDeclaredExtra {
+    a = 'hi';
+    b = 42;
+    extra = 'forbidden';
+  }
+  Object.defineProperty(ModelWithDeclaredExtra.prototype, fieldsSym, { value: Object.freeze(['a', 'b', 'extra']) });
+
+  const nullProtoValid = Object.assign(Object.create(null) as Record<string, unknown>, { a: 'ok', b: 1 });
+  const nullProtoExtra = Object.assign(Object.create(null) as Record<string, unknown>, { a: 'ok', b: 1, z: 9 });
+
+  const inheritedProto = { inherited: 'from-proto' };
+  const inheritedObj = Object.create(inheritedProto) as Record<string, unknown>;
+  inheritedObj.a = 'ok';
+  inheritedObj.b = 7;
+
+  const nonEnumObj: Record<string, unknown> = { a: 'ok', b: 7 };
+  Object.defineProperty(nonEnumObj, 'hidden', { value: 'secret', enumerable: false });
+
+  const samples: readonly unknown[] = [
+    { a: 'ok', b: 1 },
+    { a: 'ok', b: 1, c: true },
+    { a: 'ok' },
+    { a: 'ok', b: 'wrong' },
+    { a: 'ok', b: 1, extra: 'bad' },
+    { a: 'ok', b: 1, extra: undefined },
+    { a: 'ok', b: undefined },
+    { b: 1 },
+    {},
+    null,
+    [],
+    new ModelWithState(),
+    new ModelWithDeclaredExtra(),
+    nullProtoValid,
+    nullProtoExtra,
+    inheritedObj,
+    nonEnumObj,
+  ];
+
+  for (const root of ['allReq', 'withOpt'] as const) {
+    const validate = mod.byRoot[root];
+    const fast = mod.fastByRoot[root];
+    for (const sample of samples) {
+      assert.equal(
+        fast(sample),
+        validate(sample, false).length === 0,
+        `fast(${root}) disagreed with validate(${root}) on ${JSON.stringify(sample)}`,
+      );
+    }
+  }
+
+  // Verify 1 getter read per declared field on valid objects for both all-required and optional closed schemas.
+  let aReads = 0;
+  let bReads = 0;
+  const allReqGetters = {
+    get a() { aReads++; return 'ok'; },
+    get b() { bReads++; return 10; },
+  };
+  assert.equal(mod.fastByRoot.allReq(allReqGetters), true);
+  assert.equal(aReads, 1);
+  assert.equal(bReads, 1);
+
+  let oaReads = 0;
+  let obReads = 0;
+  let ocReads = 0;
+  const optGetters = {
+    get a() { oaReads++; return 'ok'; },
+    get b() { obReads++; return 20; },
+    get c() { ocReads++; return false; },
+  };
+  assert.equal(mod.fastByRoot.withOpt(optGetters), true);
+  assert.equal(oaReads, 1);
+  assert.equal(obReads, 1);
+  assert.equal(ocReads, 1);
+});
+
+test('14. Identity IObject parse(text) returns validated parseJson tree directly without fill*, while fromWireFormat detaches', (t: TestContext) => {
+  const { root, sourceRoot } = createModelProject(t, {
+    prefix: 'golem-identity-parse-',
+    name: 'identity-parse',
+    linkWorkspaceNodeModules: true,
+  });
+  fs.writeFileSync(
+    path.join(sourceRoot, 'item.model.ts'),
+    `import type { IObject } from '@exprtlabs/golem/model';
+export type TItem = IObject<{ id: string; count: number; tags: string[] }>;
+`,
+  );
+  const result = generate({ root, profile: { validation: true } });
+  const companion = result.artifacts.find(a => a.path.endsWith('item.model.generated.ts'));
+  assert.ok(companion, 'expected generated companion');
+
+  const parseMatch = /export function parseTItem\([\s\S]*?\n\}/.exec(companion.content);
+  assert.ok(parseMatch, 'expected exported parseTItem');
+  const parseSrc = parseMatch[0];
+  assert.match(parseSrc, /if \(validates\) \{[\s\S]*?return wire as TItemFields;\s*\}/);
+  assert.equal(parseSrc.includes('fillTItem'), false, 'identity parseTItem must not call fillTItem');
+
+  const fromWireMatch = /export function fromWireFormatTItem\([\s\S]*?\n\}/.exec(companion.content);
+  assert.ok(fromWireMatch, 'expected exported fromWireFormatTItem');
+  assert.match(fromWireMatch[0], /decodeCheckedInput\(convertFromWireTItem, wire, options\)/);
+});
+
+test('15. Date-only models stream directly through stringify*Core with zero wire allocation or __golemAssertWireOnly_*, while constrained custom TSerde keeps wire validation', (t: TestContext) => {
+  const { root, sourceRoot } = createModelProject(t, {
+    prefix: 'golem-builtin-stream-',
+    name: 'builtin-stream',
+    linkWorkspaceNodeModules: true,
+  });
+  fs.writeFileSync(
+    path.join(sourceRoot, 'code-serde.ts'),
+    `import type { MinLength } from '@exprtlabs/golem/tags';
+
+export function serCode(v: number): string & MinLength<4> {
+  return String(v) as string & MinLength<4>;
+}
+export function deserCode(v: string & MinLength<4>): number {
+  return Number(v);
+}
+`,
+  );
+  fs.writeFileSync(
+    path.join(sourceRoot, 'events.model.ts'),
+    `import type { IObject } from '@exprtlabs/golem/model';
+import type { TSerde } from '@exprtlabs/golem/tags';
+import { deserCode, serCode } from './code-serde.js';
+
+export type TDateOnly = IObject<{ id: string; at: Date }>;
+export type TCustomWire = IObject<{ id: string; code: number & TSerde<typeof serCode, typeof deserCode> }>;
+`,
+  );
+  const result = generate({ root, profile: { validation: true } });
+  const companion = result.artifacts.find(a => a.path.endsWith('events.model.generated.ts'));
+  assert.ok(companion, 'expected generated companion');
+
+  const dateStringify = /export function stringifyTDateOnly\([\s\S]*?\n\}/.exec(companion.content);
+  assert.ok(dateStringify, 'expected exported stringifyTDateOnly');
+  assert.equal(dateStringify[0].includes('const wire ='), false, 'Date-only stringify must not allocate intermediate wire object');
+  assert.match(dateStringify[0], /return stringifyTDateOnlyCore\(value as never\);/);
+  assert.equal(companion.content.includes('__golemAssertWireOnly_TDateOnly'), false, 'Date-only model must not emit __golemAssertWireOnly_TDateOnly');
+
+  const customStringify = /export function stringifyTCustomWire\([\s\S]*?\n\}/.exec(companion.content);
+  assert.ok(customStringify, 'expected exported stringifyTCustomWire');
+  assert.match(customStringify[0], /const wire =/);
+  assert.match(customStringify[0], /__golemAssertWireOnly_TCustomWire\(wire, options\);/);
+});
+
+test('16. Nested plain IObjects emit 1-line decode* and const init* = decode* with zero Object.keys IIFE', (t: TestContext) => {
+  const { root, sourceRoot } = createModelProject(t, {
+    prefix: 'golem-identity-iobject-',
+    name: 'identity-iobject',
+    linkWorkspaceNodeModules: true,
+  });
+  fs.writeFileSync(
+    path.join(sourceRoot, 'nested.model.ts'),
+    `import type { IObject } from '@exprtlabs/golem/model';
+export type TLeaf = IObject<{ name: string; count: number }>;
+export type TParent = IObject<{ leaf: TLeaf; items: TLeaf[] }>;
+`,
+  );
+  const result = generate({ root, profile: { validation: true } });
+  const companion = result.artifacts.find(a => a.path.endsWith('nested.model.generated.ts'));
+  assert.ok(companion, 'expected generated companion');
+
+  const decodeLeaf = /function decodeTLeaf\([^\n]*\n?/.exec(companion.content);
+  assert.ok(decodeLeaf, 'expected decodeTLeaf');
+  assert.match(decodeLeaf[0], /^function decodeTLeaf\(value: unknown\): TLeafFields \{ const data = requireModelObject\(value, "TLeaf"\); return \(data\) as TLeafFields; \}/);
+  assert.match(companion.content, /const initTLeaf = decodeTLeaf;/);
+
+  const decodeParent = /function decodeTParent\([^\n]*\n?/.exec(companion.content);
+  assert.ok(decodeParent, 'expected decodeTParent');
+  assert.match(decodeParent[0], /^function decodeTParent\(value: unknown\): TParentFields \{ const data = requireModelObject\(value, "TParent"\); return \(data\) as TParentFields; \}/);
+  assert.equal(decodeParent[0].includes('Object.keys'), false, 'decodeTParent must not contain Object.keys IIFE');
+  assert.match(companion.content, /const initTParent = decodeTParent;/);
+});

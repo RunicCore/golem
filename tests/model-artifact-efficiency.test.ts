@@ -266,7 +266,7 @@ test('converted model fields call their converter without a per-field closure', 
   writeModelSources(project.sourceRoot, {
     'wallet.model.ts': [
       "import { model, type IModel, type IObject } from '@exprtlabs/golem/model';",
-      'export type TMoney = IObject<{ amount: string; currency: string }>;',
+      'export type TMoney = IObject<{ amount: string; currency: string; at: Date }>;',
       'export type TWallet = IModel<{ balance: TMoney; rebate: TMoney | null }>;',
       'export class Wallet extends model<TWallet>() {}',
     ].join('\n'),
@@ -274,7 +274,10 @@ test('converted model fields call their converter without a per-field closure', 
   const spy = await buildAndSpy(project, ['convertModelField']);
   try {
     const { Wallet } = await loadModelClasses(path.join(project.root, 'build/wallet.model.js'), ['Wallet']);
-    const wire = { balance: { amount: '1', currency: 'USD' }, rebate: { amount: '2', currency: 'EUR' } };
+    const wire = {
+      balance: { amount: '1', currency: 'USD', at: '2026-01-01T00:00:00.000Z' },
+      rebate: { amount: '2', currency: 'EUR', at: '2026-01-02T00:00:00.000Z' },
+    };
     // The model's own decode hook is not on the codec's fromWireFormat path; the nested-model decode of generated code (decodeGeneratedModelTrusted) is its only caller.
     // One decode: the converter each field passes, by field.
     const round = () => {
@@ -284,7 +287,7 @@ test('converted model fields call their converter without a per-field closure', 
     };
     const first = round();
     const second = round();
-    assert.deepEqual([...first.keys()].sort(), ['balance', 'rebate']);
+    assert.deepEqual([...first.keys()].sort(), ['at', 'balance', 'rebate']);
     for (const [key, convert] of first) {
       assert.equal(typeof convert, 'function', key);
       assert.strictEqual(second.get(key), convert, `${key} passes one function on every call, not a closure made per call`);
@@ -297,7 +300,7 @@ test('converted model items inside an array call their converter without a per-i
   writeModelSources(project.sourceRoot, {
     'wallet.model.ts': [
       "import { model, type IModel, type IObject } from '@exprtlabs/golem/model';",
-      'export type TMoney = IObject<{ amount: string; currency: string }>;',
+      'export type TMoney = IObject<{ amount: string; currency: string; at: Date }>;',
       'export type TWallet = IModel<{ history: TMoney[] }>;',
       'export class Wallet extends model<TWallet>() {}',
     ].join('\n'),
@@ -305,7 +308,13 @@ test('converted model items inside an array call their converter without a per-i
   const spy = await buildAndSpy(project, ['convertModelField', 'convertModelItems']);
   try {
     const { Wallet } = await loadModelClasses(path.join(project.root, 'build/wallet.model.js'), ['Wallet']);
-    const wire = { history: [{ amount: '1', currency: 'USD' }, { amount: '2', currency: 'EUR' }, { amount: '3', currency: 'GBP' }] };
+    const wire = {
+      history: [
+        { amount: '1', currency: 'USD', at: '2026-01-01T00:00:00.000Z' },
+        { amount: '2', currency: 'EUR', at: '2026-01-02T00:00:00.000Z' },
+        { amount: '3', currency: 'GBP', at: '2026-01-03T00:00:00.000Z' },
+      ],
+    };
     const round = () => {
       spy.calls.length = 0;
       const wallet = decodeGeneratedModelTrusted(Wallet, wire);

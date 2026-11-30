@@ -29,9 +29,18 @@ export function instanceFields(value: object): readonly string[] | undefined {
   return Array.isArray(declared) ? declared as readonly string[] : undefined;
 }
 
+const fieldSetCache = new WeakMap<readonly string[], ReadonlySet<string>>();
+
 /** True when `key` is program state of a value whose own model names are `fields` (`undefined`: the value holds none). The one rule: the generated validators import it. */
 export function isStateKey(fields: readonly string[] | undefined, key: string): boolean {
-  return fields !== undefined && !fields.includes(key);
+  if (fields === undefined) return false;
+  if (fields.length <= 6) return !fields.includes(key);
+  let set = fieldSetCache.get(fields);
+  if (set === undefined) {
+    set = new Set(fields);
+    fieldSetCache.set(fields, set);
+  }
+  return !set.has(key);
 }
 
 /**

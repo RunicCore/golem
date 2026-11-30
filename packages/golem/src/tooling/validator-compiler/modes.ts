@@ -304,10 +304,97 @@ export const FULL_VALIDATOR: WriterMode = {
 };
 
 /**
- * The key test of the fast check: shares `emitKeyPass` with `fullKeyTest`, using a boolean `unknown` flag
- * and skipping the pass when the key list itself suffices (`allowUnread: true`).
+ * The key test of the fast check: uses a zero-allocation `for..in` + `closedRequiredKeys` / `closedKeysMask` path
+ * for closed objects with <= 30 declared keys, and shares `emitKeyPass` with `fullKeyTest` otherwise.
  */
 function fastKeyTest(writer: FunctionWriter, request: KeyTestRequest): KeyTest {
+  const { check, value, captured, reads } = request;
+  if (
+    reads.all
+    && reads.visitsAdditional
+    && check.additional?.kind === 'forbid'
+    && check.patternProperties.length === 0
+    && check.propertyNames === undefined
+    && check.minProperties === undefined
+    && check.maxProperties === undefined
+    && check.properties.length > 0
+    && check.properties.length <= 30
+  ) {
+    const named = new Set(check.properties.map(property => property.key));
+    const allCapturedNamed = captured.length === named.size && captured.every(([name]) => named.has(name));
+    const allRequiredNamed = check.required.every(name => named.has(name));
+    if (allCapturedNamed && allRequiredNamed) {
+      const declaredKeys = [...named];
+      const requiredSet = new Set(check.required);
+      const allRequired = requiredSet.size === declaredKeys.length;
+      const key = writer.fresh('key');
+      if (allRequired) {
+        const reqSet = writer.state.constant(
+          'closedReq',
+          code``,
+          code`new Set(${literalCode(declaredKeys)})`,
+          `closedReq:${JSON.stringify([...declaredKeys].sort())}`,
+        );
+        const count = writer.fresh('count');
+        writer.open(code`if (Object.getPrototypeOf(${value}) === Object.prototype)`);
+        writer.line(code`let ${count} = 0;`);
+        writer.open(code`for (const ${key} in ${value})`);
+        writer.line(code`if (!Object.prototype.hasOwnProperty.call(${value}, ${key})) continue;`);
+        if (declaredKeys.length <= 6) {
+          const match = join(declaredKeys.map(name => code`${key} === ${literalCode(name)}`), code` || `);
+          writer.line(code`if (${match}) ${count}++;`);
+          writer.line(code`else if (${value}[${key}] !== undefined) ${count} = -64;`);
+        } else {
+          writer.open(code`switch (${key})`);
+          writer.line(code`${join(declaredKeys.map(name => code`case ${literalCode(name)}:`), code` `)} ${count}++; break;`);
+          writer.line(code`default: if (${value}[${key}] !== undefined) ${count} = -64;`);
+          writer.close();
+        }
+        writer.close();
+        writer.line(code`if (${count} !== ${literalCode(declaredKeys.length)}) { ${runtime.readClosedSet}(${value}, ${reqSet}); return false; }`);
+        writer.close();
+        writer.line(code`else if (!${runtime.closedRequiredKeys}(${value}, ${reqSet})) return false;`);
+        for (const [name, local] of captured) {
+          writer.line(code`const ${local} = ${value}[${literalCode(name)}];`);
+        }
+        return { presence: objectPresence(value, captured) };
+      }
+      const CLOSED_UNKNOWN_BIT = 0x40000000;
+      const requiredMask = declaredKeys.reduce((mask, name, index) => (requiredSet.has(name) ? (mask | (1 << index)) : mask), 0);
+      const keyToBit = new Map(declaredKeys.map((name, index) => [name, 1 << index] as const));
+      const keysList = writer.state.constant(
+        'closedKeys',
+        code``,
+        literalCode(declaredKeys),
+        `closedKeys:${JSON.stringify(declaredKeys)}`,
+      );
+      const seen = writer.fresh('seen');
+      writer.line(code`let ${seen} = 0;`);
+      writer.open(code`if (Object.getPrototypeOf(${value}) === Object.prototype)`);
+      writer.open(code`for (const ${key} in ${value})`);
+      writer.line(code`if (!Object.prototype.hasOwnProperty.call(${value}, ${key})) continue;`);
+      writer.open(code`switch (${key})`);
+      for (const [index, name] of declaredKeys.entries()) {
+        writer.line(code`case ${literalCode(name)}: ${seen} |= ${literalCode(1 << index)}; break;`);
+      }
+      writer.line(code`default: if (${value}[${key}] !== undefined) ${seen} |= ${literalCode(CLOSED_UNKNOWN_BIT)};`);
+      writer.close();
+      writer.close();
+      writer.line(code`if ((${seen} & ${literalCode(requiredMask | CLOSED_UNKNOWN_BIT)}) !== ${literalCode(requiredMask)}) { ${runtime.readClosedMask}(${value}, ${keysList}, ${seen}); return false; }`);
+      writer.close();
+      writer.line(code`else if ((${seen} = ${runtime.closedKeysMask}(${value}, ${keysList}, ${literalCode(requiredMask)})) < 0) return false;`);
+      for (const [name, local] of captured) {
+        if (requiredSet.has(name)) {
+          writer.line(code`const ${local} = ${value}[${literalCode(name)}];`);
+        } else {
+          const bit = keyToBit.get(name);
+          if (bit === undefined) throw new Error(`Missing bitmask entry for declared key ${JSON.stringify(name)}.`);
+          writer.line(code`const ${local} = (${seen} & ${literalCode(bit)}) !== 0 ? ${value}[${literalCode(name)}] : undefined;`);
+        }
+      }
+      return { presence: objectPresence(value, captured) };
+    }
+  }
   return emitKeyPass(writer, request, { collectUnknownKeys: false, allowUnread: true });
 }
 

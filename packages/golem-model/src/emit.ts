@@ -1061,6 +1061,8 @@ interface EmitContext {
   readonly projectionNames: ReadonlySet<string>;
   /** Projections that reach no serde value or model: they convert to themselves, so a use writes no call. */
   readonly identityProjections: ReadonlySet<string>;
+  /** Object-only models that need no conversion (nor do any nested references): their `decode*`/`init*` pass `data` straight through. */
+  readonly identityObjectOnly: ReadonlySet<string>;
   readonly imports: FileImports;
   readonly serdeBindings: readonly SerdeFunctions[];
   readonly serdeNames: ReadonlyMap<string, { readonly serialize: string; readonly deserialize: string }>;
@@ -1207,6 +1209,23 @@ function buildEmitContext(
     const body = objectOnlyNames.has(name) ? undefined : definitions[name];
     return body !== undefined && !(body.kind === 'object' && body.projection === true) && !descriptorNeedsConversion(body, (held) => definitions[held]);
   }));
+  const objectOnlyNeedsConversion = (descriptor: ModelConversionDescriptor, seen: Set<ModelConversionDescriptor> = new Set()): boolean => {
+    if (seen.has(descriptor)) return false;
+    seen.add(descriptor);
+    if (descriptor.serde !== undefined || descriptor.kind === 'generated-model') return true;
+    if (descriptor.kind === 'object' && descriptor.projection === true) return true;
+    if (descriptor.kind === 'reference') {
+      if (descriptor.construct === true) return true;
+      if (siblingObjectNames.has(descriptor.name) || classModelNames.has(descriptor.name)) return true;
+      const target = definitions[descriptor.name];
+      return target === undefined ? true : objectOnlyNeedsConversion(target, seen);
+    }
+    return childDescriptors(descriptor).some((child) => objectOnlyNeedsConversion(child, seen));
+  };
+  const identityObjectOnly = new Set([...objectOnlyNames].filter((name) => {
+    const body = definitions[name];
+    return body !== undefined && !(body.kind === 'object' && body.projection === true) && !objectOnlyNeedsConversion(body);
+  }));
   const serdeBindings = [...registry.serde.values()].sort((left, right) => compareText(left.id, right.id));
   const serdeNames = new Map<string, { readonly serialize: string; readonly deserialize: string }>();
   serdeBindings.forEach((binding, index) => serdeNames.set(binding.id, {
@@ -1220,7 +1239,7 @@ function buildEmitContext(
   return {
     source, output, checker, profile, siblingCodecs, appOutputs, codecData, ...(validatorEnhancer === undefined ? {} : { validatorEnhancer }), sdkNodes: sdkNodeCodecs(appOutputs.sdkCodecs, output, profile.validation), graph, schemaGraph,
     local, localNames, fileLocalNames, classModelNames, objectOnlyNames, siblingObjects, siblingObjectNames,
-    linkedByName, projectionNames, identityProjections, imports,
+    linkedByName, projectionNames, identityProjections, identityObjectOnly, imports,
     serdeBindings, serdeNames,
   };
 }
@@ -1306,7 +1325,7 @@ function modelResolvers(context: EmitContext, helpers: ReadonlyMap<string, Proje
   };
   const resolveProjection = (name: string): FromJsonModelResolver => ({
     className: identifier('Object'),
-    ...(context.identityProjections.has(name) ? { identity: true as const } : {}),
+    ...(context.identityProjections.has(name) || context.identityObjectOnly.has(name) ? { identity: true as const } : {}),
     decode: value => code`${helperName(projectionHelper(name).decode)}(${value})`,
     fromInit: value => code`${helperName(projectionHelper(name).init)}(${value})`,
   });
@@ -1360,6 +1379,9 @@ interface ProjectionExpressions {
 }
 
 function projectionExpressionsOf(context: EmitContext, resolvers: ModelResolvers, name: string): ProjectionExpressions {
+  if (context.identityObjectOnly.has(name)) {
+    return { decode: identifier('data'), init: identifier('data') };
+  }
   const descriptor = context.graph.definitions[name];
   const serde = serdeResolver(context);
   const data = (expression: Code): Code => bindInput(expression, DATA, identifier('data'));

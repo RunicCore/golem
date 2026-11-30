@@ -9,6 +9,7 @@ import type { DescriptorSerde, ModelTypeDescriptor, SerdeFunctions } from '../mo
 import type { ValidationLevel, ValidationPlane } from '../object-codec.js';
 import type { SchemaGraph, SchemaNode } from './schema-graph.js';
 import { codecShortName, nodeHoldsSequence, patternSchemas } from './schema-graph.js';
+import { isProvablyValidBuiltinSerde } from './builtin-classes.js';
 import { serdeWireDescriptor } from './schema.js';
 import { requireComposedObject, type ModelBases } from './composition.js';
 import { STRIP_PLAN, StripPlans, type StripPlanEnv } from './strip-plan.js';
@@ -2308,13 +2309,91 @@ function nodeRuntime(node: SchemaNode, moduleCtx: EmitCtx, levels: NodeLevels): 
   };
 }
 
+/** Whether a node's wire JSON value is already in exact model form with no conversions, class construction, or residual model-only checks. */
+function isIdentityWireDecode(node: SchemaNode, ctx: EmitCtx): boolean {
+  if (node.modelOnlyJsonSchema !== undefined || isExternalCodecNode(node)) return false;
+  const seen = new Set<ModelTypeDescriptor>();
+  const walk = (descriptor: ModelTypeDescriptor): boolean => {
+    if (seen.has(descriptor)) return true;
+    seen.add(descriptor);
+    if (descriptor.serde !== undefined) return false;
+    switch (descriptor.kind) {
+      case 'generated-model':
+      case 'bigint':
+      case 'class-value':
+        return false;
+      case 'reference': {
+        if (descriptor.construct === true) return false;
+        const refNode = ctx.graph.nodeFor(descriptor) ?? ctx.graph.nodeFor(descriptor, codecShortName(descriptor.name));
+        if (!refNode || refNode.emitClass || isExternalCodecNode(refNode) || importedSerdeOf(refNode, ctx) !== undefined || refNode.siblingCodec) return false;
+        return walk(refNode.descriptor);
+      }
+      case 'object':
+      case 'array':
+      case 'tuple':
+      case 'union':
+      case 'intersection':
+        return heldDescriptors(descriptor).every(walk);
+      case 'string':
+      case 'number':
+      case 'boolean':
+      case 'null':
+      case 'literal':
+      case 'undefined':
+      case 'any':
+      case 'unknown':
+      case 'never':
+        return true;
+      default:
+        return assertNever(descriptor);
+    }
+  };
+  return walk(node.descriptor);
+}
+
+/** Whether an encoded wire value still needs a post-encode wire-only validation pass (false when only provably wire-valid built-in Date/Temporal serdes are reached). */
+function needsWireCheckAfterEncode(node: SchemaNode, ctx: EmitCtx): boolean {
+  if (node.wireOnlyJsonSchema === undefined) return false;
+  const seen = new Set<ModelTypeDescriptor>();
+  const walk = (descriptor: ModelTypeDescriptor): boolean => {
+    if (seen.has(descriptor)) return false;
+    seen.add(descriptor);
+    if (descriptor.serde !== undefined && !isProvablyValidBuiltinSerde(descriptor.serde)) return true;
+    if (descriptor.kind === 'reference' || descriptor.kind === 'generated-model') {
+      const refNode = ctx.graph.nodeFor(descriptor)
+        ?? (descriptor.kind === 'reference' ? ctx.graph.nodeFor(descriptor, codecShortName(descriptor.name)) : undefined);
+      if (!refNode || isExternalCodecNode(refNode) || importedSerdeOf(refNode, ctx) !== undefined || refNode.siblingCodec) {
+        return refNode === undefined ? true : refNode.wireOnlyJsonSchema !== undefined;
+      }
+      return walk(refNode.descriptor);
+    }
+    return heldDescriptors(descriptor).some(walk);
+  };
+  return walk(node.descriptor);
+}
+
+/** The wire-plane validation lines shared by `convertFromWire*` and the zero-copy `parse*` fast path. */
+function emitWireAssertLines(runtime: NodeRuntime): Code[] {
+  const { node, ctx, levels, wireAssertId, reachesCycle } = runtime;
+  // The wire and model schemas are one validator, which a validation context is asked for as the wire plane.
+  const wireAssertCall = node.sameSchema
+    ? emitModelGuard(node, code`wire`, 'model', ctx, levels, false, `${node.codecId}#wire`)
+    : code`${wireAssertId}(wire, options);`;
+  // A validator walks a cyclic value under a recursive model until the stack ends. A valid value pays nothing: the
+  // cycle walk runs only after the validator failed, and reports the cycle in place of the failure.
+  return reachesCycle
+    ? [code`    try {`, code`      ${wireAssertCall}`, code`    } catch (error) {`, code`      ${rt.conversion.assertWireAcyclic}(wire);`, code`      throw error;`, code`    }`]
+    : [code`    ${wireAssertCall}`];
+}
+
 /** The stringify function of a node, with the lenient and wire copies it needs, and the checked wrapper that calls them. */
 function emitStringifySection(runtime: NodeRuntime): Code {
   const { node, ctx, levels, stringifyId, modelAssertId, wireOnlyAssertId, exported, objectDescriptor } = runtime;
   const validationEnabled = validatesByDefault(levels);
+  const wireCheckNeeded = needsWireCheckAfterEncode(node, ctx);
   // The validated call of a codec that needs no wire-only check streams directly through Core after model validation,
   // keeping the all-required fast path while `{ validate: false }` runs the lenient copy.
-  const checkedCore = validationEnabled && (node.sameSchema || node.wireOnlyJsonSchema === undefined);
+  const checkedCore = validationEnabled && (node.sameSchema || !wireCheckNeeded);
   const stringifyName = stringifyFunctionName(node.id);
   const coreId = identifier(`${stringifyName}Core`);
   const lenientId = identifier(`${stringifyName}Lenient`);
@@ -2327,7 +2406,7 @@ function emitStringifySection(runtime: NodeRuntime): Code {
   const { modelType } = runtime.fields();
   const emitsWireStringify = ctx.wireStringifyIds?.has(node.id) === true;
   // Allocate and validate an intermediate wire object only when a wire-only schema must check the encoded JSON.
-  const emitsValidatedWire = emitsWireStringify && node.wireOnlyJsonSchema !== undefined;
+  const emitsValidatedWire = emitsWireStringify && wireCheckNeeded;
   const encoded = encodedContext(runtime);
   const stringifyValue = inputSlot('value', 'name', true);
   // The validated wire write is the only reader of the encoding, and it fills the inline locals that `encoded` declares.
@@ -2372,8 +2451,8 @@ function emitStringifySection(runtime: NodeRuntime): Code {
 /** The decode section: the fill function of an object model, the conversion from the wire, and the exported fromWireFormat. */
 function emitDecodeSection(runtime: NodeRuntime): { readonly fill: Code; readonly convert: Code; readonly fromWire: Code } {
   const {
-    node, ctx, levels, names, wireAssertId, modelOnlyAssertId, convertId, exported,
-    objectDescriptor, reachesCycle,
+    node, ctx, levels, names, modelOnlyAssertId, convertId, exported,
+    objectDescriptor,
   } = runtime;
   const validationEnabled = validatesByDefault(levels);
   const fillId = identifier(fillFunctionName(node.id));
@@ -2393,17 +2472,9 @@ function emitDecodeSection(runtime: NodeRuntime): { readonly fill: Code; readonl
   // A recursive model's codec leaves the bound of a call with `strip` to this line, which bounds the wire that strip keeps.
   if (runtime.stripPlan) convertLines.push(code`  if (options?.strip) wire = ${rt.conversion.stripForDecode}(wire, ${identifier(stripPlanName(node.codecId))}, { maxDepth: options.maxDepth, bound: ${literal(runtime.reachesCycle)} });`);
   if (validationEnabled) {
-    // The wire and model schemas are one validator, which a validation context is asked for as the wire plane.
-    const wireAssertCall = node.sameSchema
-      ? emitModelGuard(node, code`wire`, 'model', ctx, levels, false, `${node.codecId}#wire`)
-      : code`${wireAssertId}(wire, options);`;
     convertLines.push(
       code`  if (validates) {`,
-      // A validator walks a cyclic value under a recursive model until the stack ends. A valid value pays nothing: the
-      // cycle walk runs only after the validator failed, and reports the cycle in place of the failure.
-      ...(reachesCycle
-        ? [code`    try {`, code`      ${wireAssertCall}`, code`    } catch (error) {`, code`      ${rt.conversion.assertWireAcyclic}(wire);`, code`      throw error;`, code`    }`]
-        : [code`    ${wireAssertCall}`]),
+      ...emitWireAssertLines(runtime),
       code`  }`,
     );
   }
@@ -2463,6 +2534,7 @@ function emitDecodeSection(runtime: NodeRuntime): { readonly fill: Code; readonl
 function emitToWireSection(runtime: NodeRuntime): Code {
   const { node, ctx, levels, names, modelAssertId, wireOnlyAssertId, exported, objectDescriptor, reachesCycle } = runtime;
   const validationEnabled = validatesByDefault(levels);
+  const wireCheckNeeded = needsWireCheckAfterEncode(node, ctx);
   const fieldsOrUnknown = runtime.fields().orUnknown;
   const toWireCoreId = identifier(`${toWireFunctionName(node.id)}Core`);
   const recursiveNode = reachesNode(node.descriptor, node.id, ctx) && !passesValueOn(node.descriptor, objectDescriptor !== undefined);
@@ -2511,7 +2583,7 @@ function emitToWireSection(runtime: NodeRuntime): Code {
       code`    ${modelAssertId}(value, options);`,
       code`  }`,
     ] : []),
-    ...(validationEnabled && node.wireOnlyJsonSchema !== undefined ? [
+    ...(validationEnabled && wireCheckNeeded ? [
       code`  const wire = ${toWireCoreId}(value);`,
       code`  if (validates) {`,
       code`    ${wireOnlyAssertId}(wire, options);`,
@@ -2524,11 +2596,29 @@ function emitToWireSection(runtime: NodeRuntime): Code {
 }
 
 function emitParseSection(runtime: NodeRuntime): Code {
-  const { names, convertId, exported } = runtime;
+  const { node, ctx, levels, names, convertId, exported, objectDescriptor, stripPlan, reachesCycle } = runtime;
   const fields = runtime.fields();
+  const cast = fields.code ? code` as ${fields.code}` : code``;
+  const identityDecode = objectDescriptor !== undefined && isIdentityWireDecode(node, ctx);
+  if (identityDecode && validatesByDefault(levels)) {
+    return rowsToText([
+      code`${exported}function ${names.parse}(text: string, options?: ${DECODE_OPTIONS}): ${fields.orUnknown} {`,
+      code`  if (options?.construct) return ${rt.conversion.decodeDetachedInput}(${convertId}, ${rt.serde.parseJson}(text), options)${cast};`,
+      emitSerdeValidates(levels),
+      code`  ${stripPlan ? code`let` : code`const`} wire: unknown = ${rt.serde.parseJson}(text);`,
+      code`  if (validates) {`,
+      ...(stripPlan ? [code`    if (options?.strip) wire = ${rt.conversion.stripForDecode}(wire, ${identifier(stripPlanName(node.codecId))}, { maxDepth: options.maxDepth, bound: ${literal(reachesCycle)} });`] : []),
+      ...emitWireAssertLines(runtime),
+      code`    return wire${cast};`,
+      code`  }`,
+      code`  return ${rt.conversion.decodeDetachedInput}(${convertId}, wire, options)${cast};`,
+      code`}`,
+      code``,
+    ]);
+  }
   return rowsToText([
     code`${exported}function ${names.parse}(text: string, options?: ${DECODE_OPTIONS}): ${fields.orUnknown} {`,
-    code`  return ${rt.conversion.decodeDetachedInput}(${convertId}, ${rt.serde.parseJson}(text), options)${fields.code ? code` as ${fields.code}` : code``};`,
+    code`  return ${rt.conversion.decodeDetachedInput}(${convertId}, ${rt.serde.parseJson}(text), options)${cast};`,
     code`}`,
     code``,
   ]);
@@ -2567,6 +2657,7 @@ function emitValidateSection(runtime: NodeRuntime): Code {
 function emitPlaneAssertSection(runtime: NodeRuntime): Code {
   const { node, ctx, levels, wireAssertId, modelOnlyAssertId, wireOnlyAssertId } = runtime;
   const validationEnabled = validatesByDefault(levels);
+  const wireCheckNeeded = needsWireCheckAfterEncode(node, ctx);
   const planeAssert = (name: Code, plane: ValidationPlane): Code[] => [
     code`function ${name}(value: unknown, options?: ${SERDE_OPTIONS}): Record<string, unknown> {`,
     code`  ${emitModelGuard(node, VALUE_REF, plane, ctx, levels, false)}`,
@@ -2578,7 +2669,7 @@ function emitPlaneAssertSection(runtime: NodeRuntime): Code {
     ? [
       ...planeAssert(wireAssertId, 'wire'),
       ...(node.modelOnlyJsonSchema !== undefined ? planeAssert(modelOnlyAssertId, 'model-only') : []),
-      ...(node.wireOnlyJsonSchema !== undefined ? planeAssert(wireOnlyAssertId, 'wire-only') : []),
+      ...(wireCheckNeeded ? planeAssert(wireOnlyAssertId, 'wire-only') : []),
     ]
     : []);
 }
@@ -2670,13 +2761,12 @@ export function emitCodecRuntimeCode(
   const nodes = [...graph.topo()];
   const patternConstants = new Map<string, Code>();
   const neededWireIds = new Set<string>();
-  let ctx: EmitCtx = {
+  const baseCtx: EmitCtx = {
     graph,
     // emitNodeRuntime emits stringify<Id>Wire only for nodes that are needed (exported, wire-only validated, or transitively called by one).
     wireStringifyIds: neededWireIds,
     // emitNodeRuntime emits stringify<Id>Core and toWireFormat<Id>Core for every node that is not external.
     localCoreIds: new Set(nodes.filter((node) => !isExternalCodecNode(node)).map((node) => node.id)),
-    strictCoreIds: new Set(nodes.filter((node) => !isExternalCodecNode(node) && validates(node) && (node.sameSchema || node.wireOnlyJsonSchema === undefined)).map((node) => node.id)),
     trustedOptions: helperName(TRUSTED_HELPER),
     siblingWire: options.siblingWire,
     siblingRecursion: options.siblingRecursion,
@@ -2705,9 +2795,13 @@ export function emitCodecRuntimeCode(
     fillThrows: new Map(),
     patternConstants,
   };
+  let ctx: EmitCtx = {
+    ...baseCtx,
+    strictCoreIds: new Set(nodes.filter((node) => !isExternalCodecNode(node) && validates(node) && (node.sameSchema || !needsWireCheckAfterEncode(node, baseCtx))).map((node) => node.id)),
+  };
   const localNodes = new Map(nodes.filter((node) => !isExternalCodecNode(node)).map((node) => [node.id, node]));
   for (const node of localNodes.values()) {
-    if (writesWireStringify(node, project) && (node.wireOnlyJsonSchema !== undefined || (codecIsExported(node, ctx) && options.exportWireStringify?.(node) === true))) {
+    if (writesWireStringify(node, project) && (needsWireCheckAfterEncode(node, ctx) || (codecIsExported(node, ctx) && options.exportWireStringify?.(node) === true))) {
       neededWireIds.add(node.id);
     }
   }
