@@ -199,7 +199,9 @@ function ownersForIssue(model: object, issue: Issue): { model: object; offset: n
   let current: unknown = model;
   for (let index = 0; index < issue.path.length; index++) {
     if (current === null || typeof current !== 'object') break;
-    current = Reflect.get(current, issue.path[index] as PropertyKey);
+    const segment = issue.path[index] as PropertyKey;
+    if (!Object.hasOwn(current, segment)) break;
+    current = Reflect.get(current, segment);
     if (current !== null && typeof current === 'object' && findGeneratedModelDefinition(current)) {
       owners.push({ model: current, offset: index + 1 });
     }
@@ -586,10 +588,9 @@ export class ModelValidator<Fields extends object, Owner extends object = Fields
     } else {
       for (const [key, message] of Object.entries(messages)) {
         if (!message) continue;
-        // Existing shorthand identifies a literal top-level field; nested paths use entries.
         const split = key.lastIndexOf('.');
         const code = split < 0 ? key : key.slice(split + 1);
-        const path = split < 0 ? null : [key.slice(0, split)];
+        const path = split < 0 ? null : key.slice(0, split).split('.');
         this.messageOverrides.set(messageOverrideKey(path, code), message as ValidationMessage);
       }
     }

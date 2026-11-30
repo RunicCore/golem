@@ -47,7 +47,7 @@ export function isVariantObject(value: unknown): boolean {
 
 /** Generated union encoders write the selected variant's tag when the encoded object lacks it. */
 export function withDiscriminatorValue(encoded: unknown, property: string, value: unknown): unknown {
-  return (encoded as Record<string, unknown>)[property] === undefined
+  return !Object.hasOwn(encoded as object, property) || (encoded as Record<string, unknown>)[property] === undefined
     ? { ...(encoded as object), [property]: value }
     : encoded;
 }

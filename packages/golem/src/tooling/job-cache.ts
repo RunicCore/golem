@@ -144,7 +144,21 @@ export function insideAny(directories: readonly string[], filename: string): boo
  * The files of a directory, as sorted paths relative to it. Dot-directories (`.golem` among them) and node_modules are skipped, as the
  * output scan skips them, and so is a directory `excluded` names: the project's compiler output.
  */
-function listFiles(directory: string, excluded: (filename: string) => boolean, prefix = ''): string[] {
+function listFiles(
+  directory: string,
+  excluded: (filename: string) => boolean,
+  prefix = '',
+  visitedDirs: Set<string> = new Set(),
+): string[] {
+  let realDir: string;
+  try {
+    realDir = fs.realpathSync(directory);
+  } catch (error) {
+    if (hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'ELOOP') || hasErrorCode(error, 'ENOTDIR')) return [];
+    throw error;
+  }
+  if (visitedDirs.has(realDir)) return [];
+  visitedDirs.add(realDir);
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(directory, { withFileTypes: true });
@@ -155,9 +169,20 @@ function listFiles(directory: string, excluded: (filename: string) => boolean, p
   const listed: string[] = [];
   for (const entry of entries) {
     const filename = path.join(directory, entry.name);
-    if (entry.isDirectory()) {
+    let isDir = entry.isDirectory();
+    if (entry.isSymbolicLink()) {
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(filename);
+      } catch (error) {
+        if (hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'ELOOP')) continue;
+        throw error;
+      }
+      isDir = stat.isDirectory();
+    }
+    if (isDir) {
       if (entry.name.startsWith('.') || entry.name === 'node_modules' || excluded(filename)) continue;
-      listed.push(...listFiles(filename, excluded, `${prefix}${entry.name}/`));
+      listed.push(...listFiles(filename, excluded, `${prefix}${entry.name}/`, visitedDirs));
     } else if (!excluded(filename)) listed.push(`${prefix}${entry.name}`);
   }
   return listed.sort();

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as ts from './typescript-ns.js';
@@ -319,10 +320,9 @@ function modelHocTypeNodeThrough(checker: ts.TypeChecker, declaration: ts.ClassD
   return undefined;
 }
 
-/** The id of the model whose `model<T>()` base `declaration` extends, directly or through other classes. A default export has none. */
+/** The id of the model whose `model<T>()` base `declaration` extends, directly or through other classes. */
 function idOfBaseOf(checker: ts.TypeChecker, keys: CodecKeys, declaration: ts.ClassDeclaration, dependencies: Set<string>): string {
-  const isDefault = declaration.name !== undefined && checker.getSymbolAtLocation(declaration.name)?.name === 'default';
-  const typeNode = isDefault ? undefined : modelHocTypeNodeThrough(checker, declaration);
+  const typeNode = modelHocTypeNodeThrough(checker, declaration);
   if (typeNode === undefined) return '';
   const typeName = serdeTypeName(typeNode);
   const symbol = typeName ? resolvedSymbolAt(checker, typeName) : undefined;
@@ -356,18 +356,32 @@ function registeredModelOf(
   return id !== '' ? { id, typeNode } : undefined;
 }
 
-/** How many classes register for each model across `files`: with several, none is the default and each registers under `<id>#<class>`. */
-function countModelClasses(input: { readonly checker: ts.TypeChecker; readonly keys: CodecKeys }, files: readonly ts.SourceFile[]): ReadonlyMap<string, number> {
-  const counts = new Map<string, number>();
+interface ModelClassStats {
+  readonly byId: ReadonlyMap<string, number>;
+  readonly byIdAndName: ReadonlyMap<string, number>;
+}
+
+function shortPathHash(portablePath: string): string {
+  return crypto.createHash('sha256').update(portablePath).digest('hex').slice(0, 8);
+}
+
+/** How many classes register for each model across `files`: with several, none is the default and each registers under `<id>#<class>` (or `<id>#<fileHash>:<class>` when two files share the same class name for one model). */
+function countModelClasses(input: { readonly checker: ts.TypeChecker; readonly keys: CodecKeys }, files: readonly ts.SourceFile[]): ModelClassStats {
+  const byId = new Map<string, number>();
+  const byIdAndName = new Map<string, number>();
   const visit = (file: ts.SourceFile, node: ts.Node): void => {
     if (ts.isClassDeclaration(node) && node.name) {
       const found = registeredModelOf(input, file, node as ts.ClassDeclaration & { readonly name: ts.Identifier }, new Set());
-      if (found !== undefined) counts.set(found.id, (counts.get(found.id) ?? 0) + 1);
+      if (found !== undefined) {
+        byId.set(found.id, (byId.get(found.id) ?? 0) + 1);
+        const pairKey = `${found.id}\0${node.name.text}`;
+        byIdAndName.set(pairKey, (byIdAndName.get(pairKey) ?? 0) + 1);
+      }
     }
     ts.forEachChild(node, (child) => { visit(file, child); return undefined; });
   };
   for (const file of files) visit(file, file);
-  return counts;
+  return { byId, byIdAndName };
 }
 
 function insertion(at: number, text: string): RewriteEdit {
@@ -642,7 +656,7 @@ function hasRegisterIModelClassStatement(file: ts.SourceFile, key: string, class
 }
 
 function scanFile(
-  input: { readonly root: string; readonly checker: ts.TypeChecker; readonly keys: CodecKeys; readonly boundary: ModelBoundary | undefined; readonly modelClasses: () => ReadonlyMap<string, number>; readonly boundaryValue: ModelBoundaryValue | undefined; readonly participants: readonly LoadedParticipant[]; readonly codecImportSpecifier?: ((fromFile: string, moduleFile: string) => string | undefined) | undefined },
+  input: { readonly root: string; readonly checker: ts.TypeChecker; readonly keys: CodecKeys; readonly boundary: ModelBoundary | undefined; readonly modelClassStats: () => ModelClassStats; readonly boundaryValue: ModelBoundaryValue | undefined; readonly participants: readonly LoadedParticipant[]; readonly codecImportSpecifier?: ((fromFile: string, moduleFile: string) => string | undefined) | undefined },
   file: ts.SourceFile,
 ): FileScan {
   const { root, checker, keys, boundary, codecImportSpecifier } = input;
@@ -742,29 +756,38 @@ function scanFile(
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) visitCall(node);
     else if (ts.isExpressionWithTypeArguments(node) && node.typeArguments?.length) reportNotRewritten(node, node.typeArguments, node.expression);
-    else if (ts.isClassDeclaration(node) && node.name) {
-      const found = registeredModelOf({ checker, keys }, file, node as ts.ClassDeclaration & { readonly name: ts.Identifier }, scan.dependencies);
-      if (found !== undefined) {
-        classes.push({ name: node.name.text, id: found.id, end: node.end });
-        const companion = keys.moduleOf(found.id);
-        if (companion !== undefined) scan.dependencies.add(portable(root, companion));
+    else if (ts.isClassDeclaration(node)) {
+      if (node.name) {
+        const found = registeredModelOf({ checker, keys }, file, node as ts.ClassDeclaration & { readonly name: ts.Identifier }, scan.dependencies);
+        if (found !== undefined) {
+          classes.push({ name: node.name.text, id: found.id, end: node.end });
+          const companion = keys.moduleOf(found.id);
+          if (companion !== undefined) scan.dependencies.add(portable(root, companion));
+        }
+      } else if (modelHocTypeNode(checker, node) !== undefined) {
+        scan.diagnostics.push(locate(root, file, node, CODE_NOT_A_CALL,
+          'An anonymous default class extending model<T>() cannot be registered. Name the class: export default class Name extends model<T>() {}.'));
       }
     } else if (ts.isIdentifier(node) && !reserved && node.text.startsWith(REWRITE_IMPORT_PREFIX)) reserved = node;
     ts.forEachChild(node, (child) => { visit(child); return undefined; });
   };
   visit(file);
 
-  // One class registers as its model's class; with several, in this file or in others, each registers as <id>#<class> and the model has no default.
-  const linked = classes.length > 0 ? input.modelClasses() : new Map<string, number>();
+  // One class registers as its model's class; with several, in this file or in others, each registers as <id>#<class> (or <id>#<fileHash>:<class> on name collision) and the model has no default.
+  const stats = classes.length > 0 ? input.modelClassStats() : undefined;
   for (const { name, id, end } of classes) {
-    const key = (linked.get(id) ?? 0) > 1 ? `${id}#${name}` : id;
+    const totalForId = stats?.byId.get(id) ?? 0;
+    const sameNameCount = stats?.byIdAndName.get(`${id}\0${name}`) ?? 0;
+    const key = totalForId > 1
+      ? (sameNameCount > 1 ? `${id}#${shortPathHash(portable(root, file.fileName))}:${name}` : `${id}#${name}`)
+      : id;
     if (hasRegisterIModelClassStatement(file, key, name)) continue;
     const statement = `registerIModelClass(${JSON.stringify(key)}, ${name});`;
     scan.edits.push(insertion(end, `\n${REWRITE_IMPORT_PREFIX}${statement}`));
     importOf(scan, root, file, file, 'registerIModelClass', MODEL_RUNTIME_MODULE);
   }
 
-  runParticipants(scan, input, file);
+  runParticipants(scan, { ...input, modelClasses: () => input.modelClassStats().byId }, file);
 
   // A user binding of the reserved prefix would capture the call the rewrite inserts, so a file that is rewritten may not use one.
   if (reserved && scan.edits.length > 0) {
@@ -874,7 +897,7 @@ export class RewriteScanner {
   private readonly boundaryValue: ModelBoundaryValue | undefined;
   private readonly participants: readonly LoadedParticipant[];
   private readonly codecImportSpecifier: ((fromFile: string, moduleFile: string) => string | undefined) | undefined;
-  private modelClassCounts: ReadonlyMap<string, number> | undefined;
+  private cachedModelClassStats: ModelClassStats | undefined;
 
   constructor(input: ScanInput) {
     this.root = input.root;
@@ -898,12 +921,12 @@ export class RewriteScanner {
    * The model classes of every candidate file of the program: a class registers by how many classes its model has in all of them.
    * A model class extends a base, which a renamed re-export may rename, so only a file whose text has both `class` and `extends` is walked: `extends` alone is in almost every file (generics, interfaces), and each edit makes a new scanner.
    */
-  private modelClasses(): ReadonlyMap<string, number> {
-    return this.modelClassCounts ??= countModelClasses({ checker: this.checker, keys: this.keys }, this.program.getSourceFiles().filter((file) => this.candidate(file) && file.text.includes('class') && file.text.includes('extends')));
+  private modelClassStats(): ModelClassStats {
+    return this.cachedModelClassStats ??= countModelClasses({ checker: this.checker, keys: this.keys }, this.program.getSourceFiles().filter((file) => this.candidate(file) && file.text.includes('class') && file.text.includes('extends')));
   }
 
   private scan(file: ts.SourceFile): FileScanResult {
-    return resultOf(scanFile({ root: this.root, checker: this.checker, keys: this.keys, boundary: this.boundary, modelClasses: () => this.modelClasses(), boundaryValue: this.boundaryValue, participants: this.participants, codecImportSpecifier: this.codecImportSpecifier }, file), file);
+    return resultOf(scanFile({ root: this.root, checker: this.checker, keys: this.keys, boundary: this.boundary, modelClassStats: () => this.modelClassStats(), boundaryValue: this.boundaryValue, participants: this.participants, codecImportSpecifier: this.codecImportSpecifier }, file), file);
   }
 
   /**

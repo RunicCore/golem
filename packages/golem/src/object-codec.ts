@@ -190,11 +190,19 @@ function markModelCodecId(ctor: GeneratedModelConstructor, name: string): void {
   Object.defineProperty(prototype, MODEL_CODEC_IDS, { value: Object.freeze([...ids, name]), configurable: true });
 }
 
+const multiClassIds = new Set<string>();
+
 export function registerIModelClass(name: string, ctor: GeneratedModelConstructor): void {
   iModelClasses.set(name, ctor);
   // `<codec id>#<class>` names one of several classes linked to a model; the model has no default class.
   const variant = name.indexOf('#');
   const id = variant > 0 ? name.slice(0, variant) : name;
+  if (variant > 0) {
+    multiClassIds.add(id);
+    if (iModelClasses.get(id) !== undefined && iModelClasses.get(id) === modelBases.get(id)) {
+      iModelClasses.delete(id);
+    }
+  }
   markModelCodecId(ctor, id);
   linkConstructorToCodec(ctor, id);
 }
@@ -231,10 +239,12 @@ export function registerModelBase(id: string, definition: ModelBaseDefinition): 
       definition.init(this as unknown as Record<string, unknown>, values);
     }
     static parse(text: string, options?: DecodeOptions): unknown {
-      return requireObjectCodec(id).parse(text, { construct: this as unknown as GeneratedModelConstructor, ...options });
+      if (typeof this !== 'function') throw new TypeError(`${id}.parse must be called on the model class (or bind it: Model.parse.bind(Model)).`);
+      return requireObjectCodec(id).parse(text, { ...options, construct: options?.construct ?? (this as unknown as GeneratedModelConstructor) });
     }
     static fromWireFormat(wire: unknown, options?: DecodeOptions): unknown {
-      return requireObjectCodec(id).fromWireFormat(wire, { construct: this as unknown as GeneratedModelConstructor, ...options });
+      if (typeof this !== 'function') throw new TypeError(`${id}.fromWireFormat must be called on the model class (or bind it: Model.fromWireFormat.bind(Model)).`);
+      return requireObjectCodec(id).fromWireFormat(wire, { ...options, construct: options?.construct ?? (this as unknown as GeneratedModelConstructor) });
     }
     static stringify(value: unknown, options?: EncodeOptions & AllowGetterOptions): string {
       return requireObjectCodec(id).stringify(value, options);
@@ -259,8 +269,13 @@ export function registerModelBase(id: string, definition: ModelBaseDefinition): 
     ...(definition.enhanceValidator === undefined ? {} : { enhanceValidator: definition.enhanceValidator }),
     ...(definition.additionalProperties === undefined ? {} : { additionalProperties: definition.additionalProperties }),
   });
-  registerIModelClass(id, GolemModelBase);
   modelBases.set(id, GolemModelBase);
+  if (multiClassIds.has(id)) {
+    markModelCodecId(GolemModelBase, id);
+    linkConstructorToCodec(GolemModelBase, id);
+  } else {
+    registerIModelClass(id, GolemModelBase);
+  }
   return GolemModelBase;
 }
 

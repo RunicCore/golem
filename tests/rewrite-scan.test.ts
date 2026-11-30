@@ -298,17 +298,14 @@ test('a @Body() class that reaches the generated base through another class gets
   assert.ok(rewritten(root, result, 'rush.controller.ts').includes('@__golem_nestModelCodec("TPayment_22222222") input: RushPayment'));
 });
 
-test('a @Body() model that is a default export says to export the class by name', (t) => {
-  // protects: T-195 review: "run golem generate" never fixes a default export, so the message names the fix
+test('a @Body() model that is a named default export extending model<T>() resolves its codec id', (t) => {
   const root = project(t, ['default-class.model.ts', 'default-class.model.generated.ts']);
   fs.writeFileSync(path.join(root, 'src/default.controller.ts'), 'import { Body } from \'@nestjs/common\';\nimport type DefaultClass from \'./default-class.model.js\';\nexport class DefaultController {\n  create(@Body() input: DefaultClass): void {}\n}\n');
 
-  const { diagnostics } = scan(root, true);
+  const result = scan(root, true);
 
-  assert.deepEqual(diagnostics.map(({ code, message }) => ({ code, message })), [{
-    code: 'RUNM1071',
-    message: '@Body() type DefaultClass is the default export of its file, which has no codec id; golem generate cannot add one. Export the class by name (export class DefaultClass) and import it by name.',
-  }]);
+  assert.deepEqual(result.diagnostics, []);
+  assert.ok(rewritten(root, result, 'default.controller.ts').includes('@__golem_nestModelCodec("TDefaultClass_66666666") input: DefaultClass'));
 });
 
 /** Install a one-model SDK as `node_modules/sdk`; returns its directory. */
@@ -610,7 +607,7 @@ export class SharedPayment extends model<TPayment>() {}
   });
 });
 
-test('typeof and a qualified name resolve like a plain type name; a default class import has no codec id', (t) => {
+test('typeof, a qualified name, and a named default class export resolve their codec ids', (t) => {
   const root = project(t, ['type-argument-forms.ts', 'default-class-import.ts', 'default-class.model.ts', 'default-class.model.generated.ts']);
   const result = scan(root);
   assertLines(rewritten(root, result, 'type-argument-forms.ts'), [
@@ -618,15 +615,10 @@ test('typeof and a qualified name resolve like a plain type name; a default clas
     'export const qualified = __golem_requireObjectCodec("TMoney_11111111").parse(text);',
     'export const qualifiedClass = __golem_requireObjectCodec("TPayment_22222222").parse(text, { construct: models.Payment });',
   ]);
-  // The symbol of `export default class DefaultClass` is named "default", which no key table entry carries.
-  assert.deepEqual(result.diagnostics, [{
-    code: 'RUNM1067',
-    severity: 'error',
-    message: 'parse<DefaultClass> has no unique codec id',
-    file: 'src/default-class-import.ts',
-    ...position(readFixture('rewrite/default-class-import.ts'), 'parse<DefaultClass>'),
-  }]);
-  assert.equal(result.files.get('src/default-class-import.ts'), undefined);
+  assert.deepEqual(result.diagnostics, []);
+  assertLines(rewritten(root, result, 'default-class-import.ts'), [
+    'export const parsed = __golem_requireObjectCodec("TDefaultClass_66666666").parse(text, { construct: __golem_default });',
+  ]);
 });
 
 /** A model project with an empty `src/` for tests that write their own key tables and sources. */

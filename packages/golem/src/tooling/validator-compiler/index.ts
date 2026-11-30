@@ -7,7 +7,8 @@ import type { CompileInput, CompileOptions } from './options.js';
 
 export type { CompileOptions } from './options.js';
 export type { DescriptorCompileInput } from './lower-descriptors.js';
-export { compiledGraphCodecIds, lowerDescriptors } from './lower-descriptors.js';
+export { compiledGraphCodecIds } from './codec-resolve.js';
+export { lowerDescriptors } from './lower-descriptors.js';
 
 export interface CompileResult {
   /**

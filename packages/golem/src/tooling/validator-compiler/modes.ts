@@ -212,7 +212,7 @@ function fullKeyTest(writer: FunctionWriter, { check, value, captured, reads }: 
   const key = writer.fresh('key');
   const named = new Set(check.properties.map(property => property.key));
   const capturedKeys = new Set(captured.map(([name]) => name));
-  const counted = (read: Code): Code => (count === undefined ? code` ${read};` : code` if (${read} !== undefined) ${count}++;`);
+  const counted = (read: Code): Code => (count === undefined ? code`` : code` if (${read} !== undefined) ${count}++;`);
   const cases = captured
     .filter(([name]) => additional === undefined || named.has(name))
     .map(([name, local]) => code`case ${literalCode(name)}: ${local} = ${value}[${literalCode(name)}];${count === undefined ? code`` : code` if (${local} !== undefined) ${count}++;`} break;`);

@@ -845,7 +845,7 @@ export interface TypeScriptBackend {
   readonly SignatureKind: { readonly Call: SignatureKind };
   readonly IndexKind: { readonly String: IndexKind; readonly Number: IndexKind };
   readonly JsxEmit: { readonly Preserve: JsxEmit; readonly ReactNative: JsxEmit };
-  readonly ModuleKind: { readonly CommonJS: ModuleKind; readonly ESNext: ModuleKind; readonly NodeNext: ModuleKind };
+  readonly ModuleKind: { readonly CommonJS: ModuleKind; readonly ESNext: ModuleKind; readonly Node16: ModuleKind; readonly NodeNext: ModuleKind };
   readonly ModuleResolutionKind: { readonly NodeNext: ModuleResolutionKind };
   readonly ScriptTarget: { readonly ES2022: ScriptTarget };
   readonly CheckFlags: { readonly Readonly: number; readonly Mapped: number };

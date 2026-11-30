@@ -42,8 +42,10 @@ export type IModel<
 > = IObject<Fields, Options>;
 
 
+type ModelInitBuiltin = Date | RegExp | URL | ArrayBufferView | ArrayBuffer | ReadonlyMap<unknown, unknown> | ReadonlySet<unknown>;
+
 /** Constructor values may contain existing nested models or nested initializers. */
-export type ModelInit<Value> = Value extends Date ? Date
+export type ModelInit<Value> = Value extends ModelInitBuiltin ? Value
   : Value extends readonly (infer Item)[]
     // An array type is an interface, so a type that holds itself through an array ends. A tuple keeps its shape.
     ? PlainArray<Value, Item> extends true
@@ -143,11 +145,9 @@ export type GeneratedModelResult<Constructor extends GeneratedModelConstructor> 
 
 export type ModelField<Model extends object> = {
   [Field in keyof Model]-?: Field extends string
-    ? Field extends `$${string}`
+    ? Model[Field] extends (...arguments_: infer _Arguments) => unknown
       ? never
-      : Model[Field] extends (...arguments_: infer _Arguments) => unknown
-        ? never
-        : Field
+      : Field
     : never;
 }[keyof Model];
 

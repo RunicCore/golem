@@ -14,11 +14,11 @@ import { recordLoadedFiles } from './load-record.js';
 import { GeneratorSessionResources, runPipeline } from './pipeline.js';
 import type { PipelineState } from './pipeline.js';
 import { applyRewrites } from './rewrite.js';
-import type { FileRewrite } from './rewrite.js';
+import type { FileRewrite, RewriteEdit } from './rewrite.js';
 import { loadRewriteParticipants } from './rewrite-participant.js';
 import { emitsJavaScript, projectSources, RewriteScanner } from './rewrite-scan.js';
 import { commonDirectory, retainedProgramSession } from './type-analysis/project.js';
-import { inlineEmittedSourceMap, pointDeclarationMap, pointSourceMap } from './source-map.js';
+import { composeSourceMaps, inlineEmittedSourceMap, pointDeclarationMap, pointSourceMap } from './source-map.js';
 import type { SourceMapV3 } from './source-map.js';
 import { assertNotSolutionTsconfig, CommandLineError, ConfigParseError, referenceClosure, referencedCommand, referencesRefusal } from './typescript-config.js';
 import * as ts from './typescript-ns.js';
@@ -202,19 +202,65 @@ function effectiveRootDir(project: Project, sources: readonly ts.SourceFile[]): 
   return nonDecl.length > 0 ? canonicalPath(commonDirectory(nonDecl)) : canonicalPath(project.root);
 }
 
-/** Recursively collect TypeScript source files (excluding declaration files) under `directory`. */
+/** Recursively collect TypeScript source files (excluding declaration files) under `directory`, following symlinks with a cycle guard. */
 function collectModelOutputFiles(directory: string): string[] {
   if (!fs.existsSync(directory)) return [];
   const found: string[] = [];
+  const visitedDirs = new Set<string>();
   const visit = (current: string): void => {
+    let realDir: string;
+    try {
+      realDir = fs.realpathSync(current);
+    } catch (error) {
+      if (hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'ELOOP') || hasErrorCode(error, 'ENOTDIR')) return;
+      throw error;
+    }
+    if (visitedDirs.has(realDir)) return;
+    visitedDirs.add(realDir);
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name);
-      if (entry.isDirectory()) visit(full);
-      else if (entry.isFile() && /\.[cm]?ts$/.test(entry.name) && !/\.d\.[cm]?ts$/.test(entry.name)) found.push(full);
+      let isDir = entry.isDirectory();
+      let isFile = entry.isFile();
+      if (entry.isSymbolicLink()) {
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(full);
+        } catch (error) {
+          if (hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'ELOOP')) continue;
+          throw error;
+        }
+        isDir = stat.isDirectory();
+        isFile = stat.isFile();
+      }
+      if (isDir) visit(full);
+      else if (isFile && /\.[cm]?ts$/.test(entry.name) && !/\.d\.[cm]?ts$/.test(entry.name)) found.push(full);
     }
   };
   visit(directory);
   return found.sort();
+}
+
+/** Shared import/export relative specifier rewriter backed by `applyRewrites` so source maps stay accurate. */
+function rewriteModuleSpecifiers(
+  session: ts.ProgramSession,
+  file: string,
+  text: string,
+  remapSpecifier: (specifier: string) => string | undefined,
+): { readonly code: string; readonly map: SourceMapV3 } | undefined {
+  const parsed = session.parseSourceFile(file, text);
+  const edits: RewriteEdit[] = [];
+  for (const statement of parsed.statements) {
+    const specifier = (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)
+      ? statement.moduleSpecifier
+      : undefined;
+    if (!specifier || !isRelativeSpecifier(specifier.text)) continue;
+    const next = remapSpecifier(specifier.text);
+    if (next === undefined || next === specifier.text) continue;
+    const start = specifier.getStart(parsed);
+    edits.push({ start, end: specifier.end, expect: text.slice(start, specifier.end), text: JSON.stringify(next) });
+  }
+  if (edits.length === 0) return undefined;
+  return applyRewrites(text, { edits, imports: [], importsAt: 0 }, file);
 }
 
 /** Rewrite relative import/export specifiers in a generated model file that point into `effectiveRoot` so they resolve to the emitted JS in `outDir`. */
@@ -226,26 +272,12 @@ function remapModelFileImports(
   effectiveRoot: string,
   outDir: string,
 ): string {
-  const parsed = session.parseSourceFile(file, text);
-  const edits: { readonly start: number; readonly end: number; readonly replacement: string }[] = [];
-  for (const statement of parsed.statements) {
-    const specifier = (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)
-      ? statement.moduleSpecifier
-      : undefined;
-    if (!specifier || !isRelativeSpecifier(specifier.text)) continue;
-    const target = canonicalPath(path.resolve(path.dirname(file), specifier.text));
-    if (!isInsideDirectory(effectiveRoot, target)) continue;
+  return rewriteModuleSpecifiers(session, file, text, (specifier) => {
+    const target = canonicalPath(path.resolve(path.dirname(file), specifier));
+    if (!isInsideDirectory(effectiveRoot, target)) return undefined;
     const emittedTarget = path.join(outDir, path.relative(effectiveRoot, target));
-    const next = relativeSpecifierOf(posix(path.relative(path.dirname(emittedFile), emittedTarget)));
-    if (next === specifier.text) continue;
-    edits.push({ start: specifier.getStart(parsed), end: specifier.end, replacement: JSON.stringify(next) });
-  }
-  if (edits.length === 0) return text;
-  let result = text;
-  for (const edit of edits.sort((a, b) => b.start - a.start)) {
-    result = `${result.slice(0, edit.start)}${edit.replacement}${result.slice(edit.end)}`;
-  }
-  return result;
+    return relativeSpecifierOf(posix(path.relative(path.dirname(emittedFile), emittedTarget)));
+  })?.code ?? text;
 }
 
 /** Rewrite static relative import/export specifiers in a project source file that point into `modelOutput` so emit targets `outDir/__golem__/models`. */
@@ -255,28 +287,50 @@ function remapStaticModelImports(
   text: string,
   modelOutput: string,
   codecImportSpecifier: (fromFile: string, moduleFile: string) => string | undefined,
-): string {
-  const parsed = session.parseSourceFile(file, text);
-  const edits: { readonly start: number; readonly end: number; readonly replacement: string }[] = [];
-  for (const statement of parsed.statements) {
-    const specifier = (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)
-      ? statement.moduleSpecifier
-      : undefined;
-    if (!specifier || !isRelativeSpecifier(specifier.text)) continue;
-    const rawTarget = path.resolve(path.dirname(file), specifier.text);
+): { readonly code: string; readonly map: SourceMapV3 } | undefined {
+  return rewriteModuleSpecifiers(session, file, text, (specifier) => {
+    const rawTarget = path.resolve(path.dirname(file), specifier);
     const tsTarget = rawTarget.replace(/\.js$/, '.ts').replace(/\.mjs$/, '.mts').replace(/\.cjs$/, '.cts');
     const canonical = canonicalPath(fs.existsSync(tsTarget) ? tsTarget : rawTarget);
-    if (!isInsideDirectory(modelOutput, canonical)) continue;
-    const next = codecImportSpecifier(file, canonical);
-    if (next === undefined || next === specifier.text) continue;
-    edits.push({ start: specifier.getStart(parsed), end: specifier.end, replacement: JSON.stringify(next) });
+    if (!isInsideDirectory(modelOutput, canonical)) return undefined;
+    return codecImportSpecifier(file, canonical);
+  });
+}
+
+/** Walk up from `startDir` to find the nearest `package.json` type field (`'module'` or `'commonjs'`). */
+function nearestPackageType(startDir: string): 'module' | 'commonjs' {
+  let current = path.resolve(startDir);
+  for (;;) {
+    const manifest = path.join(current, 'package.json');
+    if (fs.existsSync(manifest)) {
+      try {
+        const parsed: unknown = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+        if (parsed !== null && typeof parsed === 'object' && Reflect.get(parsed, 'type') === 'module') return 'module';
+      } catch {
+        // Ignore malformed package.json and fall through to CommonJS default.
+      }
+      return 'commonjs';
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return 'commonjs';
+    current = parent;
   }
-  if (edits.length === 0) return text;
-  let result = text;
-  for (const edit of edits.sort((a, b) => b.start - a.start)) {
-    result = `${result.slice(0, edit.start)}${edit.replacement}${result.slice(edit.end)}`;
+}
+
+/** Resolve CommonJS vs ESNext emit mode for a remapped model file under the project's `compilerOptions.module`. */
+function remappedModuleKind(
+  sourceFile: string,
+  compilerOptions: ts.CompilerOptions,
+  packageType: 'module' | 'commonjs',
+): ts.ModuleKind {
+  if (/\.c[jt]s$/i.test(sourceFile)) return ts.ModuleKind.CommonJS;
+  if (/\.m[jt]s$/i.test(sourceFile)) return ts.ModuleKind.ESNext;
+  const configured = compilerOptions.module;
+  if (configured === ts.ModuleKind.CommonJS) return ts.ModuleKind.CommonJS;
+  if (typeof configured === 'number' && configured >= ts.ModuleKind.Node16 && configured <= ts.ModuleKind.NodeNext) {
+    return packageType === 'module' ? ts.ModuleKind.ESNext : ts.ModuleKind.CommonJS;
   }
-  return result;
+  return ts.ModuleKind.ESNext;
 }
 
 /** Transpile generated model files under `modelOutput` into `outDir/__golem__/models/...`. */
@@ -291,19 +345,23 @@ function emitRemappedModelOutput(
   const destDir = path.join(outDir, '__golem__', 'models');
   const files = new Map<string, string>();
   const kept = Object.entries(compilerOptions).filter(([name]) => name !== 'moduleResolution');
-  const transpileOptions: ts.CompilerOptions = {
+  const baseTranspileOptions: ts.CompilerOptions = {
     ...Object.fromEntries(kept),
     ...EMIT_OPTIONS,
-    module: compilerOptions.module === ts.ModuleKind.CommonJS ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext,
     sourceMap: true,
     inlineSourceMap: false,
     inlineSources: false,
   };
+  const packageType = nearestPackageType(outDir);
   for (const sourceFile of collectModelOutputFiles(modelOutput)) {
     const rel = path.relative(modelOutput, canonicalPath(sourceFile));
     const emittedJs = path.join(destDir, rel.replace(/\.ts$/, '.js').replace(/\.mts$/, '.mjs').replace(/\.cts$/, '.cjs'));
     const raw = fs.readFileSync(sourceFile, 'utf8');
     const rewritten = remapModelFileImports(session, sourceFile, raw, emittedJs, effectiveRoot, outDir);
+    const transpileOptions: ts.CompilerOptions = {
+      ...baseTranspileOptions,
+      module: remappedModuleKind(sourceFile, compilerOptions, packageType),
+    };
     const transpiled = session.transpileModule(sourceFile, rewritten, transpileOptions);
     const wantsMap = compilerOptions.sourceMap === true && !inline;
     const outputText = wantsMap ? transpiled.outputText : transpiled.outputText.replace(/\r?\n\/\/# sourceMappingURL=.*$/m, '');
@@ -632,7 +690,7 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
   // The original sources are what the check program holds; it also writes the declarations, to memory.
   using program = session.openProgram({ root, sources: parsed.fileNames, configFile, flags: run.tscArguments, onInput: observe });
   const writesDeclarations = project.declaration && !project.noEmit;
-  const declarations = writesDeclarations ? program.emitToMemory('declarations') : undefined;
+  let declarations = writesDeclarations ? program.emitToMemory('declarations') : undefined;
   const sources = projectSources(program);
   const effectiveRoot = effectiveRootDir(project, sources);
   const modelOutput = golemConfig.contracts.ModelBoundary?.output ? canonicalPath(golemConfig.contracts.ModelBoundary.output) : undefined;
@@ -647,6 +705,29 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
   if (unbuilt.length > 0) {
     process.stdout.write(`${unbuilt.join('\n')}\n`);
     return 1;
+  }
+  // When declaration emit was skipped solely due to filtered TS6059 errors on `modelOutput`, retry with `noEmitOnError: false`.
+  if (remapModels && writesDeclarations && declarations?.emitSkipped === true && diagnostics.length === 0) {
+    using declProgram = session.openProgram({
+      root,
+      sources: parsed.fileNames,
+      configFile,
+      flags: run.tscArguments,
+      compilerOptionOverrides: { noEmitOnError: false },
+      onInput: observe,
+    });
+    declarations = declProgram.emitToMemory('declarations');
+  }
+  if (remapModels && declarations !== undefined) {
+    const keptFiles = new Map<string, string>();
+    const keptSources = new Map<string, string>();
+    for (const [file, text] of declarations.files) {
+      const origin = declarations.sources.get(file);
+      if (origin !== undefined && isInsideDirectory(modelOutput, canonicalPath(origin))) continue;
+      keptFiles.set(file, text);
+      if (origin !== undefined) keptSources.set(file, origin);
+    }
+    declarations = { ...declarations, files: keptFiles, sources: keptSources };
   }
   const checkFailed = diagnostics.length > 0;
   // Like the compiler: a failed check still emits unless noEmitOnError is set. The exit status is the check's: 2 when it wrote the declarations, else 1.
@@ -692,13 +773,17 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
     const rewrite = rewrites.get(posix(path.relative(root, source.fileName)));
     const rewritten = rewrite && applyRewrites(source.text, rewrite, source.fileName);
     let text = rewritten ? rewritten.code : source.text;
+    let map = rewritten?.map;
     if (remapModels && codecImportSpecifier !== undefined) {
-      const remappedText = remapStaticModelImports(session, source.fileName, text, modelOutput, codecImportSpecifier);
-      if (remappedText !== text) text = remappedText;
+      const remappedStatic = remapStaticModelImports(session, source.fileName, text, modelOutput, codecImportSpecifier);
+      if (remappedStatic !== undefined) {
+        text = remappedStatic.code;
+        map = map === undefined ? remappedStatic.map : composeSourceMaps(remappedStatic.map, map);
+      }
     }
     if (text !== source.text) {
       overlays.set(source.fileName, text);
-      if (rewritten) rewriteMaps.set(path.resolve(source.fileName), rewritten.map);
+      if (map !== undefined) rewriteMaps.set(path.resolve(source.fileName), map);
     }
   }
   // An inline map is asked of the compiler as a map file, composed like any other, and written into the JavaScript from the composed map.

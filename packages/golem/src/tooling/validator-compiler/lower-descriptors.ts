@@ -1,7 +1,6 @@
 import { assertNever } from '../../assert-never.js';
 import { jsonEqual } from '../../json-equal.js';
 import type { ModelConstraint, ModelTypeDescriptor } from '../../model-registry.js';
-import { GENERATED_MODEL_SCHEMA_REF_PREFIX, MODEL_INSTANCE_KEYWORD } from '../../schema-keywords.js';
 import { isKnownFormat } from '../../validation-formats.js';
 import { GolemDiagnosticSeverity, compareText, isRecord, type GolemDiagnostic, type GolemProfile } from '../generator-core.js';
 import { isRuntimeFunction } from '../rt.js';
@@ -11,7 +10,16 @@ import {
   serdeWireDescriptor,
   validationBindingId,
 } from '../schema.js';
-import { codecShortName, type SchemaGraph, type SchemaNode } from '../schema-graph.js';
+import { codecShortName, type SchemaGraph } from '../schema-graph.js';
+import {
+  buildCodecAliasIndex,
+  resolveCodecId,
+  rewriteSchemaReferences,
+  withoutKey,
+  type CodecAliasIndex,
+  type GraphDefinitionTarget,
+  type GraphNodeEntry,
+} from './codec-resolve.js';
 import { lower } from './lower.js';
 import type { CompileInput, CompileOptions } from './options.js';
 import {
@@ -46,42 +54,7 @@ interface LoweringResult {
   readonly diagnostics: readonly GolemDiagnostic[];
 }
 
-interface GraphNodeEntry {
-  readonly graph: SchemaGraph;
-  readonly node: SchemaNode;
-}
-
 type MutableFunction = { -readonly [Key in keyof IrFunction]: IrFunction[Key] };
-
-/**
- * The codecs compiled from `graphs`: every validating node and every reachable non-off node.
- * Matches `validation-plan.ts`'s `compiledCodecIds` rule exactly.
- */
-export function compiledGraphCodecIds(
-  graphs: readonly SchemaGraph[],
-  defaultValidation: GolemProfile['validation'],
-): ReadonlySet<string> {
-  const entries = graphs
-    .flatMap(graph => [...graph.nodes.values()].map(node => ({ graph, node })))
-    .sort((left, right) => compareText(left.node.codecId, right.node.codecId) || compareText(left.node.id, right.node.id));
-  const own = new Map<string, GraphNodeEntry>();
-  for (const entry of entries) {
-    if (entry.node.kind !== 'reference') own.set(entry.node.codecId, entry);
-  }
-  const compiled = new Set<string>();
-  const pending = defaultValidation === false ? [] : [...own.values()].filter(({ node }) => node.validation !== false);
-  for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
-    if (compiled.has(entry.node.codecId)) continue;
-    compiled.add(entry.node.codecId);
-    for (const edge of entry.node.edges) {
-      const reached = entry.graph.nodes.get(edge);
-      if (reached === undefined) continue;
-      const target = reached.kind === 'reference' ? own.get(reached.codecId) : { node: reached, graph: entry.graph };
-      if (target !== undefined && target.node.validation !== false) pending.push(target);
-    }
-  }
-  return compiled;
-}
 
 function holdsNonFiniteNumber(value: unknown): boolean {
   if (typeof value === 'number') return !Number.isFinite(value);
@@ -104,7 +77,7 @@ function allDistinct(values: readonly unknown[]): boolean {
 }
 
 function unwrapSdkNode(descriptor: ModelTypeDescriptor): ModelTypeDescriptor {
-  const sdkNode = (descriptor as { readonly sdkNode?: unknown }).sdkNode;
+  const { sdkNode } = descriptor;
   if (typeof sdkNode !== 'string') return descriptor;
   return {
     kind: 'generated-model',
@@ -178,6 +151,23 @@ function constraintsAreDirect(constraints: readonly ModelConstraint[] | undefine
   return true;
 }
 
+interface DirectCheckContext {
+  readonly graph: SchemaGraph;
+  readonly index: CodecAliasIndex;
+}
+
+/** Whether `name` resolves to a compiled graph node (or is ambiguous and should error in direct lowering). */
+function hasCompiledGraphTarget(name: string, context: DirectCheckContext): boolean {
+  const { compiledNodes, localAliases, globalAliases } = context.index;
+  if (compiledNodes.has(name)) return true;
+  const preferred = localAliases.get(context.graph);
+  const candidates = preferred?.get(name)
+    ?? preferred?.get(codecShortName(name))
+    ?? globalAliases.get(name)
+    ?? globalAliases.get(codecShortName(name));
+  return candidates !== undefined && candidates.size > 0;
+}
+
 /**
  * True when `descriptor` (on `plane`) can be lowered directly to `IrSchema` without falling back
  * to JSON Schema serialization + `lower.ts`.
@@ -185,6 +175,7 @@ function constraintsAreDirect(constraints: readonly ModelConstraint[] | undefine
 function canLowerDirectly(
   raw: ModelTypeDescriptor,
   plane: 'model' | 'wire',
+  context: DirectCheckContext,
   seen: Set<ModelTypeDescriptor> = new Set(),
 ): boolean {
   const descriptor = unwrapSdkNode(raw);
@@ -193,7 +184,7 @@ function canLowerDirectly(
   try {
     if (plane === 'wire' && descriptor.serde !== undefined) {
       const wire = serdeWireDescriptor(descriptor.serde);
-      if (wire !== undefined) return canLowerDirectly(wire, 'wire', seen);
+      if (wire !== undefined) return canLowerDirectly(wire, 'wire', context, seen);
     }
     if (!constraintsAreDirect(descriptor.constraints)) return false;
     if (descriptor.constraints !== undefined) {
@@ -221,54 +212,50 @@ function canLowerDirectly(
       case 'literal':
       case 'class-value':
       case 'reference':
-      case 'generated-model':
         return true;
+      case 'generated-model': {
+        const short = generatedModelShortName(descriptor.id);
+        if (context.index.opaqueReferenceIds.has(short) || context.index.opaqueReferenceIds.has(descriptor.id)) {
+          return true;
+        }
+        // A generated-model referencing an extraRoot (not in compiledNodes) must route through fallback.
+        return hasCompiledGraphTarget(short, context) || hasCompiledGraphTarget(descriptor.id, context);
+      }
       case 'array':
-        return canLowerDirectly(descriptor.item, plane, seen);
+        return canLowerDirectly(descriptor.item, plane, context, seen);
       case 'tuple':
         if (descriptor.rest !== undefined && descriptor.rest.index !== descriptor.items.length) return false;
-        return descriptor.items.every(item => canLowerDirectly(item, plane, seen))
-          && (descriptor.rest === undefined || canLowerDirectly(descriptor.rest.item, plane, seen));
+        return descriptor.items.every(item => canLowerDirectly(item, plane, context, seen))
+          && (descriptor.rest === undefined || canLowerDirectly(descriptor.rest.item, plane, context, seen));
       case 'object':
-        return Object.values(descriptor.properties).every(prop => canLowerDirectly(prop, plane, seen))
+        return Object.values(descriptor.properties).every(prop => canLowerDirectly(prop, plane, context, seen))
           && (typeof descriptor.additionalProperties !== 'object'
-            || canLowerDirectly(descriptor.additionalProperties, plane, seen));
+            || canLowerDirectly(descriptor.additionalProperties, plane, context, seen));
       case 'union': {
-        const present = descriptor.variants.filter(v => v.kind !== 'undefined');
+        const present = descriptor.variants
+          .map((variant, index) => ({ variant, index }))
+          .filter(({ variant }) => variant.kind !== 'undefined');
         if (descriptor.discriminator !== undefined) {
           if (descriptor.discriminator.defaultVariant !== undefined) return false;
           // Model plane with class variants emits golemModelInstance + anyOf + not; delegate to lower().
-          if (plane === 'model' && present.some(v => modelClassId(v) !== undefined)) return false;
-          const allStringTags = descriptor.variants.every((v, index) => {
-            if (v.kind === 'undefined') return true;
-            const values = descriptor.discriminator?.variants[index]?.values ?? [];
-            return values.length > 0 && values.every(item => typeof item === 'string' && item !== '');
-          });
+          if (plane === 'model' && present.some(({ variant }) => modelClassId(variant) !== undefined)) return false;
+          const tags = present.map(({ index }) => descriptor.discriminator?.variants[index]?.values ?? []);
+          const allStringTags = tags.every(values =>
+            values.length > 0 && values.every(item => typeof item === 'string' && item !== ''));
           if (!allStringTags) return false;
+          // Overlapping discriminator tags fall back to lower() (matching lower.ts's allDistinct check).
+          if (!allDistinct(tags.flat())) return false;
         }
-        return present.every(v => canLowerDirectly(v, plane, seen));
+        return present.every(({ variant }) => canLowerDirectly(variant, plane, context, seen));
       }
       case 'intersection':
-        return descriptor.variants.every(v => canLowerDirectly(v, plane, seen));
+        return descriptor.variants.every(v => canLowerDirectly(v, plane, context, seen));
       default:
         return assertNever(descriptor);
     }
   } finally {
     seen.delete(descriptor);
   }
-}
-
-function schemaNodeAliases(node: SchemaNode): readonly string[] {
-  return [...new Set([node.codecId, node.id, node.name, codecShortName(node.name)])];
-}
-
-function addAlias(target: Map<string, Set<string>>, alias: string, codecId: string): void {
-  let set = target.get(alias);
-  if (set === undefined) {
-    set = new Set();
-    target.set(alias, set);
-  }
-  set.add(codecId);
 }
 
 /** Collect all `$ref` strings inside a raw JSON Schema tree. */
@@ -377,71 +364,57 @@ export function lowerDescriptors(
   input: DescriptorCompileInput,
   options: Pick<CompileOptions, 'unknownFormats' | 'documentName' | 'locate'>,
 ): LoweringResult {
-  const entries = input.graphs
-    .flatMap(graph => [...graph.nodes.values()].map(node => ({ graph, node })))
-    .sort((left, right) => compareText(left.node.codecId, right.node.codecId) || compareText(left.node.id, right.node.id));
-  const compiledIds = compiledGraphCodecIds(input.graphs, input.defaultValidation);
+  const index = buildCodecAliasIndex(input.graphs, input.defaultValidation);
+  const {
+    compiledNodes,
+    globalAliases,
+    localAliases,
+    localModelDefinitions,
+    localWireDefinitions,
+    opaqueReferenceIds,
+  } = index;
 
-  const compiledNodes = new Map<string, GraphNodeEntry>();
-  const globalAliases = new Map<string, Set<string>>();
-  const localAliases = new Map<SchemaGraph, Map<string, Set<string>>>();
-  const opaqueReferenceIds = new Set<string>();
-
-  for (const graph of input.graphs) {
-    const graphAliases = new Map<string, Set<string>>();
-    localAliases.set(graph, graphAliases);
-    for (const node of graph.nodes.values()) {
-      if (node.validation === false) {
-        opaqueReferenceIds.add(node.codecId);
-        opaqueReferenceIds.add(node.name);
-        opaqueReferenceIds.add(node.id);
-      }
-      if (node.kind === 'reference') continue;
-      for (const alias of schemaNodeAliases(node)) {
-        addAlias(graphAliases, alias, node.codecId);
-        addAlias(globalAliases, alias, node.codecId);
-      }
-    }
-  }
-  for (const entry of entries) {
-    if (entry.node.kind === 'reference' || !compiledIds.has(entry.node.codecId)) continue;
-    if (!compiledNodes.has(entry.node.codecId)) compiledNodes.set(entry.node.codecId, entry);
-  }
-
-  const codecIdOf = (name: string, graph: SchemaGraph | undefined, place: string): string | undefined => {
-    if (compiledNodes.has(name)) return name;
-    const preferred = graph === undefined ? undefined : localAliases.get(graph);
-    const candidates = preferred?.get(name)
-      ?? preferred?.get(codecShortName(name))
-      ?? globalAliases.get(name)
-      ?? globalAliases.get(codecShortName(name));
-    if (candidates && candidates.size > 1) {
-      throw new TypeError(
-        `Cannot compile validators: ${place} ${JSON.stringify(name)} `
-        + `is ambiguous between codec identities ${[...candidates].sort().map(id => JSON.stringify(id)).join(', ')}. `
-        + 'Regenerate the referenced model manifest with an unambiguous codec identity.',
-      );
-    }
-    return candidates?.values().next().value;
-  };
+  const codecIdOf = (name: string, graph: SchemaGraph | undefined, place: string): string | undefined =>
+    resolveCodecId(name, {
+      hasExact: id => compiledNodes.has(id),
+      preferredAliases: graph === undefined ? undefined : localAliases.get(graph),
+      globalAliases,
+      place,
+    });
 
   // Partition compiled roots into direct-lowered vs JSON-Schema fallback.
   const directRoots = new Map<string, { readonly entry: GraphNodeEntry; readonly plane: 'model' | 'wire' }>();
-  const fallbackRawRoots = new Map<string, { readonly schema: unknown; readonly graph?: SchemaGraph; readonly wire: boolean }>();
+  const fallbackRawRoots = new Map<string, {
+    readonly schema: unknown;
+    readonly graph?: SchemaGraph;
+    readonly wire: boolean;
+    readonly definitions?: ReadonlyMap<string, GraphDefinitionTarget>;
+  }>();
 
   for (const [codecId, entry] of compiledNodes) {
     const { node, graph } = entry;
-    if (canLowerDirectly(node.descriptor, 'model')) {
+    const directContext: DirectCheckContext = { graph, index };
+    if (canLowerDirectly(node.descriptor, 'model', directContext)) {
       directRoots.set(codecId, { entry, plane: 'model' });
     } else {
-      fallbackRawRoots.set(codecId, { schema: node.modelJsonSchema ?? node.jsonSchema, graph, wire: false });
+      fallbackRawRoots.set(codecId, {
+        schema: node.modelJsonSchema ?? node.jsonSchema,
+        graph,
+        wire: false,
+        definitions: localModelDefinitions.get(graph),
+      });
     }
     if (!node.sameSchema) {
       const wireId = `${codecId}#wire`;
-      if (canLowerDirectly(node.descriptor, 'wire')) {
+      if (canLowerDirectly(node.descriptor, 'wire', directContext)) {
         directRoots.set(wireId, { entry, plane: 'wire' });
       } else {
-        fallbackRawRoots.set(wireId, { schema: node.jsonSchema, graph, wire: true });
+        fallbackRawRoots.set(wireId, {
+          schema: node.jsonSchema,
+          graph,
+          wire: true,
+          definitions: localWireDefinitions.get(graph),
+        });
       }
     }
     if (node.modelOnlyJsonSchema !== undefined) {
@@ -455,67 +428,26 @@ export function lowerDescriptors(
     fallbackRawRoots.set(id, { schema, wire: id.endsWith('#wire') || id.endsWith('#wire-only') });
   }
 
-  // Rewrite `golem:model:*` refs and `golemModelInstance` names inside fallback roots so `lower()` resolves them.
+  // Rewrite `golem:model:*` refs, `golemModelInstance` names, and owned `#/$defs/*` refs inside fallback roots.
   const allRootIds = new Set<string>([...directRoots.keys(), ...fallbackRawRoots.keys()]);
-  const rewriteFallbackSchema = (value: unknown, graph: SchemaGraph | undefined, wire: boolean): unknown => {
-    const active = new WeakSet<object>();
-    const visit = (current: unknown): unknown => {
-      if (!Array.isArray(current) && !isRecord(current)) return current;
-      if (active.has(current)) return current;
-      active.add(current);
-      try {
-        if (Array.isArray(current)) return current.map(visit);
-        const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-        for (const [key, item] of Object.entries(current)) {
-          if (key === '$ref' && typeof item === 'string' && item.startsWith(GENERATED_MODEL_SCHEMA_REF_PREFIX)) {
-            const reference = item.slice(GENERATED_MODEL_SCHEMA_REF_PREFIX.length);
-            const hash = reference.indexOf('#');
-            const name = hash < 0 ? reference : reference.slice(0, hash);
-            const residualPlane = hash < 0 ? undefined : reference.slice(hash);
-            const resolved = codecIdOf(name, graph, 'generated model schema reference');
-            if (resolved === undefined || !allRootIds.has(resolved)) {
-              throw new TypeError(`Cannot compile validators: generated model schema reference ${JSON.stringify(name)} is unresolved.`);
-            }
-            if (residualPlane !== undefined) {
-              const target = `${resolved}${residualPlane}`;
-              if (!allRootIds.has(target)) {
-                throw new TypeError(
-                  `Cannot compile validators: residual schema ${JSON.stringify(target)} is unresolved. `
-                  + 'Regenerate the referenced model manifest so it publishes residual schemas.',
-                );
-              }
-              result[key] = target;
-              continue;
-            }
-            result[key] = wire && allRootIds.has(`${resolved}#wire`) ? `${resolved}#wire` : resolved;
-            continue;
-          }
-          if (key === MODEL_INSTANCE_KEYWORD && isRecord(item)) {
-            const { of, among } = item;
-            const idOf = (name: unknown): unknown => (typeof name === 'string' ? codecIdOf(name, graph, `the ${MODEL_INSTANCE_KEYWORD} model name`) ?? name : name);
-            result[key] = {
-              ...item,
-              ...(of === undefined ? {} : { of: idOf(of) }),
-              ...(Array.isArray(among) ? { among: among.map(idOf) } : {}),
-            };
-            continue;
-          }
-          result[key] = visit(item);
-        }
-        return result;
-      } finally {
-        active.delete(current);
-      }
-    };
-    return visit(value);
-  };
+  const hasAnyRoot = (id: string): boolean => allRootIds.has(id);
+  const rewriteFallbackSchema = (
+    value: unknown,
+    graph: SchemaGraph | undefined,
+    wire: boolean,
+    definitions: ReadonlyMap<string, GraphDefinitionTarget> | undefined,
+  ): unknown => rewriteSchemaReferences(value, {
+    hasSchema: hasAnyRoot,
+    preferredAliases: graph === undefined ? undefined : localAliases.get(graph),
+    globalAliases,
+    preferredDefinitions: definitions,
+    wire,
+  });
 
   const fallbackRoots = new Map<string, unknown>();
-  for (const [id, { schema, graph, wire }] of fallbackRawRoots) {
-    const rewritten = rewriteFallbackSchema(schema, graph, wire);
-    fallbackRoots.set(id, isRecord(rewritten) && rewritten.$id === id
-      ? Object.fromEntries(Object.entries(rewritten).filter(([k]) => k !== '$id'))
-      : rewritten);
+  for (const [id, { schema, graph, wire, definitions }] of fallbackRawRoots) {
+    const rewritten = rewriteFallbackSchema(schema, graph, wire, definitions);
+    fallbackRoots.set(id, isRecord(rewritten) && rewritten.$id === id ? withoutKey(rewritten, '$id') : rewritten);
   }
 
   // Promote every direct root transitively referenced by `fallbackRoots` or `extraResources` into `fallbackRoots` so `lower()` sees its full schema/evaluation.
@@ -532,11 +464,11 @@ export function lowerDescriptors(
     const direct = directRoots.get(ref);
     if (!direct) continue;
     directRoots.delete(ref);
-    const raw = direct.plane === 'wire' ? direct.entry.node.jsonSchema : (direct.entry.node.modelJsonSchema ?? direct.entry.node.jsonSchema);
-    const rewritten = rewriteFallbackSchema(raw, direct.entry.graph, direct.plane === 'wire');
-    const cleaned = isRecord(rewritten) && rewritten.$id === ref
-      ? Object.fromEntries(Object.entries(rewritten).filter(([k]) => k !== '$id'))
-      : rewritten;
+    const wire = direct.plane === 'wire';
+    const raw = wire ? direct.entry.node.jsonSchema : (direct.entry.node.modelJsonSchema ?? direct.entry.node.jsonSchema);
+    const definitions = wire ? localWireDefinitions.get(direct.entry.graph) : localModelDefinitions.get(direct.entry.graph);
+    const rewritten = rewriteFallbackSchema(raw, direct.entry.graph, wire, definitions);
+    const cleaned = isRecord(rewritten) && rewritten.$id === ref ? withoutKey(rewritten, '$id') : rewritten;
     fallbackRoots.set(ref, cleaned);
     const nestedRefs = new Set<string>();
     collectRawRefs(cleaned, nestedRefs);
@@ -843,6 +775,7 @@ export function lowerDescriptors(
         if (table !== undefined) {
           const prop = table.propertyName;
           const tags = present.map(({ index }) => table.variants[index]?.values ?? []);
+          const distinctTags = allDistinct(tags.flat());
           const branches = present.map(({ variant }, pos) => {
             const branchId = allocFunction();
             const branchEdges: { readonly to: number; readonly resource: string }[] = [];
@@ -863,29 +796,30 @@ export function lowerDescriptors(
             sameValue.push({ to: branchId, resource });
             return branchId;
           });
-          checks.push({
-            kind: 'union',
-            exactlyOne: true,
-            branches,
-            discriminator: { property: prop, tags },
-          });
+          checks.push(distinctTags
+            ? { kind: 'union', exactlyOne: true, branches, discriminator: { property: prop, tags } }
+            : { kind: 'union', exactlyOne: false, branches });
           break;
         }
         // Pure literal union collapses to a single IrLiteral check (matching lower.ts).
-        const allLiterals = present.every(({ variant }) => {
+        const literalValues: unknown[] = [];
+        let allLiterals = true;
+        for (const { variant } of present) {
           const v = unwrapSdkNode(variant);
-          return v.kind === 'literal'
+          if (v.kind === 'literal'
             && (v.constraints === undefined || v.constraints.length === 0)
             && (v.validations === undefined || v.validations.length === 0)
             && v.serde === undefined
-            && !holdsNonFiniteNumber(v.value);
-        });
-        if (allLiterals) {
-          const values = present.map(({ variant }) => (unwrapSdkNode(variant) as Extract<ModelTypeDescriptor, { readonly kind: 'literal' }>).value);
-          if (allDistinct(values)) {
-            checks.push({ kind: 'literal', values });
+            && !holdsNonFiniteNumber(v.value)) {
+            literalValues.push(v.value);
+          } else {
+            allLiterals = false;
             break;
           }
+        }
+        if (allLiterals && allDistinct(literalValues)) {
+          checks.push({ kind: 'literal', values: literalValues });
+          break;
         }
         if (present.length === 1) {
           const only = lowerDescriptor(present[0].variant, graph, resource, plane, keepPredicates, executableBindings, sameValue);
@@ -926,7 +860,7 @@ export function lowerDescriptors(
     if (constraints.length > 0) {
       if (hasInteger && descriptor.kind !== 'number') {
         const typeCheckIndex = checks.findIndex(c => c.kind === 'type');
-        if (typeCheckIndex < 0) checks.unshift({ kind: 'type', names: ['integer'] });
+        if (typeCheckIndex < 0) checks.push({ kind: 'type', names: ['integer'] });
       }
       let minLength: number | undefined;
       let maxLength: number | undefined;
