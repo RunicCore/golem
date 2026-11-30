@@ -218,7 +218,7 @@ interface JsonTypeStripPlan {
  * generated code holds for the writers of the union. A negative result is a value that no variant takes (not an object, or an object that
  * the union rejects): the codec reports it, so strip leaves the value as it is.
  */
-export type StripPick = (value: object) => number;
+type StripPick = (value: object) => number;
 
 /** A tagged union: the pick of each direction, the plan of each variant in the order of the pick, and the plan of the declared default after them when there is one. */
 interface TaggedStripPlan {
@@ -501,7 +501,7 @@ function levelValues(level: object): readonly unknown[] {
 /**
  * True when `level` and everything below it fits in `levels` levels and the budget. Cycles and shared nodes spend the budget or
  * reach the depth, so it answers false for them. When it answers false the exact walk reads the value again, so a getter runs
- * twice. It allocates one array of values for each object (`levelValues`); an array level allocates nothing.
+ * twice. Walks arrays, model instances, and plain objects directly with zero intermediate array allocations.
  */
 function fitsPlainWalk(level: object, levels: number): boolean {
   if (levels < 1 || --plainWalkBudget < 0) return false;
@@ -954,7 +954,7 @@ export function decodeGeneratedModelTrusted(
 export function deserializeDate(value: unknown, path: IssuePath = activeConversionPath): Date {
   const date = typeof value === 'string' && isDateTime(value) ? new Date(value.startsWith('60', 17) ? `${value.slice(0, 17)}59${value.slice(19)}` : value) : undefined;
   if (!date || !Number.isFinite(date.getTime())) {
-    throw conversionError(LibErrorKind.Deserialization, 'Expected a date-time string.', path, undefined, true);
+    throw conversionError(LibErrorKind.Deserialization, 'Expected a date-time string.', path, undefined, true, { reasonKind: 'invalidDate' });
   }
   return date;
 }
@@ -965,7 +965,7 @@ export function deserializeDate(value: unknown, path: IssuePath = activeConversi
  */
 export function wireChecked(expected: 'string' | 'number' | 'boolean', deserialize: (value: unknown) => unknown): (value: unknown) => unknown {
   return (value) => {
-    if (typeof value !== expected) throw conversionError(LibErrorKind.Deserialization, `Expected a ${expected}.`, activeConversionPath, undefined, true);
+    if (typeof value !== expected) throw conversionError(LibErrorKind.Deserialization, `Expected a ${expected}.`, activeConversionPath, undefined, true, { reasonKind: 'expectedType', expected });
     return deserialize(value);
   };
 }

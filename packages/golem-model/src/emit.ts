@@ -1,4 +1,4 @@
-import { deduplicateProjections, isGeneratedBrandKey, isGolemTagKey, linkedClassNames } from '@exprtlabs/golem/internal/type-analysis';
+import { deduplicateProjections, isGeneratedBrandKey, isGolemTagKey, linkedClassNames, modelClassRegistrationKey, type ProgramModelClassCount } from '@exprtlabs/golem/internal/type-analysis';
 import { DEFAULT_MODEL_SUFFIXES } from './plan.js';
 import * as ts from '@exprtlabs/golem/internal/ts';
 import { PACKAGE_VERSION } from './package-info.js';
@@ -57,7 +57,7 @@ import {
 } from '@exprtlabs/golem/internal/emitter';
 import { anonymousShapeKeys, childDescriptors, createSchemaGraph, codecPublicId, internDescriptors, mapNamedTypes, nodeHoldsSequence, type SchemaGraph, type SchemaNode } from '@exprtlabs/golem/internal/schema-graph';
 import { compareText, type GolemProfile } from '@exprtlabs/golem/generator-api';
-import { assertNever, displayPath, RESERVED_MODEL_MEMBERS } from '@exprtlabs/golem/internal/generator-support';
+import { assertNever, canonicalPath, displayPath, RESERVED_MODEL_MEMBERS } from '@exprtlabs/golem/internal/generator-support';
 import type { ManifestIndex } from '@exprtlabs/golem/internal/type-analysis';
 import type { ModelBoundary, ModelSpecification } from '@exprtlabs/golem/internal/type-analysis';
 import { descriptorBuilder, describeRootKind, nonObjectRootDiagnostic, propertyType } from '@exprtlabs/golem/internal/type-analysis';
@@ -978,6 +978,10 @@ interface AppOutputs {
     /** The SDK's own type of each node it exports a type for, by codec id: the module that declares it and its export name. */
     readonly types: ReadonlyMap<string, { readonly file: string; readonly name: string }>;
   }[];
+  /** Direct `extends model<T>()` class counts across the whole program, by specification. */
+  readonly programModelClasses?: ReadonlyMap<ModelSpecification, ProgramModelClassCount>;
+  /** Project root (tsconfig directory) used for portable relative file hashes in class registration keys. */
+  readonly root?: string;
 }
 
 /** How this companion relates to the companions of the files its source imports. */
@@ -1697,13 +1701,42 @@ function emitCodecSection(context: EmitContext): CodecSection {
     if (codecId !== undefined && !sourceNames.has(codecId)) sourceNames.set(codecId, name);
   }
   const sourceName = (node: SchemaNode): string => sourceNames.get(node.codecId) ?? node.name;
-  const nestedConstruct = (name: string, className?: string): Code => {
+  const specByName = new Map(graph.emitted.map((specification) => [specification.name, specification] as const));
+  const classCountsFor = (short: string, className: string): { readonly totalForId: number; readonly sameNameCount: number; readonly specFile: string | undefined } => {
+    const spec = specByName.get(short);
+    const programCount = spec ? appOutputs.programModelClasses?.get(spec) : undefined;
+    if (programCount !== undefined) {
+      return {
+        totalForId: programCount.totalForId,
+        sameNameCount: programCount.byName.get(className) ?? 0,
+        specFile: spec?.sourceFile.fileName,
+      };
+    }
+    const linked = context.linkedByName.get(short) ?? [];
+    return {
+      totalForId: linked.length,
+      sameNameCount: linked.filter((item) => item === className).length,
+      specFile: spec?.sourceFile.fileName,
+    };
+  };
+  const nestedConstruct = (name: string, className?: string, classFile?: string): Code => {
     const node = [...schemaGraph.nodes.values()].find((item) => item.codecId === name || item.name === name);
     const short = node === undefined ? name : sourceName(node);
     const id = node?.codecId ?? name;
-    // A model with several linked classes registers each under `<id>#<class>`; the type names which one.
-    if (className !== undefined && context.linkedByName.get(short)?.includes(className) && (context.linkedByName.get(short)?.length ?? 0) > 1) {
-      return code`${rt.serde.requireIModelClass}(${literal(`${id}#${className}`)})`;
+    // A model with several linked classes registers each under `<id>#<class>` (or `<id>#<hash>:<class>` across files).
+    if (className !== undefined) {
+      const counts = classCountsFor(short, className);
+      if (counts.totalForId > 1) {
+        const file = classFile ?? counts.specFile ?? context.source;
+        const root = appOutputs.root ?? graph.identityRoot;
+        const key = modelClassRegistrationKey(
+          id,
+          className,
+          portableRelativeFilename(canonicalPath(file), canonicalPath(root)),
+          counts,
+        );
+        return code`${rt.serde.requireIModelClass}(${literal(key)})`;
+      }
     }
     return code`${rt.serde.requireIModelClass}(${literal(id)})`;
   };
@@ -1757,11 +1790,11 @@ function emitCodecSection(context: EmitContext): CodecSection {
       ...(context.codecData ? { codecData: context.codecData } : {}),
       serde: serdeResolver(context),
       nestedConstruct,
-      nestedBase: (name: string, className?: string): Code | undefined => {
+      nestedBase: (name: string, className?: string, _classFile?: string): Code | undefined => {
         const node = [...schemaGraph.nodes.values()].find((item) => item.codecId === name || item.name === name);
         if (!node) return undefined;
         const short = sourceName(node);
-        if (className !== undefined && context.linkedByName.get(short)?.includes(className) && (context.linkedByName.get(short)?.length ?? 0) > 1) {
+        if (className !== undefined && classCountsFor(short, className).totalForId > 1) {
           return undefined;
         }
         if (context.fileLocalNames.has(short) && !context.objectOnlyNames.has(short)) {

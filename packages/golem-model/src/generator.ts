@@ -32,7 +32,7 @@ import {
 } from './emit.js';
 import type { SchemaGraph, SchemaNode } from '@exprtlabs/golem/internal/schema-graph';
 import type { ModelSpecification } from '@exprtlabs/golem/internal/type-analysis';
-import { assertModelLevelsWithinProject, collectSpecifications } from '@exprtlabs/golem/internal/type-analysis';
+import { assertModelLevelsWithinProject, collectSpecifications, countProgramModelClasses } from '@exprtlabs/golem/internal/type-analysis';
 import { discoverModelManifests } from '@exprtlabs/golem/manifest';
 import { loadModelManifests, sdkModelFiles } from '@exprtlabs/golem/internal/type-analysis';
 import type { ManifestIndex } from '@exprtlabs/golem/internal/type-analysis';
@@ -684,6 +684,7 @@ export function generate(context: GolemModelContext): GolemModelResult {
   }
   const codecData = codecDataOf(normalized.hooks);
   const validatorEnhancer = validatorEnhancerOf(normalized.hooks);
+  const programModelClasses = countProgramModelClasses(program, checker, specifications);
   for (const { graph, schemaGraph, siblingWire, siblingRecursion, cyclicSiblings } of graphSchemaPairs) {
     const { source, output } = graph;
     const content = withUnionDiscriminatorCode(source, () => emitSource(
@@ -698,6 +699,8 @@ export function generate(context: GolemModelContext): GolemModelResult {
       {
         ...(validators ? { validators: { module: validatorsOutput, exports: validators.exports, fastExports: validators.fastExports, passExports: validators.passExports } } : {}),
         sdkCodecs: sdks.map((sdk) => ({ file: sdk.codecsFile, graph: sdk.graph, types: sdkOwnTypes(sdk) })),
+        programModelClasses,
+        root: tsconfigDirectory,
       },
       codecData,
       validatorEnhancer,

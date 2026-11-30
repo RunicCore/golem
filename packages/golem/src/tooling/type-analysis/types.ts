@@ -978,11 +978,12 @@ function describeModelReference(scope: DescribeScope, call: DescribeCall, found:
   const generatedName = localModel ? modelNames.get(localModel.declaration) : undefined;
   if (generatedName) {
     const className = type.getSymbol()?.getName();
+    const classDecl = classMatch ? resolveSymbol(scope.checker, type.getSymbol())?.declarations?.find(ts.isClassDeclaration) : undefined;
     return withMetadata({
       kind: 'reference',
       name: generatedName,
       ...(!localModel?.emitClass ? { projection: true as const } : {}),
-      ...(classMatch ? { construct: true as const, ...(className ? { className } : {}) } : {}),
+      ...(classMatch ? { construct: true as const, ...(className ? { className } : {}), ...(classDecl ? { classFile: canonicalFilename(classDecl.getSourceFile().fileName) } : {}) } : {}),
     }, metadata);
   }
   return undefined;

@@ -40,10 +40,7 @@ export function conversionError(
       ...(extra?.maxDepth === undefined ? {} : { maxDepth: extra.maxDepth }),
       ...(extra?.expected === undefined ? {} : { expected: extra.expected }),
     };
-  const hasKeyedTemplate = kind === LibErrorKind.Deserialization
-    && (extra?.reasonKind === 'unknownDiscriminator'
-      || extra?.reasonKind === 'maxDepth'
-      || extra?.reasonKind === 'expectedObject');
+  const hasKeyedTemplate = kind === LibErrorKind.Deserialization && extra?.reasonKind !== undefined;
   const issue = createTranslatedIssue(detail, path, IssueSource.Serde, {
     representation: kind === LibErrorKind.Serialization ? IssueRepresentation.Model : IssueRepresentation.Wire,
     message,

@@ -115,9 +115,7 @@
         ],
         "ignoreDependencies": [
           "ttsc",
-          "ajv",
-          "typia",
-          "zod"
+          "typia"
         ]
       },
       "packages/*": {
@@ -127,7 +125,8 @@
       },
       "packages/golem": {
         "entry": [
-          "src/runtime-sdk.ts"
+          "src/runtime-sdk.ts",
+          "src/runtime-sdk-serde.ts"
         ],
         "project": [
           "src/**/*.ts"
@@ -155,10 +154,7 @@
         ]
       }
     },
-    "ignoreUnresolved": [
-      "\\.generated\\.js$",
-      "^\\.\\./shared/"
-    ]
+    "ignoreUnresolved": []
   },
   "jscpd": {
     "path": [

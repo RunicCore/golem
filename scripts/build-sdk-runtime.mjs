@@ -1,7 +1,8 @@
 // Bundles the SDK runtime entry of @exprtlabs/golem into the files that @exprtlabs/golem-openapi-ts ships in `sdk-runtime/`.
 // A standalone SDK copies them, so its runtime needs no installed golem. The files are:
-//   runtime.impl.ts   the minified bundle behind `// @ts-nocheck`; tsc copies a .ts value file to the SDK's outDir, but not a .js and .d.ts pair
-//   runtime.ts        the facade: it casts each name of the bundle to its declared type in the entry, one statement per name so that a bundler keeps only the names an SDK imports
+//   <domain>.impl.ts  minified domain bundles behind `// @ts-nocheck` (validation.impl.ts, serde.impl.ts, client.impl.ts, client-validation.impl.ts, temporal.impl.ts) plus shared `chunk-*.ts` files; tsc copies a .ts value file to the SDK's outDir, but not a .js and .d.ts pair
+//   <domain>.ts       typed per-domain facades casting each export to its declared type so consumers pull only their domain chunk
+//   runtime.ts        backwards-compatible barrel re-exporting all domain facades
 //   runtime.types.ts  the types barrel over the copied declaration files in types/
 // The output depends on the compiled entry only, so two builds of one source give the same bytes.
 // `--check` builds the files in memory and fails when the files on disk differ, which a `tsc` run on the entry alone leaves stale.

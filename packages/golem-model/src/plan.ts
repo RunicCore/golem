@@ -143,6 +143,11 @@ function parseIssueMessagesConfig(
     if (new Set(packages).size !== packages.length) {
       throw new Error('Duplicate model.issueMessages.packages entries.');
     }
+    for (const pkgDir of packages) {
+      if (canonicalPath(path.join(pkgDir, ISSUE_MESSAGES_FILENAME)) === resolvedOutput) {
+        throw new Error(`model.issueMessages.output ${displayPath(resolvedOutput)} collides with package scan output in ${displayPath(pkgDir)}.`);
+      }
+    }
   }
   return { function: fnName, output: resolvedOutput, packages };
 }

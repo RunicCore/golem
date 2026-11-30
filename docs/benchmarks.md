@@ -146,11 +146,11 @@ Hand-written code copies each field and converts each date, and checks nothing. 
 | Tuple | 0.37 | 0.73 | 0.61 | 0.78 |
 | Optional fields | 0.51 | 0.81 | 0.70 | 0.87 |
 
-They were measured on Golem 1.2.0 (`bench:handwritten`). Golem uses a generated JSON string writer for `stringify`, while the hand-written baseline calls `JSON.stringify` without validation. To measure them on your machine, run `npm run bench:handwritten`.
+They are point-in-time v1.2.0 snapshots measured with `npm run bench:handwritten`. Golem uses a generated JSON string writer for `stringify`, while the hand-written baseline calls `JSON.stringify` without validation. Run `npm run bench:handwritten` to reproduce them on your machine.
 
 ## Split SDK bundle size and build speed
 
-`npm run bench:extras` measures three extra v1.2.0 dimensions on your machine:
+These figures are point-in-time v1.2.0 snapshots reproducible via `npm run bench:extras`, which measures three extra dimensions on your machine:
 
 - **Split SDK validator bundle size** (minified and gzipped with `esbuild`): one split standalone operation validator vs the full 5-operation SDK, Zod, and Ajv. On Golem 1.2.0, one split validator bundles to **4.98 KB gzip** (vs **19.3 KB** for the full 5-operation SDK, **38.6 KB** for Ajv, and **92.7 KB** for Zod).
 - **Full error collection (`failFast: false`)**: Golem's single-pass full validator vs Zod, Ajv (`allErrors: true`), and `class-validator` (`stopAtFirstError: false`).

@@ -225,6 +225,18 @@ export const ISSUE_MESSAGE_TEMPLATES = {
     plural: false,
     defaultValue: '{{expected}} expected an object.',
   },
+  'golem.deserialization.invalidDate': {
+    plural: false,
+    defaultValue: 'Expected a date-time string.',
+  },
+  'golem.deserialization.invalidTemporal': {
+    plural: false,
+    defaultValue: 'Expected a Temporal.{{expected}} string.',
+  },
+  'golem.deserialization.expectedType': {
+    plural: false,
+    defaultValue: 'Expected a {{expected}}.',
+  },
 } as const satisfies Readonly<Record<string, IssueMessageTemplate>>;
 
 export type SharedIssueKey = keyof typeof ISSUE_MESSAGE_TEMPLATES;
@@ -355,6 +367,15 @@ export function issueMessageSpec(detail: IssueDetail): IssueMessageSpec {
       }
       if (detail.reasonKind === 'expectedObject' && detail.expected !== undefined) {
         return specFor('golem.deserialization.expectedObject', { expected: detail.expected });
+      }
+      if (detail.reasonKind === 'invalidDate') {
+        return specFor('golem.deserialization.invalidDate', {});
+      }
+      if (detail.reasonKind === 'invalidTemporal' && detail.expected !== undefined) {
+        return specFor('golem.deserialization.invalidTemporal', { expected: detail.expected });
+      }
+      if (detail.reasonKind === 'expectedType' && detail.expected !== undefined) {
+        return specFor('golem.deserialization.expectedType', { expected: detail.expected });
       }
       return specFor('golem.deserialization', {});
     }

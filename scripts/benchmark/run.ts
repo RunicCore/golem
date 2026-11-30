@@ -57,7 +57,11 @@ export function adapterRounds(adapters: readonly AdapterId[], rounds: number): A
   return Array.from({ length: rounds }, (_, round) => {
     if (count === 0) return [];
     const shift = Math.floor((round * count) / rounds);
-    const rotated = Array.from({ length: count }, (_, index) => adapters[(index + shift) % count]!);
+    const rotated = Array.from({ length: count }, (_, index) => {
+      const adapter = adapters[(index + shift) % count];
+      if (adapter === undefined) throw new Error(`Missing adapter at rotated index ${(index + shift) % count}`);
+      return adapter;
+    });
     return round % 2 === 1 ? rotated.reverse() : rotated;
   });
 }

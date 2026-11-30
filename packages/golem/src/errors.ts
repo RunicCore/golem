@@ -33,6 +33,7 @@ export type DeserializationReasonKind =
   | 'expectedObject'
   | 'invalidDate'
   | 'invalidTemporal'
+  | 'expectedType'
   | 'serde';
 
 /** What failed, with the typed fields of that code. */

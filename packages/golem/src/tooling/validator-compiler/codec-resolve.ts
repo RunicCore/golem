@@ -64,7 +64,7 @@ export function ownedGraphDefinitions(
   return owned;
 }
 
-export function schemaNodeAliases(node: SchemaNode): readonly string[] {
+function schemaNodeAliases(node: SchemaNode): readonly string[] {
   return [...new Set([node.codecId, node.id, node.name, codecShortName(node.name)])];
 }
 
@@ -77,7 +77,7 @@ function addAlias(target: Map<string, Set<string>>, alias: string, codecId: stri
   codecIds.add(codecId);
 }
 
-export function collectGraphNodeEntries(graphs: readonly SchemaGraph[]): GraphNodeEntry[] {
+function collectGraphNodeEntries(graphs: readonly SchemaGraph[]): GraphNodeEntry[] {
   return graphs
     .flatMap(graph => [...graph.nodes.values()].map(node => ({ graph, node })))
     .sort((left, right) => compareText(left.node.codecId, right.node.codecId) || compareText(left.node.id, right.node.id));

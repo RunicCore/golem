@@ -40,7 +40,8 @@ export function summarize(samples: readonly BatchSample[]): OpsPerSec {
   }).sort((a, b) => a - b);
   const middle = values.length >> 1;
   const median = values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
-  const p95 = values[Math.min(values.length - 1, Math.ceil(values.length * 0.95) - 1)]!;
+  const p95 = values[Math.min(values.length - 1, Math.ceil(values.length * 0.95) - 1)];
+  if (p95 === undefined) throw new Error('Cannot summarize: missing p95 sample');
   const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
   const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
   const cv = Math.sqrt(variance) / mean;
@@ -54,7 +55,9 @@ export function summarize(samples: readonly BatchSample[]): OpsPerSec {
 function controlSpread(control: readonly Pick<MeasuredCase, 'samples'>[]): number {
   if (control.length === 0) throw new Error('Cannot take the control spread: no control case');
   const spreads = control.map(c => { const { median, min, max } = summarize(c.samples); return (max - min) / median; }).sort((a, b) => a - b);
-  return spreads[Math.min(spreads.length - 1, Math.ceil(spreads.length * 0.9) - 1)]!;
+  const p90 = spreads[Math.min(spreads.length - 1, Math.ceil(spreads.length * 0.9) - 1)];
+  if (p90 === undefined) throw new Error('Cannot take the control spread: missing p90 spread');
+  return p90;
 }
 
 export function buildResults(input: BuildInput): BenchmarkResults {

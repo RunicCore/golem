@@ -26,13 +26,18 @@ import {
   schemaIssueMessage,
 } from '@exprtlabs/golem/internal/generator-support';
 import {
+  deserializeDate,
   nestingDepthError,
   parseJson,
   rejectModelObject,
   unknownDiscriminatorValue,
+  wireChecked,
 } from '@exprtlabs/golem/internal/model-runtime';
+import { deserializeTemporalInstant } from '@exprtlabs/golem/temporal';
 import { ModelValidator } from '@exprtlabs/golem/validation';
 import { generate } from '@exprtlabs/golem-model/generator';
+import { plan as modelPlan } from '@exprtlabs/golem-model/plan';
+import { Temporal as PolyfillTemporal } from 'temporal-polyfill';
 import { buildModelProject, createModelProject, writeModelSources } from './model-project.js';
 
 function extractScanKeys(source: string, fnName = 't'): Map<string, string> {
@@ -505,5 +510,107 @@ test('custom output, dotted function name, packages partitioning (zero duplicate
       },
     }),
     /RUNM1093/,
+  );
+});
+
+test('custom translator translates deserializeDate, deserializeTemporalInstant, and wireChecked failures', () => {
+  const dict: Record<string, string> = {
+    'golem.deserialization.invalidDate': 'Date invalide.',
+    'golem.deserialization.invalidTemporal': 'Temporal invalide',
+    'golem.deserialization.expectedType': 'Type attendu invalide',
+  };
+  const prevTemporal = (globalThis as { Temporal?: unknown }).Temporal;
+  (globalThis as { Temporal?: unknown }).Temporal = PolyfillTemporal;
+  setIssueTranslator((key, opts) => {
+    if (key === 'golem.deserialization.invalidTemporal') return `Temporal ${String(opts.expected)} invalide`;
+    if (key === 'golem.deserialization.expectedType') return `Attendu: ${String(opts.expected)}`;
+    return dict[key] ?? opts.defaultValue;
+  });
+  try {
+    assert.throws(
+      () => deserializeDate('not-a-date'),
+      (error: unknown) => {
+        assert.ok(error instanceof LibError);
+        assert.equal(error.kind, LibErrorKind.Deserialization);
+        assert.equal(error.issues[0].message, 'Date invalide.');
+        return true;
+      },
+    );
+
+    assert.throws(
+      () => deserializeTemporalInstant('bad-instant' as never),
+      (error: unknown) => {
+        assert.ok(error instanceof LibError);
+        assert.equal(error.kind, LibErrorKind.Deserialization);
+        assert.equal(error.issues[0].message, 'Temporal Instant invalide');
+        return true;
+      },
+    );
+
+    const checkedNumber = wireChecked('number', (v) => v);
+    assert.throws(
+      () => checkedNumber('not-a-number'),
+      (error: unknown) => {
+        assert.ok(error instanceof LibError);
+        assert.equal(error.kind, LibErrorKind.Deserialization);
+        assert.equal(error.issues[0].message, 'Attendu: number');
+        return true;
+      },
+    );
+  } finally {
+    setIssueTranslator(undefined);
+    if (prevTemporal === undefined) delete (globalThis as { Temporal?: unknown }).Temporal;
+    else (globalThis as { Temporal?: unknown }).Temporal = prevTemporal;
+  }
+});
+
+test('scan file includes minProperties/maxProperties and discriminated union field keys, and output/packages collision throws', (t) => {
+  const project = createModelProject(t, { prefix: 'golem-i18n-fields-' });
+  writeModelSources(project.sourceRoot, {
+    'shapes.model.ts': `import type { IObject } from '@exprtlabs/golem/model';
+    import type { Discriminator, MaxProperties, MinProperties } from '@exprtlabs/golem/tags';
+    type EventA = { kind: 'a'; value: number };
+    type EventB = { kind: 'b'; label: string };
+    export type TShapes = IObject<{
+      attrs: Record<string, string> & MinProperties<1> & MaxProperties<3>;
+      event: (EventA | EventB) & Discriminator<'kind'>;
+    }>;`,
+  });
+
+  const scanOutput = path.join(project.root, '.golem/models/issue-messages.generated.ts');
+  const result = generate({
+    root: project.root,
+    profile: { validation: true },
+    issueMessages: {
+      function: 't',
+      output: scanOutput,
+      packages: [],
+    },
+  });
+  const scan = result.artifacts.find(a => a.path === scanOutput);
+  assert.ok(scan, 'scan file emitted');
+  const keys = extractScanKeys(scan.content, 't');
+  assert.ok(keys.has('TShapes.attrs.tooSmall'), 'expected TShapes.attrs.tooSmall for MinProperties');
+  assert.ok(keys.has('TShapes.attrs.tooBig'), 'expected TShapes.attrs.tooBig for MaxProperties');
+  assert.ok(keys.has('TShapes.event.literal'), 'expected TShapes.event.literal for discriminated union');
+  assert.ok(keys.has('golem.deserialization.invalidDate'));
+  assert.ok(keys.has('golem.deserialization.invalidTemporal'));
+  assert.ok(keys.has('golem.deserialization.expectedType'));
+
+  // model.issueMessages.output colliding with <pkg>/issue-messages.generated.ts throws.
+  assert.throws(
+    () => modelPlan.declare({
+      configFile: path.join(project.root, 'golem.yaml'),
+      directory: project.root,
+      tsconfig: path.join(project.root, 'tsconfig.json'),
+      profile: { validation: true, allowAny: false, unknownFormats: 'error' },
+      block: {
+        issueMessages: {
+          output: 'src/billing/issue-messages.generated.ts',
+          packages: ['src/billing'],
+        },
+      },
+    }),
+    /collides with package scan output/,
   );
 });

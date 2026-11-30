@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import * as ts from '../typescript-ns.js';
 import { canonicalPath, displayPath } from '../generator-core.js';
+import { inNodeModules, portableRelativeFilename } from '../path-identity.js';
 import { canonicalFilename, generatedFilename, isModelFileName, type ModelBoundary } from './project.js';
 import type { ModelSpecification } from './models.js';
 import { isGolemSourceFile, isGolemTagKey, propertyKey } from './tags.js';
@@ -157,6 +159,90 @@ export function modelSpecificationForClass(
  * Every exported class of the model's file that extends the model's generated base, whatever its
  * name. A class that extends another such class is a subclass and does not link.
  */
+export interface ModelClassCounts {
+  readonly totalForId: number;
+  readonly sameNameCount: number;
+}
+
+/**
+ * Single source of truth for the registration key of a `class C extends model<T>()` declaration.
+ * One class for a model registers under `codecId`; multiple classes register under `codecId#className`,
+ * or `codecId#<8-char-sha256(portableFile)>:className` when two files declare the same class name for one model.
+ */
+export function modelClassRegistrationKey(
+  codecId: string,
+  className: string,
+  portableFile: string,
+  counts: ModelClassCounts,
+): string {
+  if (counts.totalForId <= 1) return codecId;
+  if (counts.sameNameCount > 1) {
+    const hash = createHash('sha256').update(portableFile).digest('hex').slice(0, 8);
+    return `${codecId}#${hash}:${className}`;
+  }
+  return `${codecId}#${className}`;
+}
+
+function directModelSpecificationForClass(
+  checker: ts.TypeChecker,
+  declaration: ts.ClassDeclaration,
+  specifications: readonly ModelSpecification[],
+): ModelSpecification | undefined {
+  for (const heritage of declaration.heritageClauses ?? []) {
+    if (heritage.token !== ts.SyntaxKind.ExtendsKeyword) continue;
+    for (const base of heritage.types) {
+      const typeArg = modelBaseCall(checker, base.expression);
+      if (typeArg === undefined) continue;
+      const typeName = serdeTypeName(typeArg);
+      const resolved = typeName ? resolvedSymbolAt(checker, typeName) : undefined;
+      for (const target of resolved?.declarations ?? []) {
+        const specification = specifications.find((candidate) =>
+          canonicalFilename(candidate.sourceFile.fileName) === canonicalFilename(target.getSourceFile().fileName)
+            && candidate.name === resolved?.name);
+        if (specification) return specification;
+      }
+    }
+  }
+  return undefined;
+}
+
+export interface ProgramModelClassCount {
+  readonly totalForId: number;
+  readonly byName: ReadonlyMap<string, number>;
+}
+
+/**
+ * Counts direct `extends model<T>()` classes across all project source files in `program` for each `ModelSpecification`.
+ */
+export function countProgramModelClasses(
+  program: ts.Program,
+  checker: ts.TypeChecker,
+  specifications: readonly ModelSpecification[],
+): ReadonlyMap<ModelSpecification, ProgramModelClassCount> {
+  const counts = new Map<ModelSpecification, { totalForId: number; byName: Map<string, number> }>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isClassDeclaration(node) && node.name !== undefined) {
+      const spec = directModelSpecificationForClass(checker, node, specifications);
+      if (spec !== undefined) {
+        let entry = counts.get(spec);
+        if (entry === undefined) {
+          entry = { totalForId: 0, byName: new Map() };
+          counts.set(spec, entry);
+        }
+        entry.totalForId += 1;
+        entry.byName.set(node.name.text, (entry.byName.get(node.name.text) ?? 0) + 1);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  for (const file of program.getSourceFiles()) {
+    if (file.isDeclarationFile || program.isSourceFileDefaultLibrary(file) || inNodeModules(file.fileName)) continue;
+    if (!file.text.includes('class') || !file.text.includes('extends')) continue;
+    visit(file);
+  }
+  return counts;
+}
+
 export function linkedClasses(
   checker: ts.TypeChecker,
   specification: ModelSpecification,

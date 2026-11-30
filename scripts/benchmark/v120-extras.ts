@@ -189,8 +189,11 @@ function measureBundle(entryFile: string, cwd: string): { rawBytes: number; minB
     write: false,
     absWorkingDir: cwd,
   });
-  const rawContent = raw.outputFiles[0]!.contents;
-  const minContent = minified.outputFiles[0]!.contents;
+  const rawFile = raw.outputFiles[0];
+  const minFile = minified.outputFiles[0];
+  if (rawFile === undefined || minFile === undefined) throw new Error(`esbuild produced no output for ${entryFile}`);
+  const rawContent = rawFile.contents;
+  const minContent = minFile.contents;
   return {
     rawBytes: rawContent.byteLength,
     minBytes: minContent.byteLength,
@@ -391,17 +394,21 @@ async function runErrorCollectionDimension(directory: string): Promise<ErrorColl
     { key: `${item.library}/invalid`, sampler: makeSyncSampler(item.invalid, value => typeof value === 'number' ? value : 1) },
   ]);
   const samples = new Map<string, BatchSample[]>(allRuns.map(r => [r.key, []]));
+  const requireEntry = <T>(value: T | undefined, label: string): T => {
+    if (value === undefined) throw new Error(`Missing benchmark entry: ${label}`);
+    return value;
+  };
   for (const step of schedule(allRuns.length, SETTINGS)) {
-    const item = allRuns[step.index]!;
+    const item = requireEntry(allRuns[step.index], `run index ${step.index}`);
     const sampled = item.sampler(step.durationMs);
-    if (step.timed) samples.get(item.key)!.push({ iterations: sampled.iterations, elapsedMs: sampled.elapsedMs });
+    if (step.timed) requireEntry(samples.get(item.key), item.key).push({ iterations: sampled.iterations, elapsedMs: sampled.elapsedMs });
   }
 
   return cases.map(item => ({
     library: item.library,
-    validOpsPerSec: summarize(samples.get(`${item.library}/valid`)!).median,
-    invalidOpsPerSec: summarize(samples.get(`${item.library}/invalid`)!).median,
-    errorCount: errorCounts.get(item.library)!,
+    validOpsPerSec: summarize(requireEntry(samples.get(`${item.library}/valid`), `${item.library}/valid`)).median,
+    invalidOpsPerSec: summarize(requireEntry(samples.get(`${item.library}/invalid`), `${item.library}/invalid`)).median,
+    errorCount: requireEntry(errorCounts.get(item.library), `${item.library} errorCount`),
   }));
 }
 
@@ -435,8 +442,13 @@ function runCodegenSpeedDimension(directory: string): CodegenSpeedRow[] {
 }
 
 function formatTable(rows: readonly (readonly string[])[]): string {
-  const widths = rows[0]!.map((_, col) => Math.max(...rows.map(row => row[col]!.length)));
-  return rows.map(row => row.map((cell, col) => col === 0 ? cell.padEnd(widths[col]!) : cell.padStart(widths[col]!)).join('  ')).join('\n');
+  const header = rows[0];
+  if (header === undefined) return '';
+  const widths = header.map((_, col) => Math.max(...rows.map(row => (row[col] ?? '').length)));
+  return rows.map(row => row.map((cell, col) => {
+    const width = widths[col] ?? 0;
+    return col === 0 ? cell.padEnd(width) : cell.padStart(width);
+  }).join('  ')).join('\n');
 }
 
 export async function main(): Promise<void> {

@@ -26,7 +26,7 @@ import { compileDescriptors } from '@exprtlabs/golem/internal/validator-compiler
 import * as validation from '@exprtlabs/golem/validation';
 import type { Validator } from '@exprtlabs/golem/validation';
 import { writeGeneratedArtifacts } from './fixture-project.js';
-import { createModelProject } from './model-project.js';
+import { buildModelProject, createModelProject } from './model-project.js';
 import { installCodecModel } from './register-codec-model.js';
 import { compileValidationPlan, compileValidatorModule } from './support/compiled-validators.js';
 import { workspace } from './support/process.js';
@@ -655,4 +655,118 @@ test('ModelValidator.messages() supports nested dotted shorthand and ownersForIs
   } finally {
     Reflect.deleteProperty(UserHolder.prototype, 'ghost');
   }
+});
+
+// ---------------------------------------------------------------------------
+// 11. Same-name model<T>() classes across two files in a parent model
+// ---------------------------------------------------------------------------
+
+test('Parent.fromWireFormat constructs the exact ItemView class from each file when two files share the class name', async (t: TestContext) => {
+  const { root } = createModelProject(t, {
+    prefix: 'golem-same-name-classes-',
+    name: 'same-name-classes',
+    linkTypescript: true,
+    packages: { '@exprtlabs/golem-model': path.join(workspace, 'packages/golem-model') },
+  });
+  const write = (rel: string, content: string): void => {
+    writeGeneratedArtifacts([{ path: path.join(root, rel), content }]);
+  };
+  write('golem.yaml', 'version: 1\nvalidation: true\nmodel: {}\n');
+  write(
+    'src/item.model.ts',
+    "import type { IModel } from '@exprtlabs/golem/model';\nexport type TItem = IModel<{ code: string }>;\n",
+  );
+  write(
+    'src/item-a.ts',
+    [
+      "import { model } from '@exprtlabs/golem/model';",
+      "import type { TItem } from './item.model.js';",
+      'export class ItemView extends model<TItem>() { readonly side = "a"; }',
+      '',
+    ].join('\n'),
+  );
+  write(
+    'src/item-b.ts',
+    [
+      "import { model } from '@exprtlabs/golem/model';",
+      "import type { TItem } from './item.model.js';",
+      'export class ItemView extends model<TItem>() { readonly side = "b"; }',
+      '',
+    ].join('\n'),
+  );
+  write(
+    'src/parent.model.ts',
+    [
+      "import { model, type IModel } from '@exprtlabs/golem/model';",
+      "import type { ItemView as ItemViewA } from './item-a.js';",
+      "import type { ItemView as ItemViewB } from './item-b.js';",
+      'export type TParent = IModel<{ first: ItemViewA; second: ItemViewB }>;',
+      'export class Parent extends model<TParent>() {}',
+      '',
+    ].join('\n'),
+  );
+
+  const built = await buildModelProject(root);
+  assert.equal(built.code, 0, built.stderr);
+
+  const [{ ItemView: ItemViewA }, { ItemView: ItemViewB }, { Parent }] = await Promise.all([
+    import(pathToFileURL(path.join(root, 'build/item-a.js')).href) as Promise<{ readonly ItemView: new () => { readonly code: string; readonly side: string } }>,
+    import(pathToFileURL(path.join(root, 'build/item-b.js')).href) as Promise<{ readonly ItemView: new () => { readonly code: string; readonly side: string } }>,
+    import(pathToFileURL(path.join(root, 'build/parent.model.js')).href) as Promise<{
+      readonly Parent: {
+        fromWireFormat(wire: unknown): { readonly first: { readonly code: string; readonly side: string }; readonly second: { readonly code: string; readonly side: string } };
+      };
+    }>,
+  ]);
+
+  const parent = Parent.fromWireFormat({ first: { code: 'alpha' }, second: { code: 'beta' } });
+  assert.ok(parent.first instanceof ItemViewA, 'first field must be an instance of item-a ItemView');
+  assert.equal(parent.first instanceof ItemViewB, false);
+  assert.equal(parent.first.side, 'a');
+  assert.equal(parent.first.code, 'alpha');
+
+  assert.ok(parent.second instanceof ItemViewB, 'second field must be an instance of item-b ItemView');
+  assert.equal(parent.second instanceof ItemViewA, false);
+  assert.equal(parent.second.side, 'b');
+  assert.equal(parent.second.code, 'beta');
+});
+
+// ---------------------------------------------------------------------------
+// 12. Anonymous/non-exported model with constraint-free TSerde under noUnusedLocals
+// ---------------------------------------------------------------------------
+
+test('anonymous nested model with constraint-free TSerde compiles cleanly under tsc --noUnusedLocals', async (t: TestContext) => {
+  const { root } = createModelProject(t, {
+    prefix: 'golem-unused-wire-',
+    name: 'unused-wire',
+    linkTypescript: true,
+    packages: { '@exprtlabs/golem-model': path.join(workspace, 'packages/golem-model') },
+    compilerOptions: { noUnusedLocals: true, noUnusedParameters: true },
+  });
+  const write = (rel: string, content: string): void => {
+    writeGeneratedArtifacts([{ path: path.join(root, rel), content }]);
+  };
+  write('golem.yaml', 'version: 1\nvalidation: true\nmodel: {}\n');
+  write(
+    'src/codec.ts',
+    [
+      'export function serializeTag(value: bigint): string { return value.toString(); }',
+      'export function deserializeTag(value: string): bigint { return BigInt(value); }',
+      '',
+    ].join('\n'),
+  );
+  write(
+    'src/holder.model.ts',
+    [
+      "import type { IObject } from '@exprtlabs/golem/model';",
+      "import type { TSerde } from '@exprtlabs/golem/tags';",
+      "import type { serializeTag, deserializeTag } from './codec.js';",
+      'type PlainBigInt = bigint & TSerde<typeof serializeTag, typeof deserializeTag>;',
+      'export type THolder = IObject<{ meta: { count: PlainBigInt } }>;',
+      '',
+    ].join('\n'),
+  );
+
+  const built = await buildModelProject(root);
+  assert.equal(built.code, 0, built.stderr);
 });

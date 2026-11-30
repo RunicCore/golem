@@ -15,7 +15,7 @@ import { PACKAGE_VERSION } from './package-info.js';
 import { ISSUE_MESSAGES_FILENAME, type IssueMessagesConfig } from './plan.js';
 import type { SourceModelGraph } from './emit.js';
 
-export const CODE_DUPLICATE_MODEL_OWNER = 'RUNM1093';
+const CODE_DUPLICATE_MODEL_OWNER = 'RUNM1093';
 
 const ALWAYS_SHARED_KEYS: readonly SharedIssueKey[] = [
   'golem.unknownKey',
@@ -24,6 +24,9 @@ const ALWAYS_SHARED_KEYS: readonly SharedIssueKey[] = [
   'golem.deserialization.unknownDiscriminator',
   'golem.deserialization.maxDepth',
   'golem.deserialization.expectedObject',
+  'golem.deserialization.invalidDate',
+  'golem.deserialization.invalidTemporal',
+  'golem.deserialization.expectedType',
 ];
 
 export interface ModelGraphPair {
@@ -221,9 +224,11 @@ function collectKeysFromRoot(ir: IrModule, rootFnId: number, out: CollectedKeys)
       case 'union':
         if (check.discriminator !== undefined) {
           out.shared.add('golem.literal');
+          addField(activeOwner, 'literal');
           if (check.discriminator.optional) {
             out.shared.add('golem.union.none');
             out.shared.add('golem.union.multiple');
+            addField(activeOwner, 'union');
           }
           for (const branch of check.branches) visitFn(branch, activeOwner);
         } else {

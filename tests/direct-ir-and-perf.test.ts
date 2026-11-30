@@ -445,7 +445,7 @@ test('9. Streaming stringify* skips intermediate wire allocation without wireOnl
   const toWireCoreMatch = /function toWireFormatEventCore\([\s\S]*?\n\}/.exec(source);
   assert.ok(toWireCoreMatch, 'expected toWireFormatEventCore');
   assert.equal(toWireCoreMatch[0].includes('...('), false, 'toWireFormat*Core must not use spread throwaway objects for optional fields');
-  assert.match(toWireCoreMatch[0], /wire\["note"\] =/);
+  assert.match(toWireCoreMatch[0], /defineModelProperty\(wire, "note",/);
 });
 
 test('10. Full validator parity: no double Array.isArray, no literal .some closure, hoisted formatTest', async () => {

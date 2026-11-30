@@ -818,6 +818,11 @@ function constraintEntries(
   }
 }
 
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === '__proto__') Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  else target[key] = value;
+}
+
 function mergeMapKeyword(
   target: Record<string, unknown>,
   keyword: string,
@@ -826,12 +831,12 @@ function mergeMapKeyword(
   if (!isRecord(value)) return false;
   const existing = Object.hasOwn(target, keyword) ? target[keyword] : undefined;
   if (existing !== undefined && !isRecord(existing)) return false;
-  const merged: Record<string, unknown> = Object.assign(Object.create(null) as Record<string, unknown>, isRecord(existing) ? existing : undefined);
+  const merged: Record<string, unknown> = isRecord(existing) ? { ...existing } : {};
   for (const name of Object.keys(value).sort()) {
     if (Object.hasOwn(merged, name) && merged[name] !== undefined && canonicalSchemaKey(merged[name]) !== canonicalSchemaKey(value[name])) return false;
-    merged[name] = value[name];
+    setOwn(merged, name, value[name]);
   }
-  target[keyword] = merged;
+  setOwn(target, keyword, merged);
   return true;
 }
 
@@ -875,7 +880,7 @@ function assembleConstraintSchemaInternal(
   options: AssemblyOptions,
   state: SchemaAssemblyState,
 ): Readonly<Record<string, unknown>> {
-  const direct: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+  const direct: Record<string, unknown> = {};
   const conflicts: JsonSchema[] = [];
   const sorted = [...(options.portable ? projectPortableConstraints(constraints, options) : constraints)].sort((left, right) => compareText(canonicalConstraintKey(left), canonicalConstraintKey(right)));
   for (const constraint of sorted) {
@@ -889,7 +894,7 @@ function assembleConstraintSchemaInternal(
         if (mergeMapKeyword(direct, keyword, value)) continue;
       }
       if (!Object.hasOwn(direct, keyword) || direct[keyword] === undefined) {
-        direct[keyword] = value;
+        setOwn(direct, keyword, value);
       } else if (canonicalSchemaKey(direct[keyword]) !== canonicalSchemaKey(value)) {
         conflicts.push({ [keyword]: value });
       }
@@ -946,27 +951,27 @@ function mergeContextualSchema(
   const structural = baseType === 'object' || baseType === 'array';
   if (!structural && !(typeof baseType === 'string' && scalarTypes.has(baseType))) return undefined;
   if (Object.hasOwn(constraints, 'allOf')) return undefined;
-  const result: Record<string, unknown> = Object.assign(Object.create(null) as Record<string, unknown>, base);
+  const result: Record<string, unknown> = { ...base };
   for (const [keyword, value] of Object.entries(constraints)) {
     const existing = Object.hasOwn(result, keyword) ? result[keyword] : undefined;
     if (existing === undefined) {
-      result[keyword] = value;
+      setOwn(result, keyword, value);
       continue;
     }
     if (canonicalSchemaKey(existing) === canonicalSchemaKey(value)) continue;
     if (keyword === 'type' || !structural) return undefined;
     if (lowerBoundKeywords.has(keyword)
       && typeof existing === 'number' && typeof value === 'number') {
-      result[keyword] = Math.max(existing, value);
+      setOwn(result, keyword, Math.max(existing, value));
       continue;
     }
     if (upperBoundKeywords.has(keyword)
       && typeof existing === 'number' && typeof value === 'number') {
-      result[keyword] = Math.min(existing, value);
+      setOwn(result, keyword, Math.min(existing, value));
       continue;
     }
     if (schemaValuedKeywords.has(keyword)) {
-      result[keyword] = mergeSchemaValues(existing, value);
+      setOwn(result, keyword, mergeSchemaValues(existing, value));
       continue;
     }
     return undefined;

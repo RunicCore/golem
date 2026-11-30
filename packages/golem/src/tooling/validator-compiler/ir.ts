@@ -4,7 +4,7 @@ import type { ImportedFunction } from '../../model-registry.js';
 export type IrTypeName = 'string' | 'number' | 'integer' | 'boolean' | 'null' | 'object' | 'array';
 
 /** `type`: the value must be one of the named types. */
-export interface IrType {
+interface IrType {
   readonly kind: 'type';
   readonly names: readonly IrTypeName[];
 }

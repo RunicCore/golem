@@ -43,7 +43,7 @@ export class AmbiguousUnionConversionError extends Error {
  * A tagged variant whose serde writes no object: the wire value has no tag to dispatch on, so golem cannot tell the variant from the
  * others. A generator stops with the code of an ambiguous union.
  */
-export class TaggedSerdeWireError extends AmbiguousUnionConversionError {
+class TaggedSerdeWireError extends AmbiguousUnionConversionError {
   constructor(variant: ModelTypeDescriptor, wire: ModelTypeDescriptor) {
     super([variant], `The variant ${describeVariant(variant)} of a tagged union has a serde whose wire form is ${wire.kind}, not an object that holds the tag, so golem cannot dispatch it. Write the variant as an object with the tag, or take the serde off it.`);
   }
@@ -53,7 +53,7 @@ export class TaggedSerdeWireError extends AmbiguousUnionConversionError {
  * The test of the JSON view, as code: `key` is an own enumerable property of `object`. Every generated read of a field
  * (`presentValueCode`) builds on this one fragment; the validators' runtime `isPresent` (validation-runtime.ts) is the same rule.
  */
-export function ownEnumerableCode(object: Code, key: Code): Code {
+function ownEnumerableCode(object: Code, key: Code): Code {
   return code`Object.prototype.propertyIsEnumerable.call(${object}, ${key})`;
 }
 
@@ -62,7 +62,7 @@ export function ownEnumerableCode(object: Code, key: Code): Code {
  * reads the field from `object`. `presentValue` is the same rule as runtime code: it runs in the library, not in a generated
  * file, so it cannot be built from a Code fragment.
  */
-export function presentValueCode(object: Code, key: Code, read: Code): Code {
+function presentValueCode(object: Code, key: Code, read: Code): Code {
   return code`${ownEnumerableCode(object, key)} ? ${read} : undefined`;
 }
 
@@ -541,7 +541,7 @@ export function valueConversion(descriptor: ModelTypeDescriptor): ValueConversio
 }
 
 /** A named variant: a model, or a named alias that a node of the walker's graph holds. */
-export type NamedTypeDescriptor = Extract<ModelTypeDescriptor, { readonly kind: 'reference' | 'generated-model' }>;
+type NamedTypeDescriptor = Extract<ModelTypeDescriptor, { readonly kind: 'reference' | 'generated-model' }>;
 
 function isNamed(descriptor: ModelTypeDescriptor): descriptor is NamedTypeDescriptor {
   return descriptor.kind === 'reference' || descriptor.kind === 'generated-model';

@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as ts from './typescript-ns.js';
@@ -8,11 +7,11 @@ import { REWRITE_IMPORT_PREFIX } from './rewrite.js';
 import { ExtensionFaultError, checkedResult, editsOverlap } from './rewrite-participant.js';
 import type { LoadedParticipant, RewriteCore } from './rewrite-participant.js';
 import type { FileRewrite, RewriteEdit, RewriteImport } from './rewrite.js';
-import { inNodeModules, isInstalledFile, relativeSpecifierOf } from './path-identity.js';
+import { inNodeModules, isInstalledFile, portableRelativeFilename, relativeSpecifierOf } from './path-identity.js';
 import { createProjectProgram, canonicalFilename, companionFilename, isGeneratedCompanion, modelBoundary, retainedProgramSession, type ModelBoundary } from './type-analysis/project.js';
 import { packageSpecifier } from './package-specifier.js';
 import { fieldProvenance } from './type-analysis/projections.js';
-import { declaredModelAlias, foreignModelReason, modelBaseCall, modelDeclarationKind, resolvedSymbolAt, serdeTypeName, symbolAt } from './type-analysis/symbols.js';
+import { declaredModelAlias, foreignModelReason, modelBaseCall, modelClassRegistrationKey, modelDeclarationKind, resolvedSymbolAt, serdeTypeName, symbolAt } from './type-analysis/symbols.js';
 
 interface ScanInput {
   /** Absolute project root; file paths in results are relative to it. */
@@ -359,10 +358,6 @@ function registeredModelOf(
 interface ModelClassStats {
   readonly byId: ReadonlyMap<string, number>;
   readonly byIdAndName: ReadonlyMap<string, number>;
-}
-
-function shortPathHash(portablePath: string): string {
-  return crypto.createHash('sha256').update(portablePath).digest('hex').slice(0, 8);
 }
 
 /** How many classes register for each model across `files`: with several, none is the default and each registers under `<id>#<class>` (or `<id>#<fileHash>:<class>` when two files share the same class name for one model). */
@@ -778,9 +773,7 @@ function scanFile(
   for (const { name, id, end } of classes) {
     const totalForId = stats?.byId.get(id) ?? 0;
     const sameNameCount = stats?.byIdAndName.get(`${id}\0${name}`) ?? 0;
-    const key = totalForId > 1
-      ? (sameNameCount > 1 ? `${id}#${shortPathHash(portable(root, file.fileName))}:${name}` : `${id}#${name}`)
-      : id;
+    const key = modelClassRegistrationKey(id, name, portableRelativeFilename(canonicalPath(file.fileName), canonicalPath(root)), { totalForId, sameNameCount });
     if (hasRegisterIModelClassStatement(file, key, name)) continue;
     const statement = `registerIModelClass(${JSON.stringify(key)}, ${name});`;
     scan.edits.push(insertion(end, `\n${REWRITE_IMPORT_PREFIX}${statement}`));

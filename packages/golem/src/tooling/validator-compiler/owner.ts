@@ -4,7 +4,7 @@ import type { IrCheck, IrObject, IrProperty, IrSchema } from './ir.js';
  * Stamp `ownerPrefix` on the root `IrObject` check of a named declaration and `owner` (`<Decl>.<field>`) on each
  * declared `IrProperty`. Anonymous inline objects receive neither `ownerPrefix` nor `owner`.
  */
-export function stampObjectOwner(object: IrObject, declName: string): IrObject {
+function stampObjectOwner(object: IrObject, declName: string): IrObject {
   const properties: IrProperty[] = object.properties.map(property => ({
     ...property,
     owner: `${declName}.${property.key}`,
@@ -20,7 +20,7 @@ export function stampObjectOwner(object: IrObject, declName: string): IrObject {
  * Propagate `declName` to the root object check(s) of a named model schema, following same-value `allOf` and
  * `validation` wrappers without descending into child properties or array items.
  */
-export function stampRootSchemaOwner(
+function stampRootSchemaOwner(
   schema: IrSchema,
   declName: string,
   functions: readonly { body: IrSchema }[],

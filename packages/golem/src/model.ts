@@ -42,7 +42,15 @@ export type IModel<
 > = IObject<Fields, Options>;
 
 
-type ModelInitBuiltin = Date | RegExp | URL | ArrayBufferView | ArrayBuffer | ReadonlyMap<unknown, unknown> | ReadonlySet<unknown>;
+type ModelInitBuiltin =
+  | Date
+  | RegExp
+  | URL
+  | ArrayBufferView
+  | ArrayBuffer
+  | ReadonlyMap<unknown, unknown>
+  | ReadonlySet<unknown>
+  | { readonly [Symbol.toStringTag]: `Temporal.${string}` };
 
 /** Constructor values may contain existing nested models or nested initializers. */
 export type ModelInit<Value> = Value extends ModelInitBuiltin ? Value
