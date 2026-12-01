@@ -81,7 +81,7 @@ An error prints its code, location when known, and message, then stops generatio
 
 ### NEST1202
 
-**Version without URI routing.** A method or class declares `@Version()`, but `uriVersioning` of the docs job isn't URI versioning, so the version has no distinct OpenAPI path. **Fix:** Set `uriVersioning: { type: URI }` in the docs job, or remove `@Version()`.
+**Version without URI routing.** A method or class declares `@Version()`, but `uriVersioning` of the docs job isn't URI versioning, so the version has no distinct OpenAPI path. **Fix:** Set `uriVersioning: { type: 'URI' }` in the docs job, or remove `@Version()`.
 
 ### NEST1203
 
@@ -558,7 +558,7 @@ Golem reads a model from a model file only. A shared folder or an installed pack
 **Golem ignores a file in a shared package.** A shared package declares models and holds no `golem.yaml` and no generated file. This code reports a shared model file that declares a model and has one of these:
 
 - A `golem.yaml` in its package folder, or in a folder between the file and its package folder.
-- A generated file beside it: `*.generated.ts`, `.generated.js` or `.generated.d.ts`.
+- A generated file beside it: `*.generated.ts`, `*.generated.js` or `*.generated.d.ts`.
 
 Golem does not read the `golem.yaml` and does not use the generated file. The app uses its own generated file in `model.output`. This is a warning: generation continues.
 

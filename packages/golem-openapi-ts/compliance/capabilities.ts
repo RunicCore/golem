@@ -377,7 +377,7 @@ const CAPABILITY_RECORDS: readonly CapabilityRecord[] = [
   ...recordsFor({
     capability: 'custom-codec-boundaries',
     surface: 'runtime',
-    limitations: ['Custom encoders, decoders, serializers, and stream framers are caller-supplied per media type (exact key, then type/subtype, then `*/*`).'],
+    limitations: ['Custom encoders, decoders, serializers, and stream framers are caller-supplied per media type (exact key, then type/subtype, then */*).'],
     evidenceIds: ['conformance-custom-codec-boundaries', 'response-codec-cleanup'],
   }, OPENAPI_VERSIONS, ALL_PROFILES, 'opt-in'),
   ...recordsFor({

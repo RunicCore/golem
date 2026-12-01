@@ -50,7 +50,7 @@ A `Date` converts in these ways:
 
 A function, a symbol or an array hole is not a JSON value and fails the JSON check.
 
-`WireFormat<T>` names the JSON shape of a model. Generated JSON types end in `JSON`, such as `TTaskJSON`.
+`WireFormat<T>` names the JSON shape of a model (`IModel` or `IObject`). For `IObject` declarations, Golem also generates `<Alias>JSON` type aliases (such as `TMoneyJSON`); `IModel` declarations use `WireFormat<T>`.
 
 ## Change the JSON form
 
