@@ -18,6 +18,6 @@ export function createApiOperation<Input, Result, Options = unknown>(
 export type {
   BodyEncoder, BodyEncoderContext, ClientOptions, EncodedBody, EncodingMetadata, MutualTlsTransport, OperationCodecs,
   ParameterSerializer, ParameterSerializerContext, RequestOptions, ResponseDecoder, ResponseHeaderDecoder, ResponseHeaderDecoderContext,
-  RuntimeResponseContract, RuntimeSecuritySchemes, ServerObject, StreamDecoder, StreamDecoderContext, UndeclaredResponseError,
+  RuntimeResponseContract, RuntimeSecuritySchemes, ServerObject, StreamDecoder, StreamDecoderContext, UndeclaredResponseError, WireBinaryCodec,
 } from './client-runtime/core.js';
 export type { AuthContext, BasicAuthValue, BasicCredentials, TokenAuthValue } from './client-runtime/security.js';

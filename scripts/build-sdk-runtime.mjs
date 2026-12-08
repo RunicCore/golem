@@ -23,7 +23,7 @@ const barrelTypes = [
     'ApiOperation', 'AuthContext', 'BasicAuthValue', 'BasicCredentials', 'BodyEncoder', 'BodyEncoderContext', 'ClientOptions', 'EncodedBody',
     'EncodingMetadata', 'MutualTlsTransport', 'OperationCodecs', 'ParameterSerializer',
     'ParameterSerializerContext', 'RequestOptions', 'ResponseHeaderDecoder', 'ResponseHeaderDecoderContext', 'RuntimeResponseContract',
-    'RuntimeSecuritySchemes', 'StreamDecoder', 'StreamDecoderContext', 'TokenAuthValue', 'UndeclaredResponseError',
+    'RuntimeSecuritySchemes', 'StreamDecoder', 'StreamDecoderContext', 'TokenAuthValue', 'UndeclaredResponseError', 'WireBinaryCodec',
   ]],
   ['conversion', ['StripPlan']],
   ['object-codec', ['DecodeOptions', 'EncodeOptions', 'SerdeOptions', 'ValidateOptions']],

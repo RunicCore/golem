@@ -657,6 +657,7 @@ ${join(operationImports.flatMap(({ security }) => security ? [code`  ...${securi
   const aliases_ = join([
     code`export type ${exported('ClientOptions')} = ${optionsType};`,
     code`export type ${exported('RequestOptions')} = ${profile.validation ? code`${runtimeNamespace}.RequestOptions` : code`Omit<${runtimeNamespace}.RequestOptions, 'validate'>`};`,
+    code`export type ${exported('WireBinaryCodec')} = ${runtimeNamespace}.WireBinaryCodec;`,
     ...(undeclared ? [
       code`export type ${exported('UndeclaredResponseError')} = ${runtimeNamespace}.UndeclaredResponseError;`,
       code`export function ${exportedName(`is${clientName}UndeclaredResponseError`)}(error: unknown): error is ${runtimeNamespace}.UndeclaredResponseError {\n  return ${rt.client.isUndeclaredResponseError}(error, ${literal(clientName)});\n}`,

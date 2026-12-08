@@ -62,6 +62,12 @@ export function encodeBody(
       `Custom ${metadata.requiredCodec} required for operation ${operation} media ${contentType} type ${metadata.schemaType || 'ambiguous'}`,
     );
   }
+  if (runtime.options.codec && isJsonMediaType(contentType)) {
+    const encoded = runtime.options.codec.encode(value);
+    const body = new Uint8Array(encoded.byteLength);
+    body.set(encoded);
+    return { body, contentType: runtime.options.codec.mediaType };
+  }
   if (essence.includes('json')) {
     return { body: JSON.stringify(value), contentType };
   }
