@@ -317,3 +317,106 @@ void client;
   assert.equal(err.status, 400);
   assert.deepEqual(err.body, { message: 'invalid' });
 });
+
+test('responseDecoders override codec.decode for BIN_TYPE or */*, while application/json decoder only runs on JSON wire responses', async () => {
+  const { codec: binOverrideCodec, decodedHeaders: binOverrideDecoded } = createTestCodec();
+  const binOverride = new ClientRuntime('Codec', {
+    baseUrl: 'https://api.test',
+    codec: binOverrideCodec,
+    responseDecoders: { [BIN_TYPE]: async () => ({ source: 'bin-decoder' }) },
+  });
+  const binResult = await binOverride.readResponse<DecodedResponse<{ source: string }>>(
+    'getItem',
+    binResponse(200, { source: 'codec' }),
+    [jsonContract('200')],
+  );
+  assert.deepEqual(binResult.body, { source: 'bin-decoder' });
+  assert.equal(binOverrideDecoded.length, 0);
+
+  const { codec: wildOverrideCodec, decodedHeaders: wildOverrideDecoded } = createTestCodec();
+  const wildOverride = new ClientRuntime('Codec', {
+    baseUrl: 'https://api.test',
+    codec: wildOverrideCodec,
+    responseDecoders: { '*/*': async () => ({ source: 'wildcard-decoder' }) },
+  });
+  const wildResult = await wildOverride.readResponse<DecodedResponse<{ source: string }>>(
+    'getItem',
+    binResponse(200, { source: 'codec' }),
+    [jsonContract('200')],
+  );
+  assert.deepEqual(wildResult.body, { source: 'wildcard-decoder' });
+  assert.equal(wildOverrideDecoded.length, 0);
+
+  const { codec: jsonOnlyCodec, decodedHeaders: jsonOnlyDecoded } = createTestCodec();
+  const jsonOnly = new ClientRuntime('Codec', {
+    baseUrl: 'https://api.test',
+    codec: jsonOnlyCodec,
+    responseDecoders: { 'application/json': async () => ({ source: 'json-decoder' }) },
+  });
+  const binaryWire = await jsonOnly.readResponse<DecodedResponse<{ source: string }>>(
+    'getItem',
+    binResponse(200, { source: 'codec' }),
+    [jsonContract('200')],
+  );
+  assert.deepEqual(binaryWire.body, { source: 'codec' });
+  assert.equal(jsonOnlyDecoded.length, 1);
+
+  const jsonWire = await jsonOnly.readResponse<DecodedResponse<{ source: string }>>(
+    'getItem',
+    new Response(JSON.stringify({ source: 'raw-json' }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    [jsonContract('200')],
+  );
+  assert.deepEqual(jsonWire.body, { source: 'json-decoder' });
+  assert.equal(jsonOnlyDecoded.length, 1);
+});
+
+test('selectResponse prefers body-framed application/json over wildcard ranges and skips codec.decode for wildcard-only contracts', async () => {
+  for (const wildcard of ['*/*', 'application/*']) {
+    const { codec, decodedHeaders } = createTestCodec();
+    const runtime = new ClientRuntime('Codec', { baseUrl: 'https://api.test', codec });
+    const contract: RuntimeResponseContract = {
+      status: '200',
+      content: [
+        { contentType: wildcard, framing: 'body' },
+        { contentType: 'application/json', framing: 'body' },
+      ],
+      headers: [],
+    };
+    const validated: Array<{ status: string; contentType: string | null }> = [];
+    const check = async (selected: { status: string; contentType: string | null }): Promise<void> => {
+      validated.push({ status: selected.status, contentType: selected.contentType });
+    };
+    const decode = (selected: { status: string; contentType: string | null }, value: unknown): unknown => {
+      assert.equal(selected.contentType, 'application/json');
+      if (typeof value !== 'object' || value === null || !('at' in value) || typeof value.at !== 'string') {
+        throw new TypeError('expected { at: string }');
+      }
+      return { at: new Date(value.at) };
+    };
+    const result = await runtime.readResponse<DecodedResponse<{ at: Date }>>(
+      'getItem',
+      binResponse(200, { at: '2026-01-02T03:04:05.000Z' }),
+      [contract],
+      check,
+      decode,
+    );
+    assert.equal(result.contentType, 'application/json');
+    assert.ok(result.body.at instanceof Date);
+    assert.equal(result.body.at.toISOString(), '2026-01-02T03:04:05.000Z');
+    assert.deepEqual(validated, [{ status: '200', contentType: 'application/json' }]);
+    assert.equal(decodedHeaders.length, 1);
+  }
+
+  const { codec: wildcardOnlyCodec, decodedHeaders: wildcardOnlyDecoded } = createTestCodec();
+  const wildcardOnlyRuntime = new ClientRuntime('Codec', { baseUrl: 'https://api.test', codec: wildcardOnlyCodec });
+  const wildcardOnlyContract: RuntimeResponseContract = {
+    status: '200',
+    content: [{ contentType: '*/*', framing: 'body' }],
+    headers: [],
+  };
+  await assert.rejects(
+    wildcardOnlyRuntime.readResponse('getItem', binResponse(200, { ok: true }), [wildcardOnlyContract]),
+    /No response decoder configured for media type: application\/vnd\.htrp\+bin/,
+  );
+  assert.equal(wildcardOnlyDecoded.length, 0);
+});

@@ -468,9 +468,10 @@ export class ClientRuntime {
         if (rank === 0) break;
       }
     }
-    if (!match && this.options.codec && mediaType === mediaEssence(this.options.codec.mediaType)) {
-      match = selected.content.find((item) => mediaEssence(item.contentType) === 'application/json')
-        ?? selected.content.find((item) => isJsonMediaType(item.contentType));
+    if (bestRank !== 0 && this.options.codec && mediaType === mediaEssence(this.options.codec.mediaType)) {
+      const jsonMatch = selected.content.find((item) => item.framing === 'body' && mediaEssence(item.contentType) === 'application/json')
+        ?? selected.content.find((item) => item.framing === 'body' && isJsonMediaType(item.contentType));
+      if (jsonMatch) match = jsonMatch;
     }
     if (!match) throw undeclaredResponseError(this.client, operation, response, mediaType);
     return {
@@ -629,7 +630,10 @@ export class ClientRuntime {
       const mediaType = selected.actualContentType;
       const codec = this.options.codec;
       const codecMediaType = codec ? mediaEssence(codec.mediaType) : undefined;
-      const customDecoder = lookupCodec(this.responseDecoders, [rawContentType, selected.contentType || '']);
+      const decoderKeys = codec && mediaType === codecMediaType && mediaType !== mediaEssence(selected.contentType || '')
+        ? [rawContentType]
+        : [rawContentType, selected.contentType || ''];
+      const customDecoder = lookupCodec(this.responseDecoders, decoderKeys);
       let body: unknown;
       if (selected.contentType === null) await response.body?.cancel().catch(() => undefined);
       else if (customDecoder) body = await customDecoder(response);
@@ -638,7 +642,12 @@ export class ClientRuntime {
           `Custom ${selected.requiredCodec} required for operation ${operation} status ${selected.status} media ${selected.contentType || rawContentType} type ${selected.schemaType || 'ambiguous'}`,
         );
       }
-      else if (codec && mediaType === codecMediaType) {
+      else if (
+        codec &&
+        mediaType === codecMediaType &&
+        selected.contentType !== null &&
+        (isJsonMediaType(selected.contentType) || mediaEssence(selected.contentType) === codecMediaType)
+      ) {
         if (response.status === 204 || response.status === 205 || response.status === 304) {
           await response.body?.cancel().catch(() => undefined);
           body = undefined;
