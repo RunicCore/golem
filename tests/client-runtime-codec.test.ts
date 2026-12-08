@@ -118,7 +118,7 @@ test('readResponse decodes binary 200 via codec, runs validation and model decod
   const runtime = new ClientRuntime('Codec', { baseUrl: 'https://api.test', codec });
   const validated: Array<{ status: string; contentType: string | null; value: unknown }> = [];
   const check = async (selected: { status: string; contentType: string | null }, value: unknown): Promise<void> => {
-    validated.push({ ...selected, value });
+    validated.push({ status: selected.status, contentType: selected.contentType, value });
   };
   const decode = (selected: { status: string; contentType: string | null }, value: unknown): unknown => {
     assert.equal(selected.contentType, 'application/json');
