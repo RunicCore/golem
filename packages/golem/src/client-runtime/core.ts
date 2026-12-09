@@ -55,7 +55,7 @@ export type StreamDecoder = (response: Response, context: StreamDecoderContext) 
 
 export type ResponseDecoder = (response: Response) => unknown | Promise<unknown>;
 
-/** Optional binary wire codec for JSON-contract operations (e.g. Level B1 `application/vnd.htrp+bin`). */
+/** Optional binary wire codec for JSON-contract operations. */
 export interface WireBinaryCodec {
   readonly mediaType: string;
   readonly accept?: string;
