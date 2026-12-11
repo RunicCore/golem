@@ -370,6 +370,10 @@ async function* readRecords<T>(
   }
 }
 
+function isEmptyBodyStatus(status: number): boolean {
+  return status === 204 || status === 205 || status === 304;
+}
+
 export class ClientRuntime {
   public readonly baseUrl: string;
   public readonly fetchImpl: typeof fetch;
@@ -377,6 +381,7 @@ export class ClientRuntime {
   private readonly responseDecoders: Record<string, ResponseDecoder>;
   private readonly responseHeaderDecoders: Record<string, ResponseHeaderDecoder>;
   private readonly streamDecoders: Record<string, StreamDecoder>;
+  private readonly codecMediaType: string | undefined;
   /** @internal Read by `operationValidators` in `validation.ts`. */
   public readonly operationValidatorOverrides: ReadonlyMap<string, OperationRuntimeValidators> | undefined;
   /** @internal Read by `operationValidators` in `validation.ts`. */
@@ -396,8 +401,15 @@ export class ClientRuntime {
       ? (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => configuredFetch(input, init)
       : fetch.bind(globalThis);
     this.defaultHeaders = new Headers(options.headers);
-    if (options.codec && !this.defaultHeaders.has('accept')) {
-      this.defaultHeaders.set('Accept', options.codec.accept ?? `${options.codec.mediaType}, application/json;q=0.9`);
+    if (options.codec) {
+      const parsedCodec = parseMediaType(options.codec.mediaType);
+      if (!parsedCodec.type || !parsedCodec.subtype || parsedCodec.type === '*' || parsedCodec.subtype === '*') {
+        throw new TypeError(`Invalid WireBinaryCodec mediaType: ${options.codec.mediaType}`);
+      }
+      this.codecMediaType = parsedCodec.essence;
+      if (!this.defaultHeaders.has('accept')) {
+        this.defaultHeaders.set('Accept', options.codec.accept ?? `${options.codec.mediaType}, application/json;q=0.9, */*;q=0.1`);
+      }
     }
     this.responseDecoders = options.responseDecoders ?? {};
     this.responseHeaderDecoders = options.responseHeaderDecoders ?? {};
@@ -468,7 +480,7 @@ export class ClientRuntime {
         if (rank === 0) break;
       }
     }
-    if (bestRank !== 0 && this.options.codec && mediaType === mediaEssence(this.options.codec.mediaType)) {
+    if (bestRank !== 0 && this.codecMediaType !== undefined && mediaType === this.codecMediaType) {
       const jsonMatch = selected.content.find((item) => item.framing === 'body' && mediaEssence(item.contentType) === 'application/json')
         ?? selected.content.find((item) => item.framing === 'body' && isJsonMediaType(item.contentType));
       if (jsonMatch) match = jsonMatch;
@@ -629,8 +641,8 @@ export class ClientRuntime {
       }
       const mediaType = selected.actualContentType;
       const codec = this.options.codec;
-      const codecMediaType = codec ? mediaEssence(codec.mediaType) : undefined;
-      const decoderKeys = codec && mediaType === codecMediaType && mediaType !== mediaEssence(selected.contentType || '')
+      const codecMediaType = this.codecMediaType;
+      const decoderKeys = codec && codecMediaType !== undefined && mediaType === codecMediaType && mediaType !== mediaEssence(selected.contentType || '')
         ? [rawContentType]
         : [rawContentType, selected.contentType || ''];
       const customDecoder = lookupCodec(this.responseDecoders, decoderKeys);
@@ -644,11 +656,12 @@ export class ClientRuntime {
       }
       else if (
         codec &&
+        codecMediaType !== undefined &&
         mediaType === codecMediaType &&
         selected.contentType !== null &&
         (isJsonMediaType(selected.contentType) || mediaEssence(selected.contentType) === codecMediaType)
       ) {
-        if (response.status === 204 || response.status === 205 || response.status === 304) {
+        if (isEmptyBodyStatus(response.status)) {
           await response.body?.cancel().catch(() => undefined);
           body = undefined;
         } else {
@@ -657,7 +670,7 @@ export class ClientRuntime {
         }
       }
       else if (mediaType.includes('json')) {
-        if (response.status === 204 || response.status === 205 || response.status === 304) {
+        if (isEmptyBodyStatus(response.status)) {
           await response.body?.cancel().catch(() => undefined);
           body = undefined;
         } else {

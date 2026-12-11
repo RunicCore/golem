@@ -56,10 +56,10 @@ const binResponse = (status: number, payload: unknown, headers: Record<string, s
     headers: { 'content-type': BIN_TYPE, ...headers },
   });
 
-test('codec sets default Accept header and preserves explicit caller Accept', () => {
+test('codec sets default Accept header, validates mediaType, and preserves explicit caller Accept', () => {
   const { codec } = createTestCodec();
   const defaultRuntime = new ClientRuntime('Codec', { baseUrl: 'https://api.test', codec });
-  assert.equal(defaultRuntime.defaultHeaders.get('accept'), `${BIN_TYPE}, application/json;q=0.9`);
+  assert.equal(defaultRuntime.defaultHeaders.get('accept'), `${BIN_TYPE}, application/json;q=0.9, */*;q=0.1`);
 
   const customAccept = new ClientRuntime('Codec', {
     baseUrl: 'https://api.test',
@@ -73,6 +73,14 @@ test('codec sets default Accept header and preserves explicit caller Accept', ()
     headers: { Accept: 'application/json' },
   });
   assert.equal(callerAccept.defaultHeaders.get('accept'), 'application/json');
+
+  for (const invalidMediaType of ['', '   ', ';v=1', 'application', 'application/', '/bin', '*/*', 'application/*']) {
+    assert.throws(
+      () => new ClientRuntime('Codec', { baseUrl: 'https://api.test', codec: { ...codec, mediaType: invalidMediaType } }),
+      TypeError,
+      `expected invalid mediaType ${JSON.stringify(invalidMediaType)} to throw TypeError`,
+    );
+  }
 });
 
 test('encodeBody uses WireBinaryCodec for JSON bodies, leaves non-JSON untouched, and lets bodyEncoders override', () => {
@@ -92,15 +100,18 @@ test('encodeBody uses WireBinaryCodec for JSON bodies, leaves non-JSON untouched
   jsonEncoded.body[0] = 9;
   assert.equal(shared[0], 1, 'encodeBody copies bytes into a fresh ArrayBuffer-backed Uint8Array');
 
-  const plusJson = encodeBody(runtime, 'createItem', { err: 1 }, 'application/problem+json; charset=utf-8', {});
-  assert.equal(plusJson.contentType, BIN_TYPE);
-  assert.equal(encodedValues.length, 2);
+  const mergePatch = encodeBody(runtime, 'patchItem', { name: 'a' }, 'application/merge-patch+json; charset=utf-8', {});
+  assert.deepEqual(mergePatch, {
+    body: JSON.stringify({ name: 'a' }),
+    contentType: 'application/merge-patch+json; charset=utf-8',
+  });
+  assert.equal(encodedValues.length, 1, 'structured +json patch subtypes keep their wire Content-Type');
 
   const form = encodeBody(runtime, 'submit', { a: '1' }, 'application/x-www-form-urlencoded', {});
   assert.deepEqual(form, { body: 'a=1', contentType: 'application/x-www-form-urlencoded' });
   const multipart = encodeBody(runtime, 'upload', { name: 'a' }, 'multipart/form-data', {});
   assert.ok(multipart.body instanceof FormData);
-  assert.equal(encodedValues.length, 2, 'non-JSON bodies bypass WireBinaryCodec');
+  assert.equal(encodedValues.length, 1, 'non-JSON bodies bypass WireBinaryCodec');
 
   const overriding = new ClientRuntime('Codec', {
     baseUrl: 'https://api.test',
@@ -307,7 +318,7 @@ void client;
   assert.equal(ok.body.at.toISOString(), '2026-01-02T03:04:05.000Z');
   const first = seen[0];
   assert.ok(first !== undefined);
-  assert.equal(first.accept, `${BIN_TYPE}, application/json;q=0.9`);
+  assert.equal(first.accept, `${BIN_TYPE}, application/json;q=0.9, */*;q=0.1`);
   assert.equal(first.contentType, BIN_TYPE);
   assert.ok(first.body instanceof Uint8Array);
   assert.deepEqual(JSON.parse(decoder.decode(first.body)), { at: '2026-01-01T00:00:00.000Z' });

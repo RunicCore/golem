@@ -62,7 +62,7 @@ export function encodeBody(
       `Custom ${metadata.requiredCodec} required for operation ${operation} media ${contentType} type ${metadata.schemaType || 'ambiguous'}`,
     );
   }
-  if (runtime.options.codec && isJsonMediaType(contentType)) {
+  if (runtime.options.codec && essence === 'application/json') {
     const encoded = runtime.options.codec.encode(value);
     const body = new Uint8Array(encoded.byteLength);
     body.set(encoded);
