@@ -270,6 +270,7 @@ client.<operation>().execute(input, options?: <Client>RequestOptions): Promise<H
 | `serverVariables` | `servers` in the document | A record of values for the `{variables}` in the URL of the chosen document server. An operation that has its own servers uses their variable defaults. |
 | `fetchImpl` | always | A `fetch` function. The default is the global `fetch`. |
 | `headers` | always | `HeadersInit` that the client adds to every request. |
+| `codec` | always | Optional binary wire codec (`<Client>WireBinaryCodec`) for `application/json` operations ([Binary wire codec](/guide/codecs#binary-wire-codec)). |
 | `auth` | a security scheme that is not mutual TLS | Credentials by scheme name, or functions that return them ([Client authentication](#client-authentication)). |
 | `mutualTls` | a mutual TLS security scheme | `{ fetchImpl }`, a transport that you configure with the certificate ([Mutual TLS](/guide/auth#mutual-tls)). |
 | `bodyEncoders` | a request body | Request codecs by media type ([Codec options](/guide/codecs#codec-options)). |
@@ -285,7 +286,7 @@ client.<operation>().execute(input, options?: <Client>RequestOptions): Promise<H
 | `signal` | An `AbortSignal` that cancels the request. |
 | `validate` | The check level of this call. It wins over the `validate` of the client ([The `validate` option](#client-validate)). Present when the client has the option. |
 
-- The client type has the first three options always. It adds each other option only when the API needs it. A key that the type does not have is a type error.
+- The client type has `baseUrl`, `fetchImpl`, `headers` and `codec` always. It adds each other option only when the API needs it. A key that the type does not have is a type error.
 - `baseUrl` loses its surrounding spaces and one trailing `/`. An empty value throws `Error` with the message `<Client>Client requires a non-empty baseUrl` when you create the client.
 - A server URL is used as the document writes it, after the variables are filled. A variable that `serverVariables` leaves out uses its `default`. A value that is not in the `enum` of the variable, a variable that the server does not declare, or a `server` that the document does not list, throws `Error` when you create the client. A relative server URL such as `/api` is used as written, so it works where `fetch` accepts a relative URL, such as a browser. The client reads the `servers` of the document root.
 - `mutualTls.fetchImpl` replaces `fetchImpl` for every request of the client, also for operations without a mutual TLS requirement.

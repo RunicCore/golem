@@ -581,6 +581,7 @@ function emitClient(
   for (const name of new Set(wrapperNames(wrapper?.operationType, 'ApiOperation'))) scope.claim(name, 'API operation type import');
   scope.claim(`${clientName}Client`, 'client class');
   scope.claim(`${clientName}ClientPort`, 'client interface');
+  scope.claim(`${clientName}WireBinaryCodec`, 'wire binary codec type export');
   if (plan.helpers.has('selectResponse')) scope.claim(`${clientName}UndeclaredResponseError`, 'undeclared response error export');
   if (plan.helpers.has('selectResponse')) scope.claim(`is${clientName}UndeclaredResponseError`, 'undeclared response error guard');
   if (plan.helpers.has('selectResponse')) scope.claim('isUndeclaredResponseError', 'shared undeclared response error guard');
@@ -657,6 +658,7 @@ ${join(operationImports.flatMap(({ security }) => security ? [code`  ...${securi
   const aliases_ = join([
     code`export type ${exported('ClientOptions')} = ${optionsType};`,
     code`export type ${exported('RequestOptions')} = ${profile.validation ? code`${runtimeNamespace}.RequestOptions` : code`Omit<${runtimeNamespace}.RequestOptions, 'validate'>`};`,
+    code`export type ${exported('WireBinaryCodec')} = ${runtimeNamespace}.WireBinaryCodec;`,
     ...(undeclared ? [
       code`export type ${exported('UndeclaredResponseError')} = ${runtimeNamespace}.UndeclaredResponseError;`,
       code`export function ${exportedName(`is${clientName}UndeclaredResponseError`)}(error: unknown): error is ${runtimeNamespace}.UndeclaredResponseError {\n  return ${rt.client.isUndeclaredResponseError}(error, ${literal(clientName)});\n}`,

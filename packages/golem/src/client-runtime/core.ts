@@ -2,7 +2,7 @@ import { LibError, LibErrorKind } from '../errors.js';
 import type { ValidationLevel } from '../object-codec.js';
 import type { OperationRuntimeValidators } from '../schema-registry-validation.js';
 import type { Validator } from '../validation-runtime.js';
-import { mediaEssence, parseMediaType } from './media-type.js';
+import { isJsonMediaType, mediaEssence, parseMediaType } from './media-type.js';
 import { responseStatusKind } from './response-status.js';
 
 export interface ParameterSerializerContext {
@@ -55,6 +55,14 @@ export type StreamDecoder = (response: Response, context: StreamDecoderContext) 
 
 export type ResponseDecoder = (response: Response) => unknown | Promise<unknown>;
 
+/** Optional binary wire codec for JSON-contract operations. */
+export interface WireBinaryCodec {
+  readonly mediaType: string;
+  readonly accept?: string;
+  encode(value: unknown): Uint8Array;
+  decode(bytes: Uint8Array, headers?: Headers): unknown;
+}
+
 /** A server of the OpenAPI document's `servers` list, as a generated client holds it. */
 export interface ServerObject {
   readonly url: string;
@@ -104,6 +112,8 @@ export interface ClientOptions {
   streamDecoders?: Record<string, StreamDecoder>;
   /** Overrides generated validators for individual operations. */
   operationValidators?: ReadonlyMap<string, OperationRuntimeValidators>;
+  /** Optional binary wire codec for JSON-contract operations. When set, negotiates binary encoding/decoding while preserving `application/json` validation, decoders, and fallback JSON error responses. */
+  codec?: WireBinaryCodec;
   /** The default validation level of this client's calls; see `ValidateOption`. An SDK generated without validation has no such option. */
   validate?: ValidateOption;
 }
@@ -360,6 +370,10 @@ async function* readRecords<T>(
   }
 }
 
+function isEmptyBodyStatus(status: number): boolean {
+  return status === 204 || status === 205 || status === 304;
+}
+
 export class ClientRuntime {
   public readonly baseUrl: string;
   public readonly fetchImpl: typeof fetch;
@@ -367,6 +381,7 @@ export class ClientRuntime {
   private readonly responseDecoders: Record<string, ResponseDecoder>;
   private readonly responseHeaderDecoders: Record<string, ResponseHeaderDecoder>;
   private readonly streamDecoders: Record<string, StreamDecoder>;
+  private readonly codecMediaType: string | undefined;
   /** @internal Read by `operationValidators` in `validation.ts`. */
   public readonly operationValidatorOverrides: ReadonlyMap<string, OperationRuntimeValidators> | undefined;
   /** @internal Read by `operationValidators` in `validation.ts`. */
@@ -386,6 +401,16 @@ export class ClientRuntime {
       ? (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => configuredFetch(input, init)
       : fetch.bind(globalThis);
     this.defaultHeaders = new Headers(options.headers);
+    if (options.codec) {
+      const parsedCodec = parseMediaType(options.codec.mediaType);
+      if (!parsedCodec.type || !parsedCodec.subtype || parsedCodec.type === '*' || parsedCodec.subtype === '*') {
+        throw new TypeError(`Invalid WireBinaryCodec mediaType: ${options.codec.mediaType}`);
+      }
+      this.codecMediaType = parsedCodec.essence;
+      if (!this.defaultHeaders.has('accept')) {
+        this.defaultHeaders.set('Accept', options.codec.accept ?? `${options.codec.mediaType}, application/json;q=0.9, */*;q=0.1`);
+      }
+    }
     this.responseDecoders = options.responseDecoders ?? {};
     this.responseHeaderDecoders = options.responseHeaderDecoders ?? {};
     this.streamDecoders = options.streamDecoders ?? {};
@@ -454,6 +479,11 @@ export class ClientRuntime {
         bestRank = rank;
         if (rank === 0) break;
       }
+    }
+    if (bestRank !== 0 && this.codecMediaType !== undefined && mediaType === this.codecMediaType) {
+      const jsonMatch = selected.content.find((item) => item.framing === 'body' && mediaEssence(item.contentType) === 'application/json')
+        ?? selected.content.find((item) => item.framing === 'body' && isJsonMediaType(item.contentType));
+      if (jsonMatch) match = jsonMatch;
     }
     if (!match) throw undeclaredResponseError(this.client, operation, response, mediaType);
     return {
@@ -610,7 +640,12 @@ export class ClientRuntime {
         return await this.httpResponse(operation, response, selected.status, selected.contentType, body, contracts, check, decode) as TResponse;
       }
       const mediaType = selected.actualContentType;
-      const customDecoder = lookupCodec(this.responseDecoders, [rawContentType, selected.contentType || '']);
+      const codec = this.options.codec;
+      const codecMediaType = this.codecMediaType;
+      const decoderKeys = codec && codecMediaType !== undefined && mediaType === codecMediaType && mediaType !== mediaEssence(selected.contentType || '')
+        ? [rawContentType]
+        : [rawContentType, selected.contentType || ''];
+      const customDecoder = lookupCodec(this.responseDecoders, decoderKeys);
       let body: unknown;
       if (selected.contentType === null) await response.body?.cancel().catch(() => undefined);
       else if (customDecoder) body = await customDecoder(response);
@@ -619,8 +654,23 @@ export class ClientRuntime {
           `Custom ${selected.requiredCodec} required for operation ${operation} status ${selected.status} media ${selected.contentType || rawContentType} type ${selected.schemaType || 'ambiguous'}`,
         );
       }
+      else if (
+        codec &&
+        codecMediaType !== undefined &&
+        mediaType === codecMediaType &&
+        selected.contentType !== null &&
+        (isJsonMediaType(selected.contentType) || mediaEssence(selected.contentType) === codecMediaType)
+      ) {
+        if (isEmptyBodyStatus(response.status)) {
+          await response.body?.cancel().catch(() => undefined);
+          body = undefined;
+        } else {
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          body = codec.decode(bytes, response.headers);
+        }
+      }
       else if (mediaType.includes('json')) {
-        if (response.status === 204 || response.status === 205 || response.status === 304) {
+        if (isEmptyBodyStatus(response.status)) {
           await response.body?.cancel().catch(() => undefined);
           body = undefined;
         } else {

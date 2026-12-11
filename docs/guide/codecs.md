@@ -64,3 +64,23 @@ Declare it on a `createChargeText` operation and generate `ProviderClient` again
 A text body whose schema allows a type other than string (including `nullable`) needs a codec. Without one, `.execute()` rejects and names the missing option.
 
 A response that sends items one at a time uses [stream decoders](/guide/client-usage#connect-a-custom-stream-decoder) instead.
+
+## Binary wire codec
+
+Pass `codec` (`<Client>WireBinaryCodec`) when a service exchanges a binary format for `application/json` operations without changing the OpenAPI contract.
+
+```ts
+const client = new PaymentsClient({
+  baseUrl: 'https://api.example.com',
+  codec: {
+    mediaType: 'application/vnd.example+bin',
+    encode: (value) => encodeBinary(value),
+    decode: (bytes) => decodeBinary(bytes),
+  },
+});
+```
+
+- When `headers` has no `Accept` header, the client sends `<mediaType>, application/json;q=0.9, */*;q=0.1` (or `codec.accept` if set).
+- `codec.encode` handles `application/json` request bodies. Structured `+json` subtypes (such as `application/merge-patch+json`), non-JSON bodies, and explicit `bodyEncoders` keep their own media type.
+- `codec.decode` handles responses whose `Content-Type` matches `codec.mediaType` for a declared JSON response, then runs the same validation and model conversion as JSON. Plain JSON error responses still decode as JSON.
+- `codec.mediaType` must be a concrete `type/subtype` without `*` wildcards. An invalid value throws `TypeError` when you create the client.
