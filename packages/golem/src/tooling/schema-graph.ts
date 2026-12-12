@@ -964,7 +964,8 @@ export function createSchemaGraph(
     for (let changed = true; changed;) {
       changed = false;
       for (const [id, node] of residualCandidates) {
-        const planes: readonly ('model-only' | 'wire-only')[] = node.sameSchema ? ['model-only'] : ['model-only', 'wire-only'];
+        const checkWireOnly = !node.sameSchema || stringGuardApplyOn === 'both';
+        const planes: readonly ('model-only' | 'wire-only')[] = checkWireOnly ? ['model-only', 'wire-only'] : ['model-only'];
         for (const plane of planes) {
           const found = plane === 'model-only' ? residualIds.modelOnly : residualIds.wireOnly;
           if (found.has(node.codecId) || derive(id, node, plane) === true) continue;
@@ -975,10 +976,12 @@ export function createSchemaGraph(
     }
     for (const [id, node] of residualCandidates) {
       const modelOnly = derive(id, node, 'model-only');
-      const wireOnly = node.sameSchema ? true : derive(id, node, 'wire-only');
+      const wireOnly = !node.sameSchema || stringGuardApplyOn === 'both' ? derive(id, node, 'wire-only') : true;
+      const hasResidual = modelOnly !== true || wireOnly !== true;
       setNode(id, {
         ...node,
-        ...(modelOnly === true ? {} : { sameSchema: false, modelOnlyJsonSchema: modelOnly }),
+        ...(hasResidual ? { sameSchema: false } : {}),
+        ...(modelOnly === true ? {} : { modelOnlyJsonSchema: modelOnly }),
         ...(wireOnly === true ? {} : { wireOnlyJsonSchema: wireOnly }),
       });
     }

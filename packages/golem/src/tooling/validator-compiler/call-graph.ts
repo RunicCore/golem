@@ -176,7 +176,7 @@ export function markSanity(functions: readonly IrFunction[]): readonly IrFunctio
  * Walks the conjunctive structural spine from `target(id)` (through `call` and `validation.fn` steps) to find the
  * first `type` check's raw type names; undefined when none exists or a cycle is reached.
  */
-export function branchTypeNames(
+function branchTypeNames(
   functions: readonly IrFunction[],
   target: (id: number) => number,
   id: number,
