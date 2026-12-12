@@ -946,8 +946,10 @@ export function createSchemaGraph(
       wireOnly: new Set<string>(options.externalResidualIds?.wireOnly ?? []),
     };
     // External codecs (another module or an SDK) publish their own residual schemas.
+    // Under ingress-only `stringGuard`, a model whose fields are all scalar string `TSerde`s has identical
+    // wire and model JSON schemas (`sameSchema === true`), yet still needs `#model-only` post-decode guarding.
     const residualCandidates = [...nodes.entries()].filter(([, node]) =>
-      !node.sameSchema && node.validation !== false && !node.siblingCodec
+      (!node.sameSchema || stringGuardId !== undefined) && node.validation !== false && !node.siblingCodec
       && node.kind !== 'reference' && node.descriptor.kind !== 'generated-model' && node.descriptor.kind !== 'reference');
     const derive = (id: string, node: SchemaNode, plane: 'model-only' | 'wire-only'): JsonSchema =>
       schemaForDescriptor(rewrittenNodes.get(id) ?? node.descriptor, {
@@ -962,7 +964,8 @@ export function createSchemaGraph(
     for (let changed = true; changed;) {
       changed = false;
       for (const [id, node] of residualCandidates) {
-        for (const plane of ['model-only', 'wire-only'] as const) {
+        const planes: readonly ('model-only' | 'wire-only')[] = node.sameSchema ? ['model-only'] : ['model-only', 'wire-only'];
+        for (const plane of planes) {
           const found = plane === 'model-only' ? residualIds.modelOnly : residualIds.wireOnly;
           if (found.has(node.codecId) || derive(id, node, plane) === true) continue;
           for (const alias of [node.codecId, node.name, node.id]) found.add(alias);
@@ -972,10 +975,10 @@ export function createSchemaGraph(
     }
     for (const [id, node] of residualCandidates) {
       const modelOnly = derive(id, node, 'model-only');
-      const wireOnly = derive(id, node, 'wire-only');
+      const wireOnly = node.sameSchema ? true : derive(id, node, 'wire-only');
       setNode(id, {
         ...node,
-        ...(modelOnly === true ? {} : { modelOnlyJsonSchema: modelOnly }),
+        ...(modelOnly === true ? {} : { sameSchema: false, modelOnlyJsonSchema: modelOnly }),
         ...(wireOnly === true ? {} : { wireOnlyJsonSchema: wireOnly }),
       });
     }
