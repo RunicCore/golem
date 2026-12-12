@@ -1475,7 +1475,7 @@ test('a function carries the name of its root or $ref target, and a branch funct
   const roots = {
     'Pet.v1': {
       type: 'object',
-      properties: { owner: { $ref: '#/$defs/Owner' }, tag: { anyOf: [{ type: 'string' }, { type: 'object' }] } },
+      properties: { owner: { $ref: '#/$defs/Owner' }, tag: { anyOf: [{ type: 'string', minLength: 1 }, { type: 'object', minProperties: 1 }] } },
       $defs: { Owner: { type: 'object', properties: { id: { type: 'integer' } } } },
     },
     ['L'.repeat(60)]: { type: 'boolean' },
@@ -1490,7 +1490,7 @@ test('a function carries the name of its root or $ref target, and a branch funct
     { path: ['owner', 'id'], code: 'type', expected: ['integer'] },
     { path: ['tag'], code: 'union', matched: 0 },
   ]);
-  assert.deepEqual(validators['Pet.v1']({ owner: { id: 1 }, tag: {} }, true), []);
+  assert.deepEqual(validators['Pet.v1']({ owner: { id: 1 }, tag: { a: 1 } }, true), []);
 });
 
 test('merged functions keep the name of the first of them', async () => {

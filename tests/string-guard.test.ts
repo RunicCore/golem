@@ -60,17 +60,25 @@ export interface WrappedPayload {
 export const encWrapped = (value: WrappedPayload): { readonly title: string; readonly html: string } => value;
 export const decWrapped = (value: { readonly title: string; readonly html: SafeHtml }): WrappedPayload => value;
 export const isUpper = (value: string): boolean => value === value.toUpperCase();
+export const encNullableHtml = (value: string | null): string | null => value;
+export const decNullableHtml = (value: string | null): string | null => value;
+export type NullableSafeHtml = (string | null) & TSerde<typeof encNullableHtml, typeof decNullableHtml, { skipStringGuard: true }>;
+export const encNullableTrim = (value: string | null): string | null => value;
+export const decNullableTrim = (value: string | null): string | null => (value === null ? null : value.trim());
 `,
     'models.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
-import type { SerdeTagOptions, TSerde, TValidation } from '@exprtlabs/golem/tags';
+import type { Discriminator, SerdeTagOptions, TSerde, TValidation } from '@exprtlabs/golem/tags';
 import {
   decHtml,
+  decNullableTrim,
   decWrapped,
   encHtml,
+  encNullableTrim,
   encWrapped,
   idStr,
   isUpper,
   trimStr,
+  type NullableSafeHtml,
   type SafeHtml,
   type SecretText,
   type WrappedPayload,
@@ -104,6 +112,8 @@ export type TSerdeModel = IModel<{
   secret: SecretText;
   wrapped: WrappedPayload & TSerde<typeof encWrapped, typeof decWrapped>;
   genericOpt: CustomText<{ skipStringGuard: true }>;
+  nullableHtml: NullableSafeHtml;
+  nullableTrimmed: (string | null) & TSerde<typeof encNullableTrim, typeof decNullableTrim>;
 }>;
 export class SerdeModel extends model<TSerdeModel>() {}
 
@@ -116,6 +126,18 @@ export type TExplicitValModel = IModel<{
   code: string & TValidation<typeof isUpper>;
 }>;
 export class ExplicitValModel extends model<TExplicitValModel>() {}
+
+export type TTrimmedChild = IModel<{ kind: 'child'; title: Trimmed }>;
+export class TrimmedChild extends model<TTrimmedChild>() {}
+
+export type TOtherChild = IModel<{ kind: 'other'; count: number }>;
+export class OtherChild extends model<TOtherChild>() {}
+
+export type TRefContainerModel = IModel<{
+  choice: (TrimmedChild | OtherChild) & Discriminator<'kind'>;
+  pair: [string, TrimmedChild];
+}>;
+export class RefContainerModel extends model<TRefContainerModel>() {}
 `,
   });
 
@@ -134,6 +156,8 @@ export class ExplicitValModel extends model<TExplicitValModel>() {}
   assert.doesNotMatch(validatorsSource, /TPlainModel_model_only/, 'PlainModel must not emit a #model-only validator');
   assert.match(validatorsSource, /export const structure_TNullableFastModel\w*_wire\b/, 'expected two-pass structure_ check for NullableFastModel');
   assert.match(validatorsSource, /export function predicates_TNullableFastModel\w*_wire\(/, 'expected two-pass predicates_ check for NullableFastModel');
+  assert.match(validatorsSource, /const discard\d+: [^=]+= \[\];/, 'expected shared module-level discard array');
+  assert.match(validatorsSource, /\w+ === null \? true : typeof \w+ === 'string' \? f\d+\(\w+, p, discard\d+, false(?:, s)?\) : false/, 'expected typeDispatch to elide null to true and pass shared discard array without [] allocation');
 
   // i18n scan file emits shared golem.string_guard and explicit TValidation keys, but no per-field .custom for plain strings.
   const scanSource = fs.readFileSync(
@@ -162,6 +186,12 @@ export class ExplicitValModel extends model<TExplicitValModel>() {}
     };
     readonly PickedModel: {
       parse(text: string): Record<string, unknown>;
+    };
+    readonly RefContainerModel: {
+      parse(text: string): {
+        readonly choice: { readonly kind: 'child'; readonly title: string } | { readonly kind: 'other'; readonly count: number };
+        readonly pair: readonly [string, { readonly kind: 'child'; readonly title: string }];
+      };
     };
   };
 
@@ -254,13 +284,29 @@ export class ExplicitValModel extends model<TExplicitValModel>() {}
     secret: 'p<a$s',
     wrapped: { title: 'ok', html: '<b>ok</b>' },
     genericOpt: '<b>ok</b>',
+    nullableHtml: '<b>ok</b>',
+    nullableTrimmed: '  ok  ',
   };
   const parsedSerde = modelsModule.SerdeModel.parse(JSON.stringify(validSerde));
   assert.equal(parsedSerde.trimmed, 'ok');
   assert.equal(parsedSerde.html, '<b>ok</b>');
   assert.equal(parsedSerde.secret, 'p<a$s');
   assert.equal(parsedSerde.genericOpt, '<b>ok</b>');
+  assert.equal(parsedSerde.nullableHtml, '<b>ok</b>');
+  assert.equal(parsedSerde.nullableTrimmed, 'ok');
 
+  const parsedNullSerde = modelsModule.SerdeModel.parse(JSON.stringify({
+    ...validSerde,
+    nullableHtml: null,
+    nullableTrimmed: null,
+  }));
+  assert.equal(parsedNullSerde.nullableHtml, null);
+  assert.equal(parsedNullSerde.nullableTrimmed, null);
+
+  assert.throws(
+    () => modelsModule.SerdeModel.parse(JSON.stringify({ ...validSerde, nullableTrimmed: '  <b>x</b>  ' })),
+    (error: unknown) => error instanceof LibError && error.kind === LibErrorKind.Validation,
+  );
   assertStringGuardFailure(() => modelsModule.SerdeModel.parse(JSON.stringify({ ...validSerde, trimmed: '  <b>x</b>  ' })));
   assertStringGuardFailure(() => modelsModule.SerdeModel.parse(JSON.stringify({
     ...validSerde,
@@ -280,6 +326,31 @@ export class ExplicitValModel extends model<TExplicitValModel>() {}
     html: '<b>ok</b>',
     trimmed: '  <b>bad</b>  ',
   })));
+
+  // RefContainerModel: referenced model with TSerde inside union and tuple enforces post-decode stringGuard.
+  const parsedRef = modelsModule.RefContainerModel.parse(JSON.stringify({
+    choice: { kind: 'child', title: '  ok  ' },
+    pair: ['ok', { kind: 'child', title: '  ok  ' }],
+  }));
+  assert.equal(parsedRef.choice.kind, 'child');
+  if (parsedRef.choice.kind === 'child') {
+    assert.equal(parsedRef.choice.title, 'ok');
+  }
+  assert.equal(parsedRef.pair[1].title, 'ok');
+  assert.throws(
+    () => modelsModule.RefContainerModel.parse(JSON.stringify({
+      choice: { kind: 'child', title: '  <script>  ' },
+      pair: ['ok', { kind: 'child', title: '  ok  ' }],
+    })),
+    (error: unknown) => error instanceof LibError && error.kind === LibErrorKind.Validation,
+  );
+  assert.throws(
+    () => modelsModule.RefContainerModel.parse(JSON.stringify({
+      choice: { kind: 'other', count: 1 },
+      pair: ['ok', { kind: 'child', title: '  <script>  ' }],
+    })),
+    (error: unknown) => error instanceof LibError && error.kind === LibErrorKind.Validation,
+  );
 });
 
 test('model.stringGuard applyOn: "both": enforces guard on ingress and egress while skipping skipStringGuard and Date', async (t) => {
