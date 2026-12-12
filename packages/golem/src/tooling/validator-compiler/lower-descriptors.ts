@@ -8,6 +8,7 @@ import {
   generatedModelShortName,
   isBrandDescriptor,
   serdeWireDescriptor,
+  shouldApplyStringGuard,
   validationBindingId,
 } from '../schema.js';
 import { codecShortName, type SchemaGraph } from '../schema-graph.js';
@@ -575,7 +576,7 @@ export function lowerDescriptors(
     keepPredicates: boolean,
     executableBindings: boolean,
     sameValue: { readonly to: number; readonly resource: string }[],
-    skipImmediateScalarGuard = false,
+    guardOptions: { readonly skipImmediateScalarGuard: boolean },
   ): IrSchema => {
     const descriptor = unwrapSdkNode(raw);
     const stringGuardId = graph.stringGuardId;
@@ -583,16 +584,18 @@ export function lowerDescriptors(
     if (plane === 'wire' && descriptor.serde !== undefined) {
       const wire = serdeWireDescriptor(descriptor.serde);
       if (wire !== undefined) {
-        return lowerDescriptor(wire, graph, resource, 'wire', true, executableBindings, sameValue, true);
+        return lowerDescriptor(wire, graph, resource, 'wire', true, executableBindings, sameValue, { skipImmediateScalarGuard: true });
       }
     }
 
+    const skipImmediate = guardOptions.skipImmediateScalarGuard || descriptor.serde?.skipStringGuard === true;
+    const unionGuardOptions = { skipImmediateScalarGuard: skipImmediate };
     const constraints = descriptor.constraints ?? [];
     const hasInteger = constraints.some(c => c.kind === 'integer');
     const checks: IrCheck[] = [];
 
     const lowerChild = (child: ModelTypeDescriptor): IrSchema =>
-      lowerDescriptor(child, graph, resource, plane, keepPredicates, executableBindings, [], false);
+      lowerDescriptor(child, graph, resource, plane, keepPredicates, executableBindings, [], { skipImmediateScalarGuard: false });
 
     switch (descriptor.kind) {
       case 'any':
@@ -792,7 +795,7 @@ export function lowerDescriptors(
               properties: [{ key: prop, schema: { kind: 'checks', checks: [{ kind: 'literal', values: tagValues }] } }],
               patternProperties: [],
             };
-            const variantSchema = lowerDescriptor(variant, graph, resource, plane, keepPredicates, executableBindings, branchEdges);
+            const variantSchema = lowerDescriptor(variant, graph, resource, plane, keepPredicates, executableBindings, branchEdges, unionGuardOptions);
             const branchChecks: IrCheck[] = variantSchema.kind === 'always'
               ? [tagCheck]
               : [tagCheck, { kind: 'allOf', branches: [variantSchema] }];
@@ -827,14 +830,14 @@ export function lowerDescriptors(
           break;
         }
         if (present.length === 1) {
-          const only = lowerDescriptor(present[0].variant, graph, resource, plane, keepPredicates, executableBindings, sameValue);
+          const only = lowerDescriptor(present[0].variant, graph, resource, plane, keepPredicates, executableBindings, sameValue, unionGuardOptions);
           if (only.kind !== 'always') checks.push({ kind: 'allOf', branches: [only] });
           break;
         }
         const branches = present.map(({ variant }) => {
           const branchId = allocFunction();
           const branchEdges: { readonly to: number; readonly resource: string }[] = [];
-          functions[branchId].body = lowerDescriptor(variant, graph, resource, plane, keepPredicates, executableBindings, branchEdges);
+          functions[branchId].body = lowerDescriptor(variant, graph, resource, plane, keepPredicates, executableBindings, branchEdges, unionGuardOptions);
           sameValueEdges[branchId] = branchEdges;
           sameValue.push({ to: branchId, resource });
           return branchId;
@@ -846,12 +849,12 @@ export function lowerDescriptors(
         const scalar = descriptor.variants.find(v =>
           v.kind === 'string' || v.kind === 'number' || v.kind === 'boolean' || v.kind === 'null');
         if (scalar !== undefined && descriptor.variants.every(v => v === scalar || isBrandDescriptor(v))) {
-          const loweredScalar = lowerDescriptor(scalar, graph, resource, plane, keepPredicates, executableBindings, sameValue, skipImmediateScalarGuard);
+          const loweredScalar = lowerDescriptor(scalar, graph, resource, plane, keepPredicates, executableBindings, sameValue, unionGuardOptions);
           if (loweredScalar.kind === 'checks') checks.push(...loweredScalar.checks);
           else if (loweredScalar.kind === 'never') return NEVER;
         } else {
           const branches = descriptor.variants
-            .map(v => lowerDescriptor(v, graph, resource, plane, keepPredicates, executableBindings, sameValue, false))
+            .map(v => lowerDescriptor(v, graph, resource, plane, keepPredicates, executableBindings, sameValue, { skipImmediateScalarGuard: false }))
             .filter(b => b.kind !== 'always');
           if (branches.length > 0) checks.push({ kind: 'allOf', branches });
         }
@@ -955,11 +958,15 @@ export function lowerDescriptors(
     const declaredIds = executableBindings && keepPredicates && descriptor.validations !== undefined && descriptor.validations.length > 0
       ? descriptor.validations.map(validationBindingId)
       : [];
-    const applyStringGuard = executableBindings
-      && stringGuardActive
-      && !skipImmediateScalarGuard
-      && descriptor.kind === 'string'
-      && descriptor.serde?.skipStringGuard !== true;
+    const applyStringGuard = shouldApplyStringGuard({
+      stringGuardId,
+      executableBindings,
+      portable: false,
+      stringGuardActive,
+      skipImmediateScalarGuard: skipImmediate,
+      kind: descriptor.kind,
+      skipStringGuard: descriptor.serde?.skipStringGuard === true,
+    });
     const ids = [...new Set([
       ...declaredIds,
       ...(applyStringGuard && stringGuardId !== undefined ? [stringGuardId] : []),
@@ -1000,6 +1007,7 @@ export function lowerDescriptors(
       plane !== 'wire',
       entry.node.validation !== false,
       edges,
+      { skipImmediateScalarGuard: false },
     );
     sameValueEdges[fnId] = edges;
   }

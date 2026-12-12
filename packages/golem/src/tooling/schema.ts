@@ -49,6 +49,26 @@ export function serdeWithWire<S extends object>(serde: S, wire: ModelTypeDescrip
   return { ...serde, ...('wireDescriptor' in serde ? { wireDescriptor: wire } : { wire }) };
 }
 
+export interface StringGuardCheckInput {
+  readonly stringGuardId: string | undefined;
+  readonly executableBindings: boolean;
+  readonly portable: boolean;
+  readonly stringGuardActive: boolean;
+  readonly skipImmediateScalarGuard: boolean;
+  readonly kind: unknown;
+  readonly skipStringGuard: boolean;
+}
+
+export function shouldApplyStringGuard(input: StringGuardCheckInput): boolean {
+  return input.stringGuardId !== undefined
+    && input.executableBindings
+    && !input.portable
+    && input.stringGuardActive
+    && !input.skipImmediateScalarGuard
+    && input.kind === 'string'
+    && !input.skipStringGuard;
+}
+
 /** Structural inputs used when a nested schema contains a named reference. */
 export interface SchemaDescriptorOptions {
   /**
@@ -571,8 +591,14 @@ function descriptorSchema(
     if (wire !== undefined) {
       return descriptorSchema(wire, state, { ...options, representation: 'wire', keepPredicates: true, skipImmediateScalarGuard: true });
     }
-    const nodeOptions: AssemblyOptions = serde !== undefined && options.stringGuardMode === 'serde-only'
-      ? { ...options, stringGuardMode: 'all' }
+    const nextStringGuardMode = serde !== undefined && options.stringGuardMode === 'serde-only'
+      ? 'all'
+      : options.stringGuardMode;
+    const nextSkipImmediate = (serde !== undefined && serde.skipStringGuard === true)
+      || options.skipImmediateScalarGuard === true;
+    const nodeOptions: AssemblyOptions = nextStringGuardMode !== options.stringGuardMode
+      || nextSkipImmediate !== (options.skipImmediateScalarGuard === true)
+      ? { ...options, stringGuardMode: nextStringGuardMode, skipImmediateScalarGuard: nextSkipImmediate }
       : options;
     const childOptions: AssemblyOptions = nodeOptions.skipImmediateScalarGuard
       ? { ...nodeOptions, skipImmediateScalarGuard: false }
@@ -597,7 +623,13 @@ function descriptorSchema(
         if (resolved === undefined) throw new TypeError(`Unresolved schema reference: ${name}.`);
         state.references.add(name);
         const escaped = escapeJsonPointerToken(name);
-        schema = { $ref: `${options.referencePrefix ?? '#/$defs/'}${escaped}` };
+        const modelRef = `${options.referencePrefix ?? '#/$defs/'}${escaped}`;
+        schema = nodeOptions.stringGuardMode !== 'off'
+          && options.representation === 'model'
+          && options.stringGuardApplyOn !== 'both'
+          && options.residualReferences?.modelOnly?.has(name)
+          ? { allOf: [{ $ref: modelRef }, { $ref: `${modelRef}#model-only` }] }
+          : { $ref: modelRef };
         break;
       }
       case 'generated-model': {
@@ -608,7 +640,15 @@ function descriptorSchema(
           schema = { type: 'object', additionalProperties: true };
           break;
         }
-        schema = { $ref: `${GENERATED_MODEL_SCHEMA_REF_PREFIX}${short}` };
+        const modelRef = `${GENERATED_MODEL_SCHEMA_REF_PREFIX}${short}`;
+        const hasResidual = options.residualReferences?.modelOnly?.has(short) === true
+          || options.residualReferences?.modelOnly?.has(name) === true;
+        schema = nodeOptions.stringGuardMode !== 'off'
+          && options.representation === 'model'
+          && options.stringGuardApplyOn !== 'both'
+          && hasResidual
+          ? { allOf: [{ $ref: modelRef }, { $ref: `${modelRef}#model-only` }] }
+          : { $ref: modelRef };
         break;
       }
       case 'never': schema = false; break;
@@ -683,7 +723,7 @@ function descriptorSchema(
           return id === undefined ? [] : [id];
         });
         const branches = present.map(({ variant, index }) => {
-          const branch = descriptorSchema(variant, state, childOptions);
+          const branch = descriptorSchema(variant, state, nodeOptions);
           const values = table?.values[index];
           if (table && index === table.defaultVariant && options.discriminatorMapping !== true && options.discriminatorDefaultMapping !== true) {
             // The default takes only the values whose tag selects no variant, so an open default does not also accept a tagged variant's value.
@@ -769,13 +809,15 @@ function descriptorSchema(
       && value.validations.length > 0
       ? validationBindingIds(value.validations)
       : [];
-    const applyStringGuard = nodeOptions.stringGuardId !== undefined
-      && nodeOptions.executableBindings === true
-      && nodeOptions.portable !== true
-      && nodeOptions.stringGuardMode === 'all'
-      && nodeOptions.skipImmediateScalarGuard !== true
-      && value.kind === 'string'
-      && !(isRecord(serde) && serde.skipStringGuard === true);
+    const applyStringGuard = shouldApplyStringGuard({
+      stringGuardId: nodeOptions.stringGuardId,
+      executableBindings: nodeOptions.executableBindings === true,
+      portable: nodeOptions.portable === true,
+      stringGuardActive: nodeOptions.stringGuardMode === 'all',
+      skipImmediateScalarGuard: nodeOptions.skipImmediateScalarGuard === true,
+      kind: value.kind,
+      skipStringGuard: isRecord(serde) && serde.skipStringGuard === true,
+    });
     const bindings = applyStringGuard && nodeOptions.stringGuardId !== undefined
       ? [...new Set([...validationIds, nodeOptions.stringGuardId])].sort()
       : validationIds;

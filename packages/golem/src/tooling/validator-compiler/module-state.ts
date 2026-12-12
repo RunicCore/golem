@@ -7,6 +7,7 @@ export class ModuleState {
   private readonly declarations: Code[] = [];
   /** The name of each declared constant, by what it holds: one constant serves every use of the same value. */
   private readonly constants = new Map<string, Code>();
+  private discardName: Code | undefined;
   private imports: readonly IrValidationImport[] = [];
   private stringGuardImportIndex: number | undefined;
 
@@ -52,6 +53,15 @@ export class ModuleState {
     const name = identifierCode(`${prefix}${this.declarations.length}`);
     this.declarations.push(code`const ${name}${type} = /*#__PURE__*/ ${expression};`);
     this.constants.set(identity, name);
+    return name;
+  }
+
+  /** Shared module-level scratch issue array for non-recording union checks, declared lazily only when used. */
+  public discardIssues(): Code {
+    if (this.discardName !== undefined) return this.discardName;
+    const name = identifierCode(`discard${this.declarations.length}`);
+    this.declarations.push(code`const ${name}${this.notation.issues} = [];`);
+    this.discardName = name;
     return name;
   }
 
