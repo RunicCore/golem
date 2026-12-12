@@ -4,6 +4,7 @@ import { hasLocalForm, localFormMessage } from '../names.js';
 import { isParameterProperty } from '../parameter-property.js';
 import * as ts from '../typescript-ns.js';
 import { canonicalFilename, portableRelativeFilename } from './project.js';
+import { isRelativeSpecifier } from '../path-identity.js';
 import { nearestManifest, packageSpecifier } from '../package-specifier.js';
 import { ManifestError } from '../package-specifier.js';
 import type { PackageManifest } from '../package-specifier.js';
@@ -801,6 +802,17 @@ function walkSources(context: TagAnalysisContext, sources: readonly ts.Node[]): 
   return walk;
 }
 
+function isThenableType(candidate: ts.Type): boolean {
+  if (candidate.isUnion() || candidate.isIntersection()) return candidate.types.some(isThenableType);
+  return candidate.getProperty('then') !== undefined;
+}
+
+function isBooleanOrStringType(candidate: ts.Type): boolean {
+  if ((candidate.flags & (ts.TypeFlags.BooleanLike | ts.TypeFlags.StringLike)) !== 0) return true;
+  if (candidate.isUnion()) return candidate.types.every(isBooleanOrStringType);
+  return false;
+}
+
 function validateSynchronousSignature(
   context: TagAnalysisContext,
   type: ts.Type,
@@ -820,11 +832,7 @@ function validateSynchronousSignature(
     throw context.diagnostic(node, '1046', `${kind} must accept exactly one required parameter.`);
   }
   const returnType = context.checker.getReturnTypeOfSignature(signature);
-  const isThenable = (candidate: ts.Type): boolean => {
-    if (candidate.isUnion() || candidate.isIntersection()) return candidate.types.some(isThenable);
-    return candidate.getProperty('then') !== undefined;
-  };
-  if (isThenable(returnType)) {
+  if (isThenableType(returnType)) {
     throw context.diagnostic(node, '1047', `${kind} must be synchronous.`);
   }
   return signature;
@@ -855,15 +863,85 @@ function validationSignature(
 ): ts.Signature {
   const signature = validateSynchronousSignature(context, fn.type, fn.owner, 'validation');
   const returnType = context.checker.getReturnTypeOfSignature(signature);
-  const allowed = (candidate: ts.Type): boolean => {
-    if ((candidate.flags & (ts.TypeFlags.BooleanLike | ts.TypeFlags.StringLike)) !== 0) return true;
-    if (candidate.isUnion()) return candidate.types.every(allowed);
-    return false;
-  };
-  if (!allowed(returnType)) {
+  if (!isBooleanOrStringType(returnType)) {
     throw context.diagnostic(fn.owner, '1048', 'validation must return boolean or string synchronously.');
   }
   return signature;
+}
+
+export interface ResolveStringGuardInput {
+  readonly checker: ts.TypeChecker;
+  readonly sourceFile: ts.SourceFile;
+  readonly moduleSpecifier: string;
+  readonly exportName: string;
+  readonly identityRoot: string;
+  readonly importer: string;
+  readonly isModelSource: (filename: string) => boolean;
+}
+
+/** Resolve and validate a project-level `model.stringGuard` predicate export. */
+export function resolveStringGuardBinding(input: ResolveStringGuardInput): ImportedFunction {
+  const { checker, sourceFile, moduleSpecifier, exportName, identityRoot, importer, isModelSource } = input;
+  if (hasLocalForm(exportName)) {
+    throw new Error(`RUNM1088: ${localFormMessage(exportName, 'The stringGuard function')}`);
+  }
+  const file = canonicalFilename(sourceFile.fileName);
+  if (isModelSource(file)) {
+    throw new Error(
+      `RUNM1065: stringGuard function ${exportName} is declared in the model file ${path.basename(sourceFile.fileName)}. Move it to its own module and import it from there.`,
+    );
+  }
+  const moduleSymbol = checker.getSymbolAtLocation(sourceFile);
+  const exports = moduleSymbol ? checker.getExportsOfModule(moduleSymbol) : [];
+  const exportSymbol = exports.find((candidate) => candidate.getName() === exportName);
+  if (!exportSymbol) {
+    throw new Error(`RUNM1094: model.stringGuard export '${exportName}' was not found in ${JSON.stringify(moduleSpecifier)}.`);
+  }
+  const target = targetSymbol(checker, exportSymbol) ?? exportSymbol;
+  const declaration = target.valueDeclaration ?? target.declarations?.[0] ?? exportSymbol.valueDeclaration ?? exportSymbol.declarations?.[0];
+  if (
+    isRelativeSpecifier(moduleSpecifier)
+    && declaration !== undefined
+    && isModelSource(canonicalFilename(declaration.getSourceFile().fileName))
+  ) {
+    throw new Error(
+      `RUNM1065: stringGuard function ${exportName} is declared in the model file ${path.basename(declaration.getSourceFile().fileName)}. Move it to its own module and import it from there.`,
+    );
+  }
+  const fnType = checker.getTypeOfSymbolAtLocation(exportSymbol, declaration ?? sourceFile);
+  const signatures = fnType.getCallSignatures();
+  const signature = signatures[0];
+  if (!signature || signatures.length !== 1) {
+    throw new Error(`RUNM1094: model.stringGuard '${moduleSpecifier}#${exportName}' must be a single callable function.`);
+  }
+  const required = signature.parameters.filter((parameter) => {
+    const decl = parameter.valueDeclaration ?? parameter.declarations?.[0];
+    return !decl || !ts.isParameter(decl) || (decl.dotDotDotToken === undefined && decl.questionToken === undefined && decl.initializer === undefined);
+  });
+  if (required.length > 1) {
+    throw new Error(`RUNM1094: model.stringGuard '${moduleSpecifier}#${exportName}' must accept at most one required parameter.`);
+  }
+  if (signature.parameters.length >= 1) {
+    const paramType = parameterType(checker, signature, declaration ?? sourceFile);
+    if (!checker.isTypeAssignableTo(checker.getStringType(), paramType)) {
+      throw new Error(`RUNM1094: model.stringGuard '${moduleSpecifier}#${exportName}' parameter must accept string, got ${checker.typeToString(paramType)}.`);
+    }
+  }
+  const returnType = checker.getReturnTypeOfSignature(signature);
+  if (isThenableType(returnType)) {
+    throw new Error(`RUNM1094: model.stringGuard '${moduleSpecifier}#${exportName}' must be synchronous.`);
+  }
+  if (!isBooleanOrStringType(returnType)) {
+    throw new Error(`RUNM1094: model.stringGuard '${moduleSpecifier}#${exportName}' must return boolean or string synchronously, got ${checker.typeToString(returnType)}.`);
+  }
+  if (!isRelativeSpecifier(moduleSpecifier)) {
+    return { id: `${moduleSpecifier}#${exportName}`, module: file, exportName, specifier: moduleSpecifier };
+  }
+  const pkg = packageSpecifier(file, importer, identityRoot);
+  if (pkg.kind === 'package') {
+    return { id: `${pkg.specifier}#${exportName}`, module: file, exportName, specifier: pkg.specifier };
+  }
+  return { id: `${portableRelativeFilename(file, identityRoot)}#${exportName}`, module: file, exportName };
 }
 
 function schemaArgument(

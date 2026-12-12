@@ -84,6 +84,7 @@ import {
   serdeWireDescriptor,
   validationBindingId,
   type ImportedFunction,
+  type StringGuardApplyOn,
   type ExecutableValidationMemo,
   schemaForDescriptor,
   validationTagSchemaDescriptor,
@@ -743,6 +744,10 @@ interface SourceSchemaGraphOptions {
   readonly externalWireIds?: ReadonlySet<string>;
   /** The unnamed object types a validating model of another source of the job holds; see `validatedShapeKeys`. */
   readonly validatedShapes?: ReadonlySet<string>;
+  /** Project-level string guard binding id injected on authored string fields. */
+  readonly stringGuardId?: string;
+  /** Planes where the project-level string guard runs. */
+  readonly stringGuardApplyOn?: StringGuardApplyOn;
 }
 
 interface SourceEntry {
@@ -806,6 +811,8 @@ export function internSourceDefinitions(
     ...(options.fixedIds ? { fixedIds: options.fixedIds } : {}),
     ...(options.externalResidualIds ? { externalResidualIds: options.externalResidualIds } : {}),
     ...(options.externalWireIds ? { externalWireIds: options.externalWireIds } : {}),
+    ...(options.stringGuardId === undefined ? {} : { stringGuardId: options.stringGuardId }),
+    ...(options.stringGuardApplyOn === undefined ? {} : { stringGuardApplyOn: options.stringGuardApplyOn }),
     validatedShapes,
   });
   internDescriptors(schemaGraph, entries);
@@ -846,12 +853,18 @@ export function validatorImports(
   graphs: readonly SourceModelGraph[],
   profile: GolemProfile,
   validatorsFile: string,
+  stringGuard?: ImportedFunction,
 ): ReadonlyMap<string, { readonly importPath: string; readonly exportName: string }> {
   const bindings = new Map<string, { readonly module: string; readonly specifier?: string; readonly exportName: string }>();
+  const anyDeclValidation = profile.validation !== false
+    && graphs.some((graph) => graph.emitted.some((specification) => specification.validation !== false));
   for (const graph of graphs) {
     if (profile.validation === false || !graph.emitted.some((specification) => specification.validation !== false)) continue;
     for (const binding of graph.registry.validations.values()) registerValidation(bindings, binding);
     for (const [id, binding] of graph.registry.classes) if (!bindings.has(id)) bindings.set(id, binding);
+  }
+  if (anyDeclValidation && stringGuard !== undefined) {
+    registerValidation(bindings, stringGuard);
   }
   return new Map([...bindings]
     .sort(([left], [right]) => compareText(left, right))

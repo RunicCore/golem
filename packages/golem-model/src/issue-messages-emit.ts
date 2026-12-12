@@ -262,7 +262,10 @@ function collectKeysFromRoot(ir: IrModule, rootFnId: number, out: CollectedKeys)
         return;
       case 'validation':
         if (check.fn !== undefined) visitFn(check.fn, activeOwner);
-        if (check.calls.length > 0) {
+        if (ir.stringGuardImport !== undefined && check.calls.includes(ir.stringGuardImport)) {
+          out.shared.add('golem.string_guard');
+        }
+        if (check.calls.some((index) => index !== ir.stringGuardImport)) {
           out.shared.add('golem.custom');
           addField(activeOwner, 'custom');
         }

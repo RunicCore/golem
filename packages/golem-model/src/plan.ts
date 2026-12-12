@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { GolemPlanEntry, JobFacts, JobOutput, ModelBoundaryValue, CodecsHostValue, GeneratorSession, GolemProfile, InputObserver, PlanContext, PlannedJob } from '@exprtlabs/golem/generator-api';
 import type { Code } from '@exprtlabs/golem/internal/emitter';
+import type { StringGuardApplyOn } from '@exprtlabs/golem/internal/schema';
 import type { SchemaGraph, SchemaNode } from '@exprtlabs/golem/internal/schema-graph';
-import { canonicalPath, checkedSuffixes, CODECS_HOST, displayPath, isInsideDirectory, isRecord, MODEL_BOUNDARY } from '@exprtlabs/golem/internal/plan-support';
+import { canonicalPath, checkedSuffixes, CODECS_HOST, displayPath, isInsideDirectory, isRecord, isRelativeSpecifier, MODEL_BOUNDARY } from '@exprtlabs/golem/internal/plan-support';
 
 /** Default directory for generated model files, relative to the models job root. */
 export const DEFAULT_MODEL_OUTPUT = '.golem/models';
@@ -16,6 +17,14 @@ export const DEFAULT_ISSUE_MESSAGES_FUNCTION = 't';
 export const ISSUE_MESSAGES_FILENAME = 'issue-messages.generated.ts';
 
 const ISSUE_MESSAGES_FUNCTION_PATTERN = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+
+const STRING_GUARD_EXPORT_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+export interface StringGuardConfig {
+  readonly module: string;
+  readonly exportName: string;
+  readonly applyOn: StringGuardApplyOn;
+}
 
 export interface IssueMessagesConfig {
   readonly function: string;
@@ -44,6 +53,8 @@ export interface ModelContext {
   readonly exact?: boolean;
   /** Optional i18n issue message stamping and scan-file generation config. */
   readonly issueMessages?: IssueMessagesConfig;
+  /** Optional project-level synchronous string predicate run on authored string fields. */
+  readonly stringGuard?: StringGuardConfig;
   readonly manifestInputs?: readonly string[];
   /** The absolute output folders of the golem-mode SDK jobs in the same golem.yaml: the model job writes one codecs file for each (`sdkCodecsFile`). */
   readonly sdkOutputs?: readonly string[];
@@ -94,9 +105,48 @@ function blockOf(value: unknown): Record<string, unknown> {
   if (value === undefined || value === null) return {};
   if (!isRecord(value)) throw new TypeError('model must be an object.');
   for (const key of Object.keys(value)) {
-    if (!['sources', 'suffixes', 'output', 'issueMessages'].includes(key)) throw new Error(`Unknown model key: ${key}.`);
+    if (!['sources', 'suffixes', 'output', 'issueMessages', 'stringGuard'].includes(key)) throw new Error(`Unknown model key: ${key}.`);
   }
   return value;
+}
+
+function parseFnRef(rawFn: unknown, label: string): { readonly module: string; readonly exportName: string } {
+  const text = nonempty(rawFn, label).trim();
+  const hash = text.indexOf('#');
+  if (hash <= 0 || text.indexOf('#', hash + 1) !== -1) {
+    throw new Error(`${label} must be "<moduleSpecifier>#<exportName>" with a valid identifier export name; got ${JSON.stringify(text)}.`);
+  }
+  const module = text.slice(0, hash);
+  const exportName = text.slice(hash + 1);
+  if (!module || /\s/.test(module) || !STRING_GUARD_EXPORT_PATTERN.test(exportName)) {
+    throw new Error(`${label} must be "<moduleSpecifier>#<exportName>" with a valid identifier export name; got ${JSON.stringify(text)}.`);
+  }
+  return { module, exportName };
+}
+
+function parseStringGuardConfig(raw: unknown): StringGuardConfig | undefined {
+  if (raw === undefined || raw === false) return undefined;
+  if (typeof raw === 'string') {
+    return { ...parseFnRef(raw, 'model.stringGuard'), applyOn: 'ingress' };
+  }
+  if (isRecord(raw)) {
+    for (const key of Object.keys(raw)) {
+      if (!['fn', 'applyOn'].includes(key)) {
+        throw new Error(`Unknown model.stringGuard key: ${key}.`);
+      }
+    }
+    const parsed = parseFnRef(raw.fn, 'model.stringGuard.fn');
+    let applyOn: StringGuardApplyOn;
+    if (raw.applyOn === undefined) {
+      applyOn = 'ingress';
+    } else if (raw.applyOn === 'ingress' || raw.applyOn === 'both') {
+      applyOn = raw.applyOn;
+    } else {
+      throw new Error(`model.stringGuard.applyOn must be "ingress" or "both"; got ${JSON.stringify(raw.applyOn)}.`);
+    }
+    return { ...parsed, applyOn };
+  }
+  throw new TypeError('model.stringGuard must be false, "<module>#<export>", or { fn, applyOn }.');
 }
 
 function parseIssueMessagesConfig(
@@ -177,12 +227,14 @@ export const plan: GolemPlanEntry<ModelOptions> = {
     const sourceSuffixes = checkedSuffixes(value.suffixes, 'model.suffixes');
     const suffixes = sourceSuffixes ?? DEFAULT_MODEL_SUFFIXES;
     const issueMessages = parseIssueMessagesConfig(value.issueMessages, directory, root, output);
+    const stringGuard = parseStringGuardConfig(value.stringGuard);
     const options: ModelOptions = {
       root, directory, output, tsconfig, profile,
       ...(exact === undefined ? {} : { exact }),
       ...(sources ? { sources } : {}),
       ...(sourceSuffixes ? { suffixes: sourceSuffixes } : {}),
       ...(issueMessages ? { issueMessages } : {}),
+      ...(stringGuard ? { stringGuard } : {}),
     };
     const jobOutputs: JobOutput[] = [{ path: output, kind: 'folder', importedByApp: true }];
     if (issueMessages !== undefined) {
@@ -213,7 +265,10 @@ export const plan: GolemPlanEntry<ModelOptions> = {
       // A job with a list of sources reads those and no others. Otherwise a file with a model ending in a folder the job owns or has read is a source, whether or not a run has read it.
       watch: sources ? [] : [{ suffixes }],
     };
-    const modelBoundary: ModelBoundaryValue = { root, directory, output, suffixes };
+    const modelBoundary: ModelBoundaryValue = {
+      root, directory, output, suffixes,
+      ...(stringGuard && isRelativeSpecifier(stringGuard.module) ? { stringGuardSpecifier: stringGuard.module } : {}),
+    };
     const codecsHost: CodecsHostValue = { modelsOutput: output, configDirectory: directory };
     return [{ facts, options, provided: { [MODEL_BOUNDARY]: modelBoundary, [CODECS_HOST]: codecsHost } }];
   },
