@@ -900,8 +900,7 @@ export function resolveStringGuardBinding(input: ResolveStringGuardInput): Impor
   const target = targetSymbol(checker, exportSymbol) ?? exportSymbol;
   const declaration = target.valueDeclaration ?? target.declarations?.[0] ?? exportSymbol.valueDeclaration ?? exportSymbol.declarations?.[0];
   if (
-    isRelativeSpecifier(moduleSpecifier)
-    && declaration !== undefined
+    declaration !== undefined
     && isModelSource(canonicalFilename(declaration.getSourceFile().fileName))
   ) {
     throw new Error(

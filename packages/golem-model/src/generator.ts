@@ -13,7 +13,7 @@ import { compileGraphValidators, compiledGraphRootIds, compileLevel, type CodecS
 import { compiledGraphCodecIds } from '@exprtlabs/golem/internal/validator-compiler';
 import { GolemDiagnosticSeverity, compareText, isInsideDirectory, resolveProfile, type GolemDiagnostic, type ResolvedGolemProfile } from '@exprtlabs/golem/generator-api';
 import { canonicalPath, displayPath } from '@exprtlabs/golem/internal/generator-support';
-import { CODEC_DATA_HOOK, DEFAULT_MODEL_SUFFIXES, defaultModelOutput, MODEL_BLOCK, outsideModelsRootMessage, VALIDATOR_ENHANCER_HOOK, type CodecDataParticipant, type IssueMessagesConfig, type ModelContext, type StringGuardConfig, type ValidatorEnhancerParticipant } from './plan.js';
+import { CODEC_DATA_HOOK, DEFAULT_MODEL_SUFFIXES, defaultModelOutput, MODEL_BLOCK, outsideModelsRootMessage, STRING_GUARD_EXPORT_PATTERN, VALIDATOR_ENHANCER_HOOK, type CodecDataParticipant, type IssueMessagesConfig, type ModelContext, type StringGuardConfig, type ValidatorEnhancerParticipant } from './plan.js';
 import type { ImportedFunction, StringGuardApplyOn } from '@exprtlabs/golem/internal/schema';
 import { buildModelOwners, emitIssueMessageScanFiles } from './issue-messages-emit.js';
 import { codecKeysPath } from '@exprtlabs/golem/internal/generated-paths';
@@ -60,6 +60,7 @@ import {
   isRelativeSpecifier,
   modelBoundary,
   nestedJobsOfBlock,
+  parsedProject,
   portableRelativeFilename,
   projectWatchInputs,
   resolveStringGuardBinding,
@@ -169,7 +170,7 @@ function validateContext(context: GolemModelContext): NormalizedContext {
       if (typeof sg.module !== 'string' || !sg.module.trim()) {
         throw new TypeError('context.stringGuard.module must be a nonempty string.');
       }
-      if (typeof sg.exportName !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(sg.exportName)) {
+      if (typeof sg.exportName !== 'string' || !STRING_GUARD_EXPORT_PATTERN.test(sg.exportName)) {
         throw new TypeError('context.stringGuard.exportName must be a valid JavaScript identifier.');
       }
       if (sg.applyOn !== 'ingress' && sg.applyOn !== 'both') {
@@ -543,23 +544,10 @@ export function generate(context: GolemModelContext): GolemModelResult {
   if (normalized.stringGuard !== undefined) {
     const guardSession = retained ?? new ts.ProgramSession({ cwd: sessionRoot, closeWhenIdle: true });
     try {
-      const configPathForGuard = normalized.tsconfig === undefined
-        ? ts.findConfigFile(normalized.root, (filename) => {
-          normalized.onInput?.(canonicalFilename(filename));
-          return ts.sys.fileExists(filename);
-        }, 'tsconfig.json')
-        : (normalized.onInput?.(canonicalFilename(normalized.tsconfig)), ts.sys.fileExists(normalized.tsconfig) ? normalized.tsconfig : undefined);
-      const parsedConfig = configPathForGuard === undefined
-        ? undefined
-        : guardSession.parseConfigFile(configPathForGuard, normalized.onInput);
-      const guardOptions: ts.CompilerOptions = parsedConfig?.options ?? {
-        strict: true,
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.NodeNext,
-        moduleResolution: ts.ModuleResolutionKind.NodeNext,
-      };
+      const parsed = parsedProject(normalized.root, initialSources, guardSession, normalized.onInput, normalized.tsconfig);
+      const effectiveConfigForGuard = parsed.referencedConfigPath ?? parsed.configPath;
       const containingFile = join(normalized.directory, 'golem.yaml');
-      const resolution = guardSession.resolveModuleName(normalized.stringGuard.module, containingFile, guardOptions);
+      const resolution = guardSession.resolveModuleName(normalized.stringGuard.module, containingFile, parsed.options);
       resolvedGuardFile = resolution.resolvedModule?.resolvedFileName;
       if (resolvedGuardFile === undefined) {
         throw new Error(`RUNM1094: model.stringGuard module ${JSON.stringify(normalized.stringGuard.module)} could not be resolved from ${displayPath(containingFile)}.`);
@@ -568,7 +556,7 @@ export function generate(context: GolemModelContext): GolemModelResult {
       if (isRelativeSpecifier(normalized.stringGuard.module)) {
         normalized.onInput?.(canonicalGuardFile);
         if (/\.d\.[cm]?ts$/i.test(canonicalGuardFile)) {
-          throw new Error(`RUNM1094: relative model.stringGuard ${JSON.stringify(normalized.stringGuard.module)} (${displayPath(canonicalGuardFile)}) is not an emitted project source${configPathForGuard === undefined ? '' : ` included by ${displayPath(configPathForGuard)}`}.`);
+          throw new Error(`RUNM1094: relative model.stringGuard ${JSON.stringify(normalized.stringGuard.module)} (${displayPath(canonicalGuardFile)}) is not an emitted project source${effectiveConfigForGuard === undefined ? '' : ` included by ${displayPath(effectiveConfigForGuard)}`}.`);
         }
       }
       const programSources = initialSources.includes(resolvedGuardFile)

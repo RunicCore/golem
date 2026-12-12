@@ -18,7 +18,7 @@ export const ISSUE_MESSAGES_FILENAME = 'issue-messages.generated.ts';
 
 const ISSUE_MESSAGES_FUNCTION_PATTERN = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
 
-const STRING_GUARD_EXPORT_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+export const STRING_GUARD_EXPORT_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 export interface StringGuardConfig {
   readonly module: string;
