@@ -18,7 +18,7 @@ import {
   type ModelConstraint,
 } from './schema.js';
 import { canonicalSchemaKey } from './canonical-schema-key.js';
-import { compareText, type GolemProfile } from './generator-core.js';
+import { compareText, type GolemProfile, type StringGuardApplyOn } from './generator-core.js';
 
 export type SchemaNodeKind = 'object' | 'array' | 'tuple' | 'union' | 'intersection' | 'scalar' | 'reference';
 
@@ -75,6 +75,8 @@ export function patternSchemas(object: Extract<ModelTypeDescriptor, { readonly k
 
 export interface SchemaGraph {
   readonly nodes: ReadonlyMap<string, SchemaNode>;
+  readonly stringGuardId?: string;
+  readonly stringGuardApplyOn?: StringGuardApplyOn;
   intern(
     descriptor: ModelTypeDescriptor,
     name?: string,
@@ -124,6 +126,8 @@ export interface SchemaGraphOptions {
    * An unnamed type is one codec for every holder, so it validates when any holder does, whichever holder is interned first.
    */
   readonly validatedShapes?: ReadonlySet<string>;
+  readonly stringGuardId?: string;
+  readonly stringGuardApplyOn?: StringGuardApplyOn;
 }
 
 /**
@@ -627,6 +631,11 @@ export function createSchemaGraph(
   const byRawName = new Map<string, string>();
   const byPublicId = new Map<string, string>();
   const codecSource = options.codecSource ?? 'typescript';
+  const stringGuardId = options.stringGuardId;
+  const stringGuardApplyOn = options.stringGuardApplyOn;
+  const stringGuardOptions = stringGuardId === undefined
+    ? {}
+    : { stringGuardId, ...(stringGuardApplyOn === undefined ? {} : { stringGuardApplyOn }) };
   let anonymous = 0;
   let sealed = false;
 
@@ -888,6 +897,7 @@ export function createSchemaGraph(
         definitions: definitionsMap,
         executableBindings: node.validation !== false,
         opaqueReferenceIds,
+        ...(node.validation === false ? {} : stringGuardOptions),
       } as const;
       const jsonSchema = schemaForDescriptor(rewritten, { ...options, representation: 'wire' });
       const modelJsonSchema = schemaForDescriptor(rewritten, { ...options, representation: 'model' });
@@ -944,6 +954,7 @@ export function createSchemaGraph(
         definitions: definitionsMap,
         executableBindings: true,
         opaqueReferenceIds,
+        ...stringGuardOptions,
         representation: plane,
         residualReferences: residualIds,
         referencePrefix: GENERATED_MODEL_SCHEMA_REF_PREFIX,
@@ -986,6 +997,8 @@ export function createSchemaGraph(
 
   return {
     nodes,
+    ...(stringGuardId === undefined ? {} : { stringGuardId }),
+    ...(stringGuardApplyOn === undefined ? {} : { stringGuardApplyOn }),
     intern,
     nodeFor,
     nodeByCodecId,

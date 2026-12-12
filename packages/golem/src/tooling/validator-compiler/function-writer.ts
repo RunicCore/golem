@@ -3,7 +3,7 @@ import { code, identifier as identifierCode, join, joinIndented, literal as lite
 import type { IrArray, IrCheck, IrClass, IrDiscriminator, IrFunction, IrInstance, IrNumber, IrObject, IrPatternProperty, IrSchema, IrString, IrTypeName, IrUnion, IrValidation } from './ir.js';
 import { rt, runtimeFunctionCode } from '../rt.js';
 import { VALUE, PATH, NEWLINE, COMMA, ISSUES, ALL, SANITY, INHERITED, EVALUATION, type CalleeSlot, type CallArguments } from './function-names.js';
-import { isTuple, keepsFormat } from './call-graph.js';
+import { branchTypesOf, isTuple, keepsFormat } from './call-graph.js';
 import { JSON_TYPES, JSON_TYPE_NAMES, dispatchTest } from './json-types.js';
 import { instanceFieldsOf, scaledDivisor, stateTest } from './local-helpers.js';
 import { patternExpression, type ModuleState } from './module-state.js';
@@ -560,7 +560,8 @@ export class FunctionWriter {
         this.open(code`if (typeof ${result} !== 'boolean' && typeof ${result} !== 'string')`);
         this.line(code`throw new TypeError(${literalCode(`Validation function ${this.state.validationExport(index)} must return boolean or string.`)});`);
         this.close();
-        this.leaf({ fails: code`${result} !== true`, issue: code`code: 'custom', ...(typeof ${result} === 'string' && ${result}.length > 0 ? { reason: ${result} } : {})` });
+        const issueCode = this.state.validationIssueCode(index);
+        this.leaf({ fails: code`${result} !== true`, issue: code`code: ${literalCode(issueCode)}, ...(typeof ${result} === 'string' && ${result}.length > 0 ? { reason: ${result} } : {})` });
       }
     });
     if (check.fn === undefined) return runCalls();
@@ -1041,11 +1042,9 @@ export class FunctionWriter {
     return code`${join(groups.map(({ name, group }) => code`${dispatchTest(name, value)} ? ${join(group.map(attempt), code` || `)} : `), code``)}false`;
   }
 
-  /** The JSON types a value must have to pass the function `id` (after forwarding): those of its first `type` check, `integer` as `number`; undefined when it has none. */
+  /** The JSON types a value must have to pass the function `id` (after forwarding and structural unwrapping), `integer` as `number`; undefined when it has none. */
   private branchTypes(id: number): readonly IrTypeName[] | undefined {
-    const body = this.functions[this.target(id)].body;
-    const type = body.kind === 'checks' ? body.checks.find(check => check.kind === 'type') : undefined;
-    return type?.names.map(name => (name === 'integer' ? 'number' : name));
+    return branchTypesOf(this.functions, this.target, id);
   }
 
   /** Every branch that passes marks what it evaluated, so `anyOf` runs all of its branches here. */

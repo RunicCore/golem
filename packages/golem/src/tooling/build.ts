@@ -202,6 +202,29 @@ function effectiveRootDir(project: Project, sources: readonly ts.SourceFile[]): 
   return nonDecl.length > 0 ? canonicalPath(commonDirectory(nonDecl)) : canonicalPath(project.root);
 }
 
+/** Resolve a relative `model.stringGuard` specifier from `boundaryDirectory` via the TS resolver, falling back to `.ts`/`.mts`/`.cts` path checks. */
+function resolveRelativeStringGuard(
+  session: ts.ProgramSession,
+  boundaryDirectory: string,
+  specifier: string,
+  compilerOptions: ts.CompilerOptions,
+): string | undefined {
+  const resolved = session.resolveModuleName(specifier, path.join(boundaryDirectory, 'golem.yaml'), compilerOptions).resolvedModule?.resolvedFileName;
+  if (resolved !== undefined) return canonicalPath(resolved);
+  const rawTarget = path.resolve(boundaryDirectory, specifier);
+  const candidates = [
+    rawTarget.replace(/\.js$/, '.ts').replace(/\.mjs$/, '.mts').replace(/\.cjs$/, '.cts'),
+    rawTarget,
+    `${rawTarget}.ts`,
+    `${rawTarget}.mts`,
+    `${rawTarget}.cts`,
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return canonicalPath(candidate);
+  }
+  return undefined;
+}
+
 /** Recursively collect TypeScript source files (excluding declaration files) under `directory`, following symlinks with a cycle guard. */
 function collectModelOutputFiles(directory: string): string[] {
   if (!fs.existsSync(directory)) return [];
@@ -693,7 +716,20 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
   let declarations = writesDeclarations ? program.emitToMemory('declarations') : undefined;
   const sources = projectSources(program);
   const effectiveRoot = effectiveRootDir(project, sources);
-  const modelOutput = golemConfig.contracts.ModelBoundary?.output ? canonicalPath(golemConfig.contracts.ModelBoundary.output) : undefined;
+  const boundary = golemConfig.contracts.ModelBoundary;
+  const guardSpecifier = boundary?.stringGuardSpecifier;
+  if (boundary !== undefined && guardSpecifier !== undefined && isRelativeSpecifier(guardSpecifier)) {
+    const canonicalResolved = resolveRelativeStringGuard(session, boundary.directory, guardSpecifier, program.getCompilerOptions());
+    const emittedSource = canonicalResolved !== undefined
+      && isInsideDirectory(effectiveRoot, canonicalResolved)
+      && sources.some((source) => !source.isDeclarationFile && canonicalPath(source.fileName) === canonicalResolved);
+    if (!emittedSource) {
+      throw new Error(
+        `RUNM1094: relative model.stringGuard (${JSON.stringify(guardSpecifier)}) must resolve to an emitted non-declaration TypeScript source inside ${displayPath(effectiveRoot)} so compiled validators can import it at runtime.`,
+      );
+    }
+  }
+  const modelOutput = boundary?.output ? canonicalPath(boundary.output) : undefined;
   const remapModels = modelOutput !== undefined && !isInsideDirectory(effectiveRoot, modelOutput);
   const rawDiagnostics = ts.getTscDiagnostics(program, declarations?.diagnostics);
   const diagnostics = remapModels

@@ -19,7 +19,8 @@ import {
   VALIDATION_KEYWORD,
 } from '../schema-keywords.js';
 import { canonicalSchemaKey } from './canonical-schema-key.js';
-import { compareText, isRecord } from './generator-core.js';
+import { compareText, isRecord, type StringGuardApplyOn } from './generator-core.js';
+export type { StringGuardApplyOn };
 
 export { assertSupportedModelFieldName } from '../model-field-names.js';
 import { escapeJsonPointerToken } from '../json-pointer.js';
@@ -87,6 +88,10 @@ export interface SchemaDescriptorOptions {
    * the walks of one generation job so each named model is examined once.
    */
   readonly executableMemo?: ExecutableValidationMemo;
+  /** Dedicated project-level string guard binding id (never mutated into `descriptor.validations`, omitted on portable/OpenAPI schemas). */
+  readonly stringGuardId?: string;
+  /** Planes where `stringGuardId` runs: `'ingress'` (default: `wire` and post-decode `model-only`) or `'both'` (also `model` and object-wire `wire-only`). */
+  readonly stringGuardApplyOn?: StringGuardApplyOn;
 }
 
 /** Per-job cache of executable-validation reachability by referenced descriptor. */
@@ -339,6 +344,10 @@ interface SchemaAssemblyState {
 type AssemblyOptions = SchemaDescriptorOptions & {
   /** Keep executable predicates. False on the model tree when emitting wire JSON Schema. */
   readonly keepPredicates?: boolean;
+  /** Internal lowering mode for `stringGuardId`: `'all'` applies to eligible strings, `'serde-only'` suppresses plain strings until entering a `serde` node, `'off'` suppresses all. */
+  readonly stringGuardMode?: 'all' | 'serde-only' | 'off';
+  /** Single-step suppression when entering `serdeWireDescriptor(serde)` so scalar `TSerde` wire strings are not rejected pre-decode / post-encode; reset to `false` on container children. */
+  readonly skipImmediateScalarGuard?: boolean;
 };
 
 function keepExecutablePredicates(options: AssemblyOptions): boolean {
@@ -435,13 +444,36 @@ function ownValidationBindings(value: Record<string, unknown>): string[] | undef
 function residualSchema(given: unknown, plane: ResidualPlane, state: SchemaAssemblyState, options: AssemblyOptions): JsonSchema {
   if (!isRecord(given)) return true;
   const value = sdkNodeReference(given);
+  const applyBoth = options.stringGuardApplyOn === 'both';
   const full = (representation: 'model' | 'wire'): JsonSchema =>
-    descriptorSchema(value, state, { ...options, representation, keepPredicates: undefined });
+    descriptorSchema(value, state, {
+      ...options,
+      representation,
+      keepPredicates: undefined,
+      stringGuardMode: plane === 'model-only'
+        ? (options.stringGuardId !== undefined && !options.portable ? 'serde-only' : 'off')
+        : (options.stringGuardId !== undefined && !options.portable && applyBoth ? 'all' : 'off'),
+      skipImmediateScalarGuard: false,
+    });
   const serde = isRecord(value.serde) ? value.serde : undefined;
   if (serde) {
     // The model plane ignores the serde's wire form, but a class binding's validity predicate (`valid`) is part of its model check.
-    if (plane === 'model-only') return descriptorSchema(value, state, { ...options, representation: 'model', keepPredicates: true });
-    return descriptorSchema(serdeWireDescriptor(serde), state, { ...options, representation: 'wire', keepPredicates: true });
+    if (plane === 'model-only') {
+      return descriptorSchema(value, state, {
+        ...options,
+        representation: 'model',
+        keepPredicates: true,
+        stringGuardMode: options.stringGuardId !== undefined && !options.portable ? 'all' : 'off',
+        skipImmediateScalarGuard: false,
+      });
+    }
+    return descriptorSchema(serdeWireDescriptor(serde), state, {
+      ...options,
+      representation: 'wire',
+      keepPredicates: true,
+      stringGuardMode: options.stringGuardId !== undefined && !options.portable && applyBoth ? 'all' : 'off',
+      skipImmediateScalarGuard: true,
+    });
   }
   // The wire schema strips executable rules from constraints (the TValidation inside
   // Contains, Not, OneOf, IfThenElse, ...) and drops the unevaluated* keywords beside them,
@@ -537,9 +569,15 @@ function descriptorSchema(
     const wire = serde && options.representation === 'wire' ? serdeWireDescriptor(serde) : undefined;
     if (options.portable && Array.isArray(value.validations) && value.validations.length) options.onNonportable?.('Custom executable validation remains in the application and is not included in OpenAPI.');
     if (wire !== undefined) {
-      return descriptorSchema(wire, state, { ...options, representation: 'wire', keepPredicates: true });
+      return descriptorSchema(wire, state, { ...options, representation: 'wire', keepPredicates: true, skipImmediateScalarGuard: true });
     }
-    const keepPredicates = keepExecutablePredicates(options);
+    const nodeOptions: AssemblyOptions = serde !== undefined && options.stringGuardMode === 'serde-only'
+      ? { ...options, stringGuardMode: 'all' }
+      : options;
+    const childOptions: AssemblyOptions = nodeOptions.skipImmediateScalarGuard
+      ? { ...nodeOptions, skipImmediateScalarGuard: false }
+      : nodeOptions;
+    const keepPredicates = keepExecutablePredicates(nodeOptions);
 
     const kind = value.kind;
     let schema: JsonSchema;
@@ -590,20 +628,20 @@ function descriptorSchema(
         break;
       }
       case 'literal': schema = { const: value.value }; break;
-      case 'array': schema = { type: 'array', items: descriptorSchema(value.item, state, options) }; break;
+      case 'array': schema = { type: 'array', items: descriptorSchema(value.item, state, childOptions) }; break;
       case 'tuple': {
         const items = Array.isArray(value.items) ? value.items : [];
         const rest = isRecord(value.rest) ? value.rest.item : undefined;
         if (isRecord(value.rest) && typeof value.rest.index === 'number' && value.rest.index !== items.length) {
           const prefix = items.slice(0, value.rest.index);
           const suffix = items.slice(value.rest.index);
-          const restSchema = descriptorSchema(value.rest.item, state, options);
-          const suffixSchemas = suffix.map((item) => descriptorSchema(item, state, options));
+          const restSchema = descriptorSchema(value.rest.item, state, childOptions);
+          const suffixSchemas = suffix.map((item) => descriptorSchema(item, state, childOptions));
           schema = {
             type: 'array',
             minItems: prefix.length + suffix.length,
             ...(prefix.length > 0
-              ? { prefixItems: prefix.map((item) => descriptorSchema(item, state, options)) }
+              ? { prefixItems: prefix.map((item) => descriptorSchema(item, state, childOptions)) }
               : {}),
             items: suffixSchemas.length === 0 ? restSchema : { anyOf: [restSchema, ...suffixSchemas] },
           };
@@ -612,8 +650,8 @@ function descriptorSchema(
         schema = {
           type: 'array',
           minItems: typeof value.optionalFrom === 'number' ? value.optionalFrom : items.length,
-          prefixItems: items.map((item) => descriptorSchema(item, state, options)),
-          ...(rest === undefined ? { items: false, maxItems: items.length } : { items: descriptorSchema(rest, state, options) }),
+          prefixItems: items.map((item) => descriptorSchema(item, state, childOptions)),
+          ...(rest === undefined ? { items: false, maxItems: items.length } : { items: descriptorSchema(rest, state, childOptions) }),
         };
         break;
       }
@@ -624,11 +662,11 @@ function descriptorSchema(
         schema = {
           type: 'object',
           properties: Object.fromEntries(
-            Object.keys(properties).sort().map((name) => [name, descriptorSchema(properties[name], state, options)]),
+            Object.keys(properties).sort().map((name) => [name, descriptorSchema(properties[name], state, childOptions)]),
           ),
           ...(required.length ? { required: [...required].sort() } : {}),
           additionalProperties: typeof additional === 'object' && additional !== null
-            ? descriptorSchema(additional, state, options)
+            ? descriptorSchema(additional, state, childOptions)
             : additional !== undefined ? additional : true,
         };
         break;
@@ -645,7 +683,7 @@ function descriptorSchema(
           return id === undefined ? [] : [id];
         });
         const branches = present.map(({ variant, index }) => {
-          const branch = descriptorSchema(variant, state, options);
+          const branch = descriptorSchema(variant, state, childOptions);
           const values = table?.values[index];
           if (table && index === table.defaultVariant && options.discriminatorMapping !== true && options.discriminatorDefaultMapping !== true) {
             // The default takes only the values whose tag selects no variant, so an open default does not also accept a tagged variant's value.
@@ -705,8 +743,8 @@ function descriptorSchema(
         const scalar = variants.find((variant) => isRecord(variant)
           && (variant.kind === 'string' || variant.kind === 'number' || variant.kind === 'boolean' || variant.kind === 'null'));
         schema = scalar && variants.every((variant) => variant === scalar || isBrandDescriptor(variant))
-          ? descriptorSchema(scalar, state, options)
-          : { allOf: variants.map((variant) => descriptorSchema(variant, state, options)) };
+          ? descriptorSchema(scalar, state, nodeOptions)
+          : { allOf: variants.map((variant) => descriptorSchema(variant, state, childOptions)) };
         break;
       }
       default:
@@ -717,25 +755,35 @@ function descriptorSchema(
       : [];
     if (constraints.length > 0) {
       schema = mergeSchemas(schema, assembleConstraintSchemaInternal(
-        options.portable || !keepPredicates
-          ? projectPortableConstraints(constraints, options, value)
+        nodeOptions.portable || !keepPredicates
+          ? projectPortableConstraints(constraints, nodeOptions, value)
           : constraints,
-        options,
+        childOptions,
         state,
       ));
     }
-    if (
-      options.executableBindings
-      && !options.portable
+    const validationIds = nodeOptions.executableBindings
+      && !nodeOptions.portable
       && keepPredicates
       && Array.isArray(value.validations)
       && value.validations.length > 0
-    ) {
-      const validations = validationBindingIds(value.validations);
+      ? validationBindingIds(value.validations)
+      : [];
+    const applyStringGuard = nodeOptions.stringGuardId !== undefined
+      && nodeOptions.executableBindings === true
+      && nodeOptions.portable !== true
+      && nodeOptions.stringGuardMode === 'all'
+      && nodeOptions.skipImmediateScalarGuard !== true
+      && value.kind === 'string'
+      && !(isRecord(serde) && serde.skipStringGuard === true);
+    const bindings = applyStringGuard && nodeOptions.stringGuardId !== undefined
+      ? [...new Set([...validationIds, nodeOptions.stringGuardId])].sort()
+      : validationIds;
+    if (bindings.length > 0) {
       schema = {
         [VALIDATION_KEYWORD]: {
           schema,
-          bindings: validations,
+          bindings,
         },
       };
     }
@@ -763,9 +811,18 @@ export function schemaForDescriptor(value: unknown, options: SchemaDescriptorOpt
     // Residual schemas reference other models' residual schemas by id; no $defs are inlined.
     return residualSchema(value, options.representation, state, options);
   }
+  const stringGuardMode: AssemblyOptions['stringGuardMode'] =
+    options.stringGuardId === undefined || options.portable === true
+      ? 'off'
+      : options.representation === 'wire'
+        ? 'all'
+        : options.stringGuardApplyOn === 'both'
+          ? 'all'
+          : 'off';
   const assembly: AssemblyOptions = {
     ...options,
     keepPredicates: options.representation !== 'wire',
+    stringGuardMode,
   };
   return withDefinitions(descriptorSchema(value, state, assembly), state, assembly);
 }
@@ -775,6 +832,10 @@ function constraintEntries(
   options: AssemblyOptions,
   state: SchemaAssemblyState,
 ): ReadonlyArray<readonly [string, unknown]> {
+  const shieldedOptions: AssemblyOptions = { ...options, stringGuardMode: 'off', skipImmediateScalarGuard: false };
+  const positiveOptions: AssemblyOptions = options.skipImmediateScalarGuard
+    ? { ...options, skipImmediateScalarGuard: false }
+    : options;
   switch (constraint.kind) {
     case 'integer': return [['type', 'integer']];
     case 'uniqueItems': return [['uniqueItems', true]];
@@ -794,26 +855,26 @@ function constraintEntries(
     case 'pattern': return [['pattern', constraint.value]];
     case 'format': return [['format', constraint.value]];
     case 'enum': return [['enum', constraint.values]];
-    case 'contains': return [['contains', descriptorSchema(constraint.schema, state, options)]];
-    case 'propertyNames': return [['propertyNames', descriptorSchema(constraint.schema, state, options)]];
-    case 'additionalProperties': return [['additionalProperties', descriptorSchema(constraint.schema, state, options)]];
-    case 'unevaluatedProperties': return [['unevaluatedProperties', descriptorSchema(constraint.schema, state, options)]];
-    case 'items': return [['items', descriptorSchema(constraint.schema, state, options)]];
-    case 'unevaluatedItems': return [['unevaluatedItems', descriptorSchema(constraint.schema, state, options)]];
-    case 'not': return [['not', descriptorSchema(constraint.schema, state, options)]];
-    case 'patternProperties': return [['patternProperties', { [constraint.pattern]: descriptorSchema(constraint.schema, state, options) }]];
+    case 'contains': return [['contains', descriptorSchema(constraint.schema, state, shieldedOptions)]];
+    case 'propertyNames': return [['propertyNames', descriptorSchema(constraint.schema, state, positiveOptions)]];
+    case 'additionalProperties': return [['additionalProperties', descriptorSchema(constraint.schema, state, positiveOptions)]];
+    case 'unevaluatedProperties': return [['unevaluatedProperties', descriptorSchema(constraint.schema, state, positiveOptions)]];
+    case 'items': return [['items', descriptorSchema(constraint.schema, state, positiveOptions)]];
+    case 'unevaluatedItems': return [['unevaluatedItems', descriptorSchema(constraint.schema, state, positiveOptions)]];
+    case 'not': return [['not', descriptorSchema(constraint.schema, state, shieldedOptions)]];
+    case 'patternProperties': return [['patternProperties', { [constraint.pattern]: descriptorSchema(constraint.schema, state, positiveOptions) }]];
     case 'dependentRequired': return [['dependentRequired', Object.fromEntries(
       Object.keys(constraint.value).sort().map((name) => [name, [...constraint.value[name]].sort()]),
     )]];
     case 'dependentSchemas': return [['dependentSchemas', Object.fromEntries(
-      Object.keys(constraint.value).sort().map((name) => [name, descriptorSchema(constraint.value[name], state, options)]),
+      Object.keys(constraint.value).sort().map((name) => [name, descriptorSchema(constraint.value[name], state, positiveOptions)]),
     )]];
-    case 'oneOf':
-    case 'allOf': return [[constraint.kind, constraint.schemas.map((schema) => descriptorSchema(schema, state, options))]];
+    case 'oneOf': return [['oneOf', constraint.schemas.map((schema) => descriptorSchema(schema, state, shieldedOptions))]];
+    case 'allOf': return [['allOf', constraint.schemas.map((schema) => descriptorSchema(schema, state, positiveOptions))]];
     case 'ifThenElse': return [
-      ['if', descriptorSchema(constraint.if, state, options)],
-      ...(constraint.then === undefined ? [] : [['then', descriptorSchema(constraint.then, state, options)] as const]),
-      ...(constraint.else === undefined ? [] : [['else', descriptorSchema(constraint.else, state, options)] as const]),
+      ['if', descriptorSchema(constraint.if, state, shieldedOptions)],
+      ...(constraint.then === undefined ? [] : [['then', descriptorSchema(constraint.then, state, positiveOptions)] as const]),
+      ...(constraint.else === undefined ? [] : [['else', descriptorSchema(constraint.else, state, positiveOptions)] as const]),
     ];
   }
 }

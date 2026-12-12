@@ -282,5 +282,7 @@ export interface IrModule {
   readonly functions: readonly IrFunction[];
   /** The user validation functions the module imports, each once. */
   readonly validations: readonly IrValidationImport[];
+  /** Index in `validations` for the project-level string guard, which emits `code: 'string_guard'` instead of `'custom'`. */
+  readonly stringGuardImport?: number;
   readonly exports: readonly IrExport[];
 }

@@ -8,13 +8,20 @@ export class ModuleState {
   /** The name of each declared constant, by what it holds: one constant serves every use of the same value. */
   private readonly constants = new Map<string, Code>();
   private imports: readonly IrValidationImport[] = [];
+  private stringGuardImportIndex: number | undefined;
 
   public constructor(public readonly notation: Notation) {}
   /** The imports whose name the emitted code uses: a module imports no more than that. */
   private readonly usedImports = new Set<number>();
 
-  public importValidations(imports: readonly IrValidationImport[]): void {
+  public importValidations(imports: readonly IrValidationImport[], stringGuardImport?: number): void {
     this.imports = imports;
+    this.stringGuardImportIndex = stringGuardImport;
+  }
+
+  /** The issue code emitted when validation import `index` fails: `'string_guard'` for the project string guard, `'custom'` otherwise. */
+  public validationIssueCode(index: number): 'string_guard' | 'custom' {
+    return index === this.stringGuardImportIndex ? 'string_guard' : 'custom';
   }
 
   /** The local name of the validation function at `index` of the module's imports. */

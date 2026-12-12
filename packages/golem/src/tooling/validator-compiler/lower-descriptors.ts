@@ -575,12 +575,15 @@ export function lowerDescriptors(
     keepPredicates: boolean,
     executableBindings: boolean,
     sameValue: { readonly to: number; readonly resource: string }[],
+    skipImmediateScalarGuard = false,
   ): IrSchema => {
     const descriptor = unwrapSdkNode(raw);
+    const stringGuardId = graph.stringGuardId;
+    const stringGuardActive = stringGuardId !== undefined && (plane === 'wire' || graph.stringGuardApplyOn === 'both');
     if (plane === 'wire' && descriptor.serde !== undefined) {
       const wire = serdeWireDescriptor(descriptor.serde);
       if (wire !== undefined) {
-        return lowerDescriptor(wire, graph, resource, 'wire', true, executableBindings, sameValue);
+        return lowerDescriptor(wire, graph, resource, 'wire', true, executableBindings, sameValue, true);
       }
     }
 
@@ -589,7 +592,7 @@ export function lowerDescriptors(
     const checks: IrCheck[] = [];
 
     const lowerChild = (child: ModelTypeDescriptor): IrSchema =>
-      lowerDescriptor(child, graph, resource, plane, keepPredicates, executableBindings, []);
+      lowerDescriptor(child, graph, resource, plane, keepPredicates, executableBindings, [], false);
 
     switch (descriptor.kind) {
       case 'any':
@@ -843,12 +846,12 @@ export function lowerDescriptors(
         const scalar = descriptor.variants.find(v =>
           v.kind === 'string' || v.kind === 'number' || v.kind === 'boolean' || v.kind === 'null');
         if (scalar !== undefined && descriptor.variants.every(v => v === scalar || isBrandDescriptor(v))) {
-          const loweredScalar = lowerDescriptor(scalar, graph, resource, plane, keepPredicates, executableBindings, sameValue);
+          const loweredScalar = lowerDescriptor(scalar, graph, resource, plane, keepPredicates, executableBindings, sameValue, skipImmediateScalarGuard);
           if (loweredScalar.kind === 'checks') checks.push(...loweredScalar.checks);
           else if (loweredScalar.kind === 'never') return NEVER;
         } else {
           const branches = descriptor.variants
-            .map(v => lowerDescriptor(v, graph, resource, plane, keepPredicates, executableBindings, sameValue))
+            .map(v => lowerDescriptor(v, graph, resource, plane, keepPredicates, executableBindings, sameValue, false))
             .filter(b => b.kind !== 'always');
           if (branches.length > 0) checks.push({ kind: 'allOf', branches });
         }
@@ -948,9 +951,20 @@ export function lowerDescriptors(
 
     const structural: IrSchema = checks.length === 0 ? ALWAYS : { kind: 'checks', checks };
 
-    // Apply executable validations (TValidation) when enabled on this plane.
-    if (executableBindings && keepPredicates && descriptor.validations !== undefined && descriptor.validations.length > 0) {
-      const ids = [...new Set(descriptor.validations.map(validationBindingId))].sort();
+    // Apply executable validations (TValidation) and project-level stringGuard when enabled on this plane.
+    const declaredIds = executableBindings && keepPredicates && descriptor.validations !== undefined && descriptor.validations.length > 0
+      ? descriptor.validations.map(validationBindingId)
+      : [];
+    const applyStringGuard = executableBindings
+      && stringGuardActive
+      && !skipImmediateScalarGuard
+      && descriptor.kind === 'string'
+      && descriptor.serde?.skipStringGuard !== true;
+    const ids = [...new Set([
+      ...declaredIds,
+      ...(applyStringGuard && stringGuardId !== undefined ? [stringGuardId] : []),
+    ])].sort();
+    if (ids.length > 0) {
       const calls: number[] = [];
       for (const id of ids) {
         const entry = input.validations?.get(id);
@@ -1014,8 +1028,19 @@ export function lowerDescriptors(
   });
   applyModelOwners(functions, exports, options.modelOwners);
 
+  const graphStringGuardId = input.graphs.find(graph => graph.stringGuardId !== undefined)?.stringGuardId;
+  const guardEntry = graphStringGuardId === undefined ? undefined : input.validations?.get(graphStringGuardId);
+  const stringGuardImport = guardEntry === undefined
+    ? undefined
+    : validationImports.findIndex(item => item.importPath === guardEntry.importPath && item.exportName === guardEntry.exportName);
+
   return {
-    module: { functions, validations: validationImports, exports },
+    module: {
+      functions,
+      validations: validationImports,
+      exports,
+      ...(stringGuardImport !== undefined && stringGuardImport >= 0 ? { stringGuardImport } : {}),
+    },
     diagnostics,
   };
 }
