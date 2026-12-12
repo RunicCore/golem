@@ -12,7 +12,7 @@ import {
   defineModelProperty,
 } from './conversion.js';
 import {
-  copyIssueMeta, IssueSource, IssueRepresentation, LibError, LibErrorKind,
+  copyIssueMeta, hasExplicitIssueReason, IssueSource, IssueRepresentation, LibError, LibErrorKind,
   markIssueFinal, snapshotIssues, toIssue,
   type Issue, type IssueCode, type IssuePath,
 } from './errors.js';
@@ -214,7 +214,7 @@ function formatIssues(model: object, issues: readonly Issue[]): readonly Issue[]
   return issues.map(issue => {
     const owners = ownersForIssue(model, issue);
     let formatted = issue;
-    const explicit = issue.code === 'custom' && issue.reason !== undefined;
+    const explicit = hasExplicitIssueReason(issue);
     for (let ownerIndex = owners.length - 1; ownerIndex >= 0; ownerIndex--) {
       const owner = owners[ownerIndex];
       const registration = instanceRuleRegistration(owner.model);

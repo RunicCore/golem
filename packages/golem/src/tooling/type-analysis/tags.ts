@@ -36,6 +36,7 @@ export interface SerdeBinding {
   /** The output types used to verify the pair at the model boundary. */
   readonly serializeType: ts.Type;
   readonly deserializeType: ts.Type;
+  readonly skipStringGuard?: true;
 }
 
 export interface TagMetadata {
@@ -139,6 +140,17 @@ function mergeMetadata(context: TagAnalysisContext, at: ts.Node, first: TagMetad
   }
   if (first.serde && second.serde) {
     if (first.serde.id !== second.serde.id) {
+      if (
+        first.serde.serialize.id === second.serde.serialize.id
+        && first.serde.deserialize.id === second.serde.deserialize.id
+      ) {
+        throw context.diagnostic(
+          at,
+          '1042',
+          `Conflicting TSerde options (skipStringGuard) for ${first.serde.serialize.id} / ${first.serde.deserialize.id}. `
+          + 'All TSerde tags on a model value must agree on skipStringGuard.',
+        );
+      }
       throw context.diagnostic(
         at,
         '1042',
@@ -1042,6 +1054,53 @@ function readValidation(context: TagAnalysisContext, _name: string, args: readon
   };
 }
 
+function readSerdeOptions(
+  context: TagAnalysisContext,
+  arg: TagArgument | undefined,
+  at: ts.Node,
+): { readonly skipStringGuard?: true } {
+  if (arg === undefined) return {};
+  const rawType = argumentType(context.checker, arg);
+  if (!rawType) return {};
+  const nonUndefined = (rawType.isUnion() ? rawType.types : [rawType])
+    .filter((member) => (member.flags & ts.TypeFlags.Undefined) === 0);
+  if (nonUndefined.length === 0) return {};
+  const type = nonUndefined[0];
+  if (
+    nonUndefined.length > 1
+    || (type.flags & ts.TypeFlags.Object) === 0
+    || type.getCallSignatures().length > 0
+    || type.getConstructSignatures().length > 0
+    || context.checker.isArrayType(type)
+    || context.checker.isTupleType(type)
+    || context.checker.getIndexInfosOfType(type).length > 0
+  ) {
+    throw context.diagnostic(at, '1089', 'TSerde options must be an object literal type with optional skipStringGuard: true | false.');
+  }
+  let skipStringGuard: true | undefined;
+  for (const prop of context.checker.getPropertiesOfType(type)) {
+    const propName = prop.getName();
+    if (propName !== 'skipStringGuard') {
+      throw context.diagnostic(at, '1089', `Unknown TSerde option '${propName}'. Supported options: skipStringGuard.`);
+    }
+    const propType = context.checker.getTypeOfSymbolAtLocation(prop, arg.node ?? at);
+    const members = (propType.isUnion() ? propType.types : [propType])
+      .filter((member) => (member.flags & ts.TypeFlags.Undefined) === 0);
+    if (members.length === 0) continue;
+    if (members.length !== 1 || (members[0].flags & ts.TypeFlags.BooleanLiteral) === 0) {
+      throw context.diagnostic(
+        at,
+        '1089',
+        `TSerde option 'skipStringGuard' must be the literal true or false, not ${members.map((m) => context.checker.typeToString(m)).join(' | ')}.`,
+      );
+    }
+    if (context.checker.typeToString(members[0]) === 'true') {
+      skipStringGuard = true;
+    }
+  }
+  return skipStringGuard ? { skipStringGuard: true } : {};
+}
+
 function readSerde(context: TagAnalysisContext, _name: string, args: readonly TagArgument[], at: ts.Node): TagMetadata {
   const message = 'TSerde requires typeof serialize and typeof deserialize functions.';
   const serializeFunction = functionArgument(context, args[0], at, '1042', message);
@@ -1050,11 +1109,12 @@ function readSerde(context: TagAnalysisContext, _name: string, args: readonly Ta
   const deserializeSignature = validateSynchronousSignature(context, deserializeFunction.type, deserializeFunction.owner, 'deserialize');
   const serialize = functionBinding(context, serializeFunction, 'serialize');
   const deserialize = functionBinding(context, deserializeFunction, 'deserialize');
+  const options = readSerdeOptions(context, args[2], at);
   return {
     validations: [],
     serde: {
       kind: 'serde',
-      id: `${serialize.id}\0${deserialize.id}`,
+      id: `${serialize.id}\0${deserialize.id}${options.skipStringGuard ? '\0skipStringGuard' : ''}`,
       serialize,
       deserialize,
       modelType: parameterType(context.checker, serializeSignature, at),
@@ -1062,6 +1122,7 @@ function readSerde(context: TagAnalysisContext, _name: string, args: readonly Ta
       wireNodes: parameterTypeNodes(deserializeSignature),
       serializeType: context.checker.getReturnTypeOfSignature(serializeSignature),
       deserializeType: context.checker.getReturnTypeOfSignature(deserializeSignature),
+      ...(options.skipStringGuard ? { skipStringGuard: true as const } : {}),
     },
     constraints: [],
   };
@@ -1243,7 +1304,8 @@ function parseTag(
   const arguments_ = node.typeArguments ?? [];
   const useSite = context.aliasUseSite;
   if (useSite !== undefined && arguments_.some((argument) => dependsOnAliasParameter(context, argument))) {
-    if (tag.name === 'TValidation' || tag.name === 'TSerde') {
+    const fnRoleCount = TAG_FUNCTION_ROLES.get(tag.name)?.length ?? 0;
+    if (fnRoleCount > 0 && arguments_.slice(0, fnRoleCount).some((argument) => dependsOnAliasParameter(context, argument))) {
       throw context.diagnostic(useSite.node, '1061', `${tag.name} in ${useSite.node.getText()} must name exported functions with typeof, not a type parameter.`);
     }
     return instantiatedTag(context, useSite, tag.name);

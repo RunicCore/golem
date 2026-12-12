@@ -22,7 +22,8 @@ export type SchemaIssueDetail =
   | { readonly code: 'unique'; readonly indexes: readonly [number, number] }
   | { readonly code: 'not' }
   | { readonly code: 'never' }
-  | { readonly code: 'custom'; readonly reason?: string };
+  | { readonly code: 'custom'; readonly reason?: string }
+  | { readonly code: 'string_guard'; readonly reason?: string };
 
 export type SchemaIssue = { readonly path: IssuePath; readonly owner?: string } & SchemaIssueDetail;
 
@@ -201,6 +202,10 @@ export const ISSUE_MESSAGE_TEMPLATES = {
     plural: false,
     defaultValue: 'Invalid value',
   },
+  'golem.string_guard': {
+    plural: false,
+    defaultValue: 'Must not contain HTML markup or unsafe text',
+  },
   'golem.invalid_json': {
     plural: false,
     defaultValue: 'The input is not valid JSON.',
@@ -355,6 +360,10 @@ export function issueMessageSpec(detail: IssueDetail): IssueMessageSpec {
       return detail.reason === undefined
         ? specFor('golem.custom', {})
         : { key: 'golem.custom', values: {}, defaultValue: detail.reason };
+    case 'string_guard':
+      return detail.reason === undefined
+        ? specFor('golem.string_guard', {})
+        : { key: 'golem.string_guard', values: {}, defaultValue: detail.reason };
     case 'invalid_json':
       return specFor('golem.invalid_json', {});
     case 'serialization':

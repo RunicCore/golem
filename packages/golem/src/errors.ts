@@ -121,10 +121,17 @@ export function markIssueFinal(issue: Issue, source: Issue = issue): Issue {
   return attachIssueMeta({ ...issue }, issueOwnerOf(source), true);
 }
 
+/** Internal: true when `detail` carries an explicit caller/guard message that bypasses translation and overrides. */
+export function hasExplicitIssueReason(
+  detail: IssueDetail,
+): detail is Extract<IssueDetail, { readonly code: 'custom' | 'string_guard' }> & { readonly reason: string } {
+  return (detail.code === 'custom' || detail.code === 'string_guard') && detail.reason !== undefined;
+}
+
 /** Internal: formats `issue` through `translate` with two-level lookup (field key -> shared key -> English default). */
 export function formatIssueWithTranslator(issue: Issue, translate: IssueTranslate): string {
   if (isIssueFinal(issue) || issue.code === 'external') return issue.message;
-  if (issue.code === 'custom' && issue.reason !== undefined) return issue.reason;
+  if (hasExplicitIssueReason(issue)) return issue.reason;
   const spec = issueMessageSpec(issue);
   const owner = issueOwnerOf(issue);
   if (owner !== undefined) {
@@ -164,7 +171,7 @@ export function createTranslatedIssue(
 ): Issue {
   const isFinal = options?.final === true
     || detail.code === 'external'
-    || (detail.code === 'custom' && detail.reason !== undefined);
+    || hasExplicitIssueReason(detail);
   const defaultMessage = options?.message ?? issueMessageSpec(detail).defaultValue;
   const base: Issue = attachIssueMeta({
     ...detail,
@@ -223,7 +230,8 @@ function snapshotDetail(issue: Issue): IssueDetail {
     case 'format': return { code: issue.code, format: issue.format };
     case 'multipleOf': return { code: issue.code, divisor: issue.divisor };
     case 'unique': return { code: issue.code, indexes: Object.freeze([issue.indexes[0], issue.indexes[1]] as const) };
-    case 'custom': return { code: issue.code, ...(issue.reason === undefined ? {} : { reason: issue.reason }) };
+    case 'custom':
+    case 'string_guard': return { code: issue.code, ...(issue.reason === undefined ? {} : { reason: issue.reason }) };
     case 'deserialization': return {
       code: issue.code,
       ...(issue.reasonKind === undefined ? {} : { reasonKind: issue.reasonKind }),

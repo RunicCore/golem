@@ -68,6 +68,7 @@ export interface SerdeFunctions {
   /** The wire form of the value: `wireDescriptor` in a descriptor a generator reads from source, `wire` in a generated one. Read it with `serdeWireDescriptor`. */
   readonly wire?: ModelTypeDescriptor;
   readonly wireDescriptor?: ModelTypeDescriptor;
+  readonly skipStringGuard?: true;
 }
 
 /**

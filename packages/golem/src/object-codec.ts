@@ -429,7 +429,7 @@ function modelValueIssues(
 ): readonly Issue[] {
   // A rule of a TValidation function is the application's, whatever generated the validator.
   return runModelValidator(value, options, validator, reference, defaultLevel, cap)
-    .map((issue) => toIssue(issue, issue.code === 'custom' ? IssueSource.Custom : source, representation));
+    .map((issue) => toIssue(issue, issue.code === 'custom' || issue.code === 'string_guard' ? IssueSource.Custom : source, representation));
 }
 
 /** The body of a generated assert function: throws the validation error when the value fails. */
