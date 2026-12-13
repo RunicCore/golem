@@ -230,6 +230,7 @@ export interface ModelBaseDefinition {
   readonly profile: { readonly validation: boolean | 'sanity' };
   readonly enhanceValidator?: GeneratedModelValidatorEnhancer;
   readonly additionalProperties?: boolean;
+  readonly patternProperties?: readonly string[];
 }
 
 const modelBases = new Map<string, GeneratedModelConstructor>();
@@ -269,6 +270,7 @@ export function registerModelBase(id: string, definition: ModelBaseDefinition): 
     profile: definition.profile,
     ...(definition.enhanceValidator === undefined ? {} : { enhanceValidator: definition.enhanceValidator }),
     ...(definition.additionalProperties === undefined ? {} : { additionalProperties: definition.additionalProperties }),
+    ...(definition.patternProperties === undefined ? {} : { patternProperties: definition.patternProperties }),
   });
   modelBases.set(id, GolemModelBase);
   if (multiClassIds.has(id)) {

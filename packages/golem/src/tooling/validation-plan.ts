@@ -9,6 +9,7 @@ import {
   localDefinitionName,
   ownedGraphDefinitions,
   rewriteSchemaReferences,
+  synthesizeGuardedModelSchemas,
   withoutKey,
   type GraphDefinitionTarget,
 } from './validator-compiler/codec-resolve.js';
@@ -89,6 +90,7 @@ export function buildCodecValidationPlan(
   defaultValidation: GolemProfile['validation'] = true,
 ): CodecValidationPlan {
   const graphs = Array.isArray(graphOrGraphs) ? graphOrGraphs : [graphOrGraphs];
+  const index = buildCodecAliasIndex(graphs, defaultValidation, externalCodecs);
   const {
     entries: nodes,
     compiledIds: compiled,
@@ -96,7 +98,7 @@ export function buildCodecValidationPlan(
     localAliases,
     localModelDefinitions,
     localWireDefinitions,
-  } = buildCodecAliasIndex(graphs, defaultValidation, externalCodecs);
+  } = index;
 
   const schemas: Record<string, object | boolean> = Object.create(null) as Record<string, object | boolean>;
   const schemaAliases = new Map<string, ReadonlyMap<string, ReadonlySet<string>>>();
@@ -167,6 +169,20 @@ export function buildCodecValidationPlan(
     addSchema(id, schema);
   }
 
+  const synthesized = synthesizeGuardedModelSchemas(
+    Object.entries(schemas).map(([id, schema]) => ({
+      schema,
+      graph: index.compiledNodes.get(id.includes('#') ? id.slice(0, id.indexOf('#')) : id)?.graph,
+    })),
+    index,
+    graphs,
+  );
+  for (const [id, entry] of synthesized) {
+    ownSchemas.add(id);
+    modelNames[id] = entry.node.name;
+    addSchema(id, entry.schema, localAliases.get(entry.graph));
+  }
+
   const hasSchema = (id: string): boolean => Object.hasOwn(schemas, id);
   for (const id of Object.keys(schemas)) {
     schemas[id] = rewriteSchemaReferences(schemas[id], {
@@ -174,7 +190,7 @@ export function buildCodecValidationPlan(
       preferredAliases: schemaAliases.get(id),
       globalAliases: aliases,
       preferredDefinitions: schemaDefinitions.get(id),
-      wire: id.endsWith('#wire') || id.endsWith('#wire-only'),
+      wire: id.endsWith('#wire') || id.endsWith('#wire-only') || id.endsWith('#wire-unguarded'),
       throwOnCycle: true,
     }) as object | boolean;
   }

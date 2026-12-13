@@ -97,6 +97,16 @@ export function compileSplit(
 
 /** Compiles TypeScript `SchemaGraph` descriptors directly to a validator module, bypassing JSON Schema serialization. */
 export function compileDescriptors(input: DescriptorCompileInput, options: CompileOptions): CompileResult {
-  const { module: lowered, diagnostics } = lowerDescriptors(input, options);
-  return emitCompiledModule(lowered, diagnostics, options);
+  const { module: lowered, diagnostics, synthesizedRoots } = lowerDescriptors(input, options);
+  const { emitRoots } = options;
+  if (emitRoots === undefined || synthesizedRoots.size === 0) {
+    return emitCompiledModule(lowered, diagnostics, options);
+  }
+  const augmentedEmitRoots = new Set(emitRoots);
+  for (const id of synthesizedRoots) {
+    const hash = id.indexOf('#');
+    const base = hash < 0 ? id : id.slice(0, hash);
+    if (emitRoots.has(base)) augmentedEmitRoots.add(id);
+  }
+  return emitCompiledModule(lowered, diagnostics, { ...options, emitRoots: augmentedEmitRoots });
 }

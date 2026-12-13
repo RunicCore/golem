@@ -55,7 +55,7 @@ import {
   presentKeysCode,
   wireCheckedDeserializer,
 } from '@exprtlabs/golem/internal/emitter';
-import { anonymousShapeKeys, childDescriptors, createSchemaGraph, codecPublicId, internDescriptors, mapNamedTypes, nodeHoldsSequence, type SchemaGraph, type SchemaNode } from '@exprtlabs/golem/internal/schema-graph';
+import { anonymousShapeKeys, childDescriptors, createSchemaGraph, codecPublicId, internDescriptors, mapNamedTypes, nodeHoldsSequence, patternSchemas, type SchemaGraph, type SchemaNode } from '@exprtlabs/golem/internal/schema-graph';
 import { compareText, type GolemProfile } from '@exprtlabs/golem/generator-api';
 import { assertNever, canonicalPath, displayPath, RESERVED_MODEL_MEMBERS } from '@exprtlabs/golem/internal/generator-support';
 import type { ManifestIndex } from '@exprtlabs/golem/internal/type-analysis';
@@ -1233,6 +1233,7 @@ function buildEmitContext(
       const target = definitions[descriptor.name];
       return target === undefined ? true : objectOnlyNeedsConversion(target, seen);
     }
+    if (descriptor.kind === 'object' && patternSchemas(descriptor).some(({ schema }) => schema !== undefined && objectOnlyNeedsConversion(schema, seen))) return true;
     return childDescriptors(descriptor).some((child) => objectOnlyNeedsConversion(child, seen));
   };
   const identityObjectOnly = new Set([...objectOnlyNames].filter((name) => {
@@ -1553,18 +1554,43 @@ function buildFieldEmissions(context: EmitContext, resolvers: ModelResolvers): M
     const declaredMap = mapDefinition?.kind === 'object' && mapDefinition.additionalPropertiesDeclared === true;
     const mapValue: ModelConversionDescriptor | undefined = typeof mapSchema === 'object' ? mapSchema
       : declaredMap ? { kind: 'unknown' } : undefined;
-    if (mapValue) {
+    const patterns = mapDefinition?.kind === 'object' ? patternSchemas(mapDefinition) : [];
+    if (mapValue || patterns.length > 0) {
       const known = identifier(`__knownKeys_${specification.name}`);
       helpers.push(code`const ${known}: ReadonlySet<string> = new Set<string>([${join(fields.map((field) => literal(field.getName())), code`, `)}]);`);
       const serde = serdeResolver(context);
-      const decodeMapValue = wrapRootConversion(helpers, rootHelperName(specification.name), identifier('key'), identifier('value'), (value) => emitModelFromJSON(mapValue, value, resolveFromAny, { ...serde, serialize: (_id, value) => value }, { hoist: true }), code`unknown`);
-      const initMapValue = emitModelFromInit(mapValue, identifier('value'), resolveFromAny, { hoist: true });
-      if (!sameCode(decodeMapValue, identifier('value'))) {
-        decode.push(code`  for (const key of Object.keys(result)) if (!${known}.has(key)) { const value = result[key]; if (value !== undefined) ${rt.conversion.defineModelProperty}(result, key, ${decodeMapValue}); }`);
+      const patternBindings = patterns.map(({ pattern, schema }, index) => {
+        const regex = identifier(`__pattern_${specification.name}_${index}`);
+        helpers.push(code`const ${regex} = /*#__PURE__*/ new RegExp(${literal(pattern)}, 'u');`);
+        const decodeValue = schema !== undefined
+          ? wrapRootConversion(helpers, rootHelperName(specification.name), identifier('key'), identifier('value'), (value) => emitModelFromJSON(schema, value, resolveFromAny, { ...serde, serialize: (_id, value) => value }, { hoist: true }), code`unknown`)
+          : identifier('value');
+        const initValue = schema !== undefined
+          ? emitModelFromInit(schema, identifier('value'), resolveFromAny, { hoist: true })
+          : identifier('value');
+        return { regex, decodeValue, decodeChanged: !sameCode(decodeValue, identifier('value')), initValue };
+      });
+      const decodeMapValue = mapValue
+        ? wrapRootConversion(helpers, rootHelperName(specification.name), identifier('key'), identifier('value'), (value) => emitModelFromJSON(mapValue, value, resolveFromAny, { ...serde, serialize: (_id, value) => value }, { hoist: true }), code`unknown`)
+        : undefined;
+      const initMapValue = mapValue ? emitModelFromInit(mapValue, identifier('value'), resolveFromAny, { hoist: true }) : undefined;
+      const mapDecodeChanged = decodeMapValue !== undefined && !sameCode(decodeMapValue, identifier('value'));
+      if (mapDecodeChanged || patternBindings.some(({ decodeChanged }) => decodeChanged)) {
+        const decodeArms = join([
+          ...patternBindings.map(({ regex, decodeValue, decodeChanged }) => decodeChanged
+            ? code`if (${regex}.test(key)) { ${rt.conversion.defineModelProperty}(result, key, ${decodeValue}); continue; }`
+            : code`if (${regex}.test(key)) continue;`),
+          ...(mapDecodeChanged ? [code`${rt.conversion.defineModelProperty}(result, key, ${decodeMapValue});`] : []),
+        ], code` `);
+        decode.push(code`  for (const key of Object.keys(result)) if (!${known}.has(key)) { const value = result[key]; if (value === undefined) continue; ${decodeArms} }`);
       }
-      init.push(code`    for (const key of Object.keys(input)) if (!${known}.has(key)) { const value = input[key]; if (value !== undefined) ${rt.conversion.defineModelProperty}(self, key, ${initMapValue}); }`);
+      const initArms = join([
+        ...patternBindings.map(({ regex, initValue }) => code`if (${regex}.test(key)) { ${rt.conversion.defineModelProperty}(self, key, ${initValue}); continue; }`),
+        ...(initMapValue !== undefined ? [code`${rt.conversion.defineModelProperty}(self, key, ${initMapValue});`] : []),
+      ], code` `);
+      init.push(code`    for (const key of Object.keys(input)) if (!${known}.has(key)) { const value = input[key]; if (value === undefined) continue; ${initArms} }`);
     }
-    if (initCaptures.length > 0 || mapValue) {
+    if (initCaptures.length > 0 || mapValue || patterns.length > 0) {
       init.unshift(code`    const input = ${rt.conversion.recordOrUndefined}(values); if (!input) return;`);
     }
     return { specification, fields, helpers, decode, init };
@@ -1695,8 +1721,12 @@ function emitClassModel(context: EmitContext, emission: ModelFieldEmission): Pie
     code`  profile: { validation: ${literal(specification.validation ?? profile.validation)} },`,
     ...validatorEnhancerLines(context, specification),
     // A model with a dynamic map, or an explicit additionalProperties true, has no program state: the keys outside its
-    // fields are data. A default-open model declares none, so its other own keys are program state.
-    ...(definition.kind === 'object' && extraKeyValues(definition) !== undefined ? [code`  additionalProperties: true,`] : []),
+    // fields are data. A closed model with patternProperties keeps matching keys as data while other own keys stay program state.
+    ...(definition.kind === 'object' && extraKeyValues(definition) !== undefined
+      ? [code`  additionalProperties: true,`]
+      : definition.kind === 'object' && patternSchemas(definition).length > 0
+        ? [code`  patternProperties: [${join(patternSchemas(definition).map(({ pattern }) => literal(pattern)), code`, `)}],`]
+        : []),
     code`});`,
     BLANK,
   ];

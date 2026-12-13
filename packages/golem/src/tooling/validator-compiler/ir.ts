@@ -226,15 +226,21 @@ export interface IrValidationImport {
   readonly exportName: string;
 }
 
+/** A validation call bound to an entry of `IrModule.validations`, tagged with whether it emits `'string_guard'` or `'custom'`. */
+export interface IrValidationCall {
+  readonly importIndex: number;
+  readonly kind: 'string_guard' | 'custom';
+}
+
 /**
  * `exprtValidation`: when the structural schema `fn` passes (or when there is none), each function in `calls` runs in
- * order on the value. An index in `calls` points into `IrModule.validations`. A function returns `true`, `false`, or a
+ * order on the value. Each `importIndex` points into `IrModule.validations`. A function returns `true`, `false`, or a
  * string that is the reason it failed; any other result throws a `TypeError`.
  */
 export interface IrValidation {
   readonly kind: 'validation';
   readonly fn?: number;
-  readonly calls: readonly number[];
+  readonly calls: readonly IrValidationCall[];
 }
 
 export type IrCheck =
@@ -282,7 +288,5 @@ export interface IrModule {
   readonly functions: readonly IrFunction[];
   /** The user validation functions the module imports, each once. */
   readonly validations: readonly IrValidationImport[];
-  /** Index in `validations` for the project-level string guard, which emits `code: 'string_guard'` instead of `'custom'`. */
-  readonly stringGuardImport?: number;
   readonly exports: readonly IrExport[];
 }

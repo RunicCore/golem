@@ -30,17 +30,37 @@ export function instanceFields(value: object): readonly string[] | undefined {
 }
 
 const fieldSetCache = new WeakMap<readonly string[], ReadonlySet<string>>();
+const fieldPatterns = new WeakMap<readonly string[], readonly RegExp[]>();
+
+/** Associates compiled `patternProperties` regular expressions with a model's frozen declared-field array. */
+export function registerFieldPatterns(fields: readonly string[], patterns: readonly string[]): void {
+  if (patterns.length === 0) return;
+  fieldPatterns.set(fields, patterns.map(pattern => new RegExp(pattern, 'u')));
+}
+
+/** True when a model's declared-field array also accepts dynamic keys via `patternProperties`. */
+export function hasFieldPatterns(fields: readonly string[]): boolean {
+  return fieldPatterns.has(fields);
+}
 
 /** True when `key` is program state of a value whose own model names are `fields` (`undefined`: the value holds none). The one rule: the generated validators import it. */
 export function isStateKey(fields: readonly string[] | undefined, key: string): boolean {
   if (fields === undefined) return false;
-  if (fields.length <= 6) return !fields.includes(key);
-  let set = fieldSetCache.get(fields);
-  if (set === undefined) {
-    set = new Set(fields);
-    fieldSetCache.set(fields, set);
+  let declared: boolean;
+  if (fields.length <= 6) {
+    declared = fields.includes(key);
+  } else {
+    let set = fieldSetCache.get(fields);
+    if (set === undefined) {
+      set = new Set(fields);
+      fieldSetCache.set(fields, set);
+    }
+    declared = set.has(key);
   }
-  return !set.has(key);
+  if (declared) return false;
+  const patterns = fieldPatterns.get(fields);
+  if (patterns !== undefined && patterns.some(re => re.test(key))) return false;
+  return true;
 }
 
 /**

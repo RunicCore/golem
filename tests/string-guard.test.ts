@@ -869,3 +869,197 @@ export class Note extends model<TNote>() {}
   fs.writeFileSync(badConfig, 'version: 1\nmodel:\n  stringGuard: ./outside/guards.ts#assertPlainText\n');
   await assert.rejects(runBuild({ watch: false, config: badConfig }), /RUNM1094/);
 });
+
+test('non-scalar TSerde stringGuard bypasses, skipStringGuard subtrees, residual constraint walking, and explicit custom vs string_guard issue codes', async (t) => {
+  const project = createModelProject(t, { prefix: 'golem-sg-t1130-' });
+  writeModelSources(project.sourceRoot, {
+    'guards.ts': `import type { TSerde } from '@exprtlabs/golem/tags';
+
+export function assertPlainText(value: string): boolean {
+  return !value.includes('<');
+}
+export const idStr = (value: string): string => value;
+export const decodeExpand = (value: string): string => value.replace('ESC', '<script>');
+export const encodeExpand = (value: string): string => value;
+
+export type SafeHtml = string & TSerde<typeof idStr, typeof idStr, { skipStringGuard: true }>;
+
+export interface InnerBox {
+  readonly label: string;
+}
+export const encBox = (value: InnerBox): InnerBox => value;
+export const decBox = (value: InnerBox): InnerBox => ({ label: value.label.replace('ESC', '<script>') });
+
+export const encChildList = (value: Array<{ childNote: string }>): Array<{ childNote: string }> => value;
+export const decChildList = (value: Array<{ childNote: string }>): Array<{ childNote: string }> =>
+  value.map((item) => ({ childNote: item.childNote.replace('ESC', '<script>') }));
+
+export const encRawChildList = (value: Array<{ childNote: string }>): Array<{ childNote: string }> => value;
+export const decRawChildList = (value: Array<{ childNote: string }>): Array<{ childNote: string }> => value;
+
+export const encRawBox = (value: InnerBox): InnerBox => value;
+export const decRawBox = (value: InnerBox): InnerBox => value;
+
+export const encRawList = (value: string[]): string[] => value;
+export const decRawList = (value: string[]): string[] => value;
+`,
+    't1130.model.ts': `import { model, type IModel, type IObject } from '@exprtlabs/golem/model';
+import type { AdditionalProperties, PatternProperties, TSerde, TValidation } from '@exprtlabs/golem/tags';
+import {
+  assertPlainText,
+  decBox,
+  decChildList,
+  decodeExpand,
+  decRawBox,
+  decRawChildList,
+  decRawList,
+  encBox,
+  encChildList,
+  encodeExpand,
+  encRawBox,
+  encRawChildList,
+  encRawList,
+  type InnerBox,
+  type SafeHtml,
+} from './guards.js';
+
+export type TSubChild = IObject<{
+  childNote: string;
+}>;
+
+export type TPureSafeHtmlOnly = IModel<{
+  html: SafeHtml;
+}>;
+export class PureSafeHtmlOnly extends model<TPureSafeHtmlOnly>() {}
+
+export type TNonScalarSerdeModel = IModel<{
+  box: InnerBox & TSerde<typeof encBox, typeof decBox>;
+  rawBox: InnerBox & TSerde<typeof encRawBox, typeof decRawBox, { skipStringGuard: true }>;
+  rawList: string[] & TSerde<typeof encRawList, typeof decRawList, { skipStringGuard: true }>;
+  child: TSubChild[] & TSerde<typeof encChildList, typeof decChildList>;
+  rawChild: TSubChild[] & TSerde<typeof encRawChildList, typeof decRawChildList, { skipStringGuard: true }>;
+  explicitSameFn: SafeHtml & TValidation<typeof assertPlainText>;
+}>;
+export class NonScalarSerdeModel extends model<TNonScalarSerdeModel>() {}
+
+type Expanded = string & TSerde<typeof encodeExpand, typeof decodeExpand>;
+
+export type TResidualConstraintModel = IModel<
+  { id: string }
+  & PatternProperties<{ '^p-': Expanded }>
+  & AdditionalProperties<never>
+>;
+export class ResidualConstraintModel extends model<TResidualConstraintModel>() {}
+`,
+  });
+
+  fs.writeFileSync(
+    path.join(project.root, 'golem.yaml'),
+    'version: 1\nmodel:\n  stringGuard:\n    fn: ./src/guards.ts#assertPlainText\n    applyOn: both\n  issueMessages: {}\n',
+  );
+  const buildResult = await buildModelProject(project.root);
+  assert.equal(buildResult.code, 0, buildResult.stderr);
+
+  // Pure scalar SafeHtml must NOT emit an unnecessary #model-only validator.
+  const validatorsSource = fs.readFileSync(
+    path.join(project.root, '.golem/models/models.validators.generated.ts'),
+    'utf8',
+  );
+  assert.doesNotMatch(validatorsSource, /TPureSafeHtmlOnly\w*_model_only/, 'pure scalar SafeHtml must not emit #model-only validator');
+
+  // Same function used as both stringGuard and explicit TValidation emits .custom scan key.
+  const scanSource = fs.readFileSync(
+    path.join(project.root, '.golem/models/issue-messages.generated.ts'),
+    'utf8',
+  );
+  assert.ok(scanSource.includes('"golem.string_guard"'), 'scan file includes golem.string_guard');
+  assert.ok(scanSource.includes('"TNonScalarSerdeModel.explicitSameFn.custom"'), 'explicit TValidation with same fn emits .custom key');
+
+  const mod = await import(pathToFileURL(path.join(project.root, 'build/t1130.model.js')).href) as {
+    readonly NonScalarSerdeModel: {
+      new (values: Record<string, unknown>): Record<string, unknown>;
+      parse(text: string): Record<string, unknown>;
+      toWireFormat(value: Record<string, unknown>): Record<string, unknown>;
+    };
+    readonly ResidualConstraintModel: {
+      parse(text: string): Record<string, unknown>;
+    };
+  };
+
+  const valid = {
+    box: { label: 'clean' },
+    rawBox: { label: '<b>allowed</b>' },
+    rawList: ['<b>allowed</b>'],
+    child: [{ childNote: 'clean' }],
+    rawChild: [{ childNote: '<b>allowed</b>' }],
+    explicitSameFn: 'clean',
+  };
+  const parsed = mod.NonScalarSerdeModel.parse(JSON.stringify(valid));
+  assert.deepEqual(parsed.rawBox, { label: '<b>allowed</b>' });
+  assert.deepEqual(parsed.rawList, ['<b>allowed</b>']);
+  assert.deepEqual(parsed.rawChild, [{ childNote: '<b>allowed</b>' }]);
+
+  // Egress in applyOn: 'both' still skips skipStringGuard: true non-scalar and referenced subtrees (#model-unguarded).
+  const wire = mod.NonScalarSerdeModel.toWireFormat(new mod.NonScalarSerdeModel(valid));
+  assert.deepEqual(wire.rawBox, { label: '<b>allowed</b>' });
+  assert.deepEqual(wire.rawList, ['<b>allowed</b>']);
+  assert.deepEqual(wire.rawChild, [{ childNote: '<b>allowed</b>' }]);
+
+  // Post-decode string produced by non-scalar object or referenced TSerde is caught with code: 'string_guard'.
+  assertStringGuardFailure(() => mod.NonScalarSerdeModel.parse(JSON.stringify({
+    ...valid,
+    box: { label: 'ESC' },
+  })));
+  assertStringGuardFailure(() => mod.NonScalarSerdeModel.parse(JSON.stringify({
+    ...valid,
+    child: [{ childNote: 'ESC' }],
+  })));
+
+  // Explicit TValidation using the SAME function as stringGuard reports code: 'custom', not 'string_guard'.
+  assert.throws(
+    () => mod.NonScalarSerdeModel.parse(JSON.stringify({ ...valid, explicitSameFn: '<b>bad</b>' })),
+    (error: unknown) => {
+      assert.ok(error instanceof LibError && error.kind === LibErrorKind.Validation);
+      assert.equal(error.issues[0]?.code, 'custom');
+      return true;
+    },
+  );
+
+  // TSerde inside patternProperties constraint runs post-decode stringGuard via residualSchema.
+  const parsedPattern = mod.ResidualConstraintModel.parse(JSON.stringify({ id: 'ok', 'p-a': 'safe' }));
+  assert.equal(parsedPattern['p-a'], 'safe');
+  assertStringGuardFailure(() => mod.ResidualConstraintModel.parse(JSON.stringify({ id: 'ok', 'p-a': 'ESC' })));
+
+  // Under applyOn: 'ingress', a referenced IObject inside a TSerde container synthesizes #model-guarded and enforces post-decode stringGuard.
+  const ingressProject = createModelProject(t, { prefix: 'golem-sg-t1130-ingress-' });
+  writeModelSources(ingressProject.sourceRoot, {
+    'guards.ts': `export function assertPlainText(value: string): boolean { return !value.includes('<'); }
+export const encChildList = (value: Array<{ childNote: string }>): Array<{ childNote: string }> => value;
+export const decChildList = (value: Array<{ childNote: string }>): Array<{ childNote: string }> =>
+  value.map((item) => ({ childNote: item.childNote.replace('ESC', '<script>') }));
+`,
+    'ingress.model.ts': `import { model, type IModel, type IObject } from '@exprtlabs/golem/model';
+import type { TSerde } from '@exprtlabs/golem/tags';
+import { decChildList, encChildList } from './guards.js';
+
+export type TSubChild = IObject<{ childNote: string }>;
+export type TGuardedRefModel = IModel<{
+  child: TSubChild[] & TSerde<typeof encChildList, typeof decChildList>;
+}>;
+export class GuardedRefModel extends model<TGuardedRefModel>() {}
+`,
+  });
+  fs.writeFileSync(
+    path.join(ingressProject.root, 'golem.yaml'),
+    'version: 1\nmodel:\n  stringGuard: ./src/guards.ts#assertPlainText\n',
+  );
+  const ingressBuild = await buildModelProject(ingressProject.root);
+  assert.equal(ingressBuild.code, 0, ingressBuild.stderr);
+
+  const { GuardedRefModel } = await import(pathToFileURL(path.join(ingressProject.root, 'build/ingress.model.js')).href) as {
+    readonly GuardedRefModel: { parse(text: string): Record<string, unknown> };
+  };
+  assert.deepEqual(GuardedRefModel.parse(JSON.stringify({ child: [{ childNote: 'clean' }] })).child, [{ childNote: 'clean' }]);
+  assertStringGuardFailure(() => GuardedRefModel.parse(JSON.stringify({ child: [{ childNote: 'ESC' }] })));
+});
+

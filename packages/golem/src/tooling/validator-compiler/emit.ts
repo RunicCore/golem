@@ -172,7 +172,7 @@ function startEmission(whole: IrModule, { fastPath, level, language }: EmitOptio
 /** First pass: every function as code, to learn which of those the roots reach are the same. */
 function surveyFunctions({ module, target, plan, fastMode, slots, notation }: Emission): ReadonlyMap<number, WrittenFunction> {
   const survey = new ModuleState(notation);
-  survey.importValidations(module.validations, module.stringGuardImport);
+  survey.importValidations(module.validations);
   const ownSlot: CalleeSlot = (id, form) => slots.of(id, form);
   return new Map(module.functions.filter(fn => target(fn.id) === fn.id).map(fn => [fn.id, {
     ...writeFunction(survey, module, target, ownSlot, fn, FULL_VALIDATOR),
@@ -225,7 +225,7 @@ function writeStaying(
   exportedFast?: ReadonlySet<number>,
 ): { readonly state: ModuleState; readonly functions: readonly Code[]; readonly fastFunctions: readonly Code[] } {
   const state = new ModuleState(notation);
-  state.importValidations(module.validations, module.stringGuardImport);
+  state.importValidations(module.validations);
   const functions = kept.map(id => {
     const { parameters, body } = writeFunction(state, module, target, stayingSlot, module.functions[id], FULL_VALIDATOR);
     const prefix = exportedFull?.has(id) ? code`export ` : code``;

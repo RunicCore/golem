@@ -61,6 +61,9 @@ export function buildModelOwners(
       if (!node.sameSchema) owners[`${node.codecId}#wire`] = specification.name;
       if (node.modelOnlyJsonSchema !== undefined) owners[`${node.codecId}#model-only`] = specification.name;
       if (node.wireOnlyJsonSchema !== undefined) owners[`${node.codecId}#wire-only`] = specification.name;
+      owners[`${node.codecId}#model-guarded`] = specification.name;
+      owners[`${node.codecId}#model-unguarded`] = specification.name;
+      owners[`${node.codecId}#wire-unguarded`] = specification.name;
     }
   }
   return owners;
@@ -262,10 +265,10 @@ function collectKeysFromRoot(ir: IrModule, rootFnId: number, out: CollectedKeys)
         return;
       case 'validation':
         if (check.fn !== undefined) visitFn(check.fn, activeOwner);
-        if (ir.stringGuardImport !== undefined && check.calls.includes(ir.stringGuardImport)) {
+        if (check.calls.some((call) => call.kind === 'string_guard')) {
           out.shared.add('golem.string_guard');
         }
-        if (check.calls.some((index) => index !== ir.stringGuardImport)) {
+        if (check.calls.some((call) => call.kind === 'custom')) {
           out.shared.add('golem.custom');
           addField(activeOwner, 'custom');
         }
@@ -373,6 +376,9 @@ export function emitIssueMessageScanFiles({
         ...(node.sameSchema ? [] : [`${node.codecId}#wire`]),
         ...(node.modelOnlyJsonSchema === undefined ? [] : [`${node.codecId}#model-only`]),
         ...(node.wireOnlyJsonSchema === undefined ? [] : [`${node.codecId}#wire-only`]),
+        `${node.codecId}#model-guarded`,
+        `${node.codecId}#model-unguarded`,
+        `${node.codecId}#wire-unguarded`,
       ];
       if (ir !== undefined) {
         for (const rootId of rootIds) {

@@ -554,14 +554,13 @@ export class FunctionWriter {
     // A function that reaches a validation function has no fast check, so the predicate runs once.
     if (!this.mode.records) throw new Error(`The validator compiler writes no fast check for the schema function ${this.fn.id}: it reaches a validation function.`);
     const runCalls = (): void => this.unlessSanity(() => {
-      for (const index of check.calls) {
+      for (const { importIndex, kind } of check.calls) {
         const result = this.fresh('result');
-        this.line(code`const ${result} = ${runtime.callValidation}(${this.state.validationFunction(index)}, ${value});`);
+        this.line(code`const ${result} = ${runtime.callValidation}(${this.state.validationFunction(importIndex)}, ${value});`);
         this.open(code`if (typeof ${result} !== 'boolean' && typeof ${result} !== 'string')`);
-        this.line(code`throw new TypeError(${literalCode(`Validation function ${this.state.validationExport(index)} must return boolean or string.`)});`);
+        this.line(code`throw new TypeError(${literalCode(`Validation function ${this.state.validationExport(importIndex)} must return boolean or string.`)});`);
         this.close();
-        const issueCode = this.state.validationIssueCode(index);
-        this.leaf({ fails: code`${result} !== true`, issue: code`code: ${literalCode(issueCode)}, ...(typeof ${result} === 'string' && ${result}.length > 0 ? { reason: ${result} } : {})` });
+        this.leaf({ fails: code`${result} !== true`, issue: code`code: ${literalCode(kind)}, ...(typeof ${result} === 'string' && ${result}.length > 0 ? { reason: ${result} } : {})` });
       }
     });
     if (check.fn === undefined) return runCalls();

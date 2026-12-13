@@ -6,16 +6,19 @@ import { GolemDiagnosticSeverity, compareText, isRecord, type GolemDiagnostic, t
 import { isRuntimeFunction } from '../rt.js';
 import {
   generatedModelShortName,
+  initialGuardMode,
   isBrandDescriptor,
   serdeWireDescriptor,
   shouldApplyStringGuard,
   validationBindingId,
+  type GuardTraversalMode,
 } from '../schema.js';
 import { codecShortName, type SchemaGraph } from '../schema-graph.js';
 import {
   buildCodecAliasIndex,
   resolveCodecId,
   rewriteSchemaReferences,
+  synthesizeGuardedModelSchemas,
   withoutKey,
   type CodecAliasIndex,
   type GraphDefinitionTarget,
@@ -31,6 +34,7 @@ import {
   type IrFunction,
   type IrModule,
   type IrSchema,
+  type IrValidationCall,
   type IrValidationImport,
 } from './ir.js';
 
@@ -54,6 +58,7 @@ export interface DescriptorCompileInput {
 interface LoweringResult {
   readonly module: IrModule;
   readonly diagnostics: readonly GolemDiagnostic[];
+  readonly synthesizedRoots: ReadonlySet<string>;
 }
 
 type MutableFunction = { -readonly [Key in keyof IrFunction]: IrFunction[Key] };
@@ -184,6 +189,13 @@ function canLowerDirectly(
   if (seen.has(descriptor)) return false;
   seen.add(descriptor);
   try {
+    if (descriptor.serde?.skipStringGuard === true) {
+      const wire = serdeWireDescriptor(descriptor.serde);
+      const isPureScalarString = descriptor.kind === 'string'
+        && (wire === undefined || wire.kind === 'string')
+        && (descriptor.constraints === undefined || descriptor.constraints.length === 0);
+      if (!isPureScalarString) return false;
+    }
     if (plane === 'wire' && descriptor.serde !== undefined) {
       const wire = serdeWireDescriptor(descriptor.serde);
       if (wire !== undefined) return canLowerDirectly(wire, 'wire', context, seen);
@@ -350,7 +362,7 @@ function remapCheck(
       return {
         kind: 'validation',
         ...(check.fn === undefined ? {} : { fn: mapFn(check.fn) }),
-        calls: check.calls.map(mapImport),
+        calls: check.calls.map(call => ({ ...call, importIndex: mapImport(call.importIndex) })),
       };
     default:
       return assertNever(check);
@@ -428,6 +440,25 @@ export function lowerDescriptors(
   }
   for (const [id, schema] of input.extraRoots ?? []) {
     fallbackRawRoots.set(id, { schema, wire: id.endsWith('#wire') || id.endsWith('#wire-only') });
+  }
+
+  // Synthesize `#model-guarded`, `#model-unguarded`, and `#wire-unguarded` roots referenced by fallback roots/resources.
+  const synthesized = synthesizeGuardedModelSchemas(
+    [
+      ...[...fallbackRawRoots.values()].map(({ schema, graph }) => ({ schema, graph })),
+      ...[...(input.extraResources?.values() ?? [])].map(schema => ({ schema })),
+    ],
+    index,
+    input.graphs,
+  );
+  const synthesizedRoots = new Set<string>();
+  for (const [id, entry] of synthesized) {
+    synthesizedRoots.add(id);
+    fallbackRawRoots.set(id, {
+      schema: entry.schema,
+      graph: entry.graph,
+      wire: entry.plane === '#wire-unguarded',
+    });
   }
 
   // Rewrite `golem:model:*` refs, `golemModelInstance` names, and owned `#/$defs/*` refs inside fallback roots.
@@ -576,26 +607,35 @@ export function lowerDescriptors(
     keepPredicates: boolean,
     executableBindings: boolean,
     sameValue: { readonly to: number; readonly resource: string }[],
-    guardOptions: { readonly skipImmediateScalarGuard: boolean },
+    guardMode: GuardTraversalMode,
   ): IrSchema => {
     const descriptor = unwrapSdkNode(raw);
     const stringGuardId = graph.stringGuardId;
-    const stringGuardActive = stringGuardId !== undefined && (plane === 'wire' || graph.stringGuardApplyOn === 'both');
+    const skipGuard = descriptor.serde?.skipStringGuard === true;
     if (plane === 'wire' && descriptor.serde !== undefined) {
       const wire = serdeWireDescriptor(descriptor.serde);
       if (wire !== undefined) {
-        return lowerDescriptor(wire, graph, resource, 'wire', true, executableBindings, sameValue, { skipImmediateScalarGuard: true });
+        const wireGuardMode: GuardTraversalMode = skipGuard
+          ? 'off'
+          : guardMode === 'all' || guardMode === 'skip-immediate' || guardMode === 'serde-only'
+            ? 'skip-immediate'
+            : 'off';
+        return lowerDescriptor(wire, graph, resource, 'wire', true, executableBindings, sameValue, wireGuardMode);
       }
     }
 
-    const skipImmediate = guardOptions.skipImmediateScalarGuard || descriptor.serde?.skipStringGuard === true;
-    const unionGuardOptions = { skipImmediateScalarGuard: skipImmediate };
+    const nodeGuardMode: GuardTraversalMode = skipGuard
+      ? 'off'
+      : descriptor.serde !== undefined && guardMode === 'serde-only'
+        ? 'all'
+        : guardMode;
+    const childGuardMode: GuardTraversalMode = nodeGuardMode === 'skip-immediate' ? 'all' : nodeGuardMode;
     const constraints = descriptor.constraints ?? [];
     const hasInteger = constraints.some(c => c.kind === 'integer');
     const checks: IrCheck[] = [];
 
     const lowerChild = (child: ModelTypeDescriptor): IrSchema =>
-      lowerDescriptor(child, graph, resource, plane, keepPredicates, executableBindings, [], { skipImmediateScalarGuard: false });
+      lowerDescriptor(child, graph, resource, plane, keepPredicates, executableBindings, [], childGuardMode);
 
     switch (descriptor.kind) {
       case 'any':
@@ -795,7 +835,7 @@ export function lowerDescriptors(
               properties: [{ key: prop, schema: { kind: 'checks', checks: [{ kind: 'literal', values: tagValues }] } }],
               patternProperties: [],
             };
-            const variantSchema = lowerDescriptor(variant, graph, resource, plane, keepPredicates, executableBindings, branchEdges, unionGuardOptions);
+            const variantSchema = lowerDescriptor(variant, graph, resource, plane, keepPredicates, executableBindings, branchEdges, nodeGuardMode);
             const branchChecks: IrCheck[] = variantSchema.kind === 'always'
               ? [tagCheck]
               : [tagCheck, { kind: 'allOf', branches: [variantSchema] }];
@@ -830,14 +870,14 @@ export function lowerDescriptors(
           break;
         }
         if (present.length === 1) {
-          const only = lowerDescriptor(present[0].variant, graph, resource, plane, keepPredicates, executableBindings, sameValue, unionGuardOptions);
+          const only = lowerDescriptor(present[0].variant, graph, resource, plane, keepPredicates, executableBindings, sameValue, nodeGuardMode);
           if (only.kind !== 'always') checks.push({ kind: 'allOf', branches: [only] });
           break;
         }
         const branches = present.map(({ variant }) => {
           const branchId = allocFunction();
           const branchEdges: { readonly to: number; readonly resource: string }[] = [];
-          functions[branchId].body = lowerDescriptor(variant, graph, resource, plane, keepPredicates, executableBindings, branchEdges, unionGuardOptions);
+          functions[branchId].body = lowerDescriptor(variant, graph, resource, plane, keepPredicates, executableBindings, branchEdges, nodeGuardMode);
           sameValueEdges[branchId] = branchEdges;
           sameValue.push({ to: branchId, resource });
           return branchId;
@@ -849,12 +889,12 @@ export function lowerDescriptors(
         const scalar = descriptor.variants.find(v =>
           v.kind === 'string' || v.kind === 'number' || v.kind === 'boolean' || v.kind === 'null');
         if (scalar !== undefined && descriptor.variants.every(v => v === scalar || isBrandDescriptor(v))) {
-          const loweredScalar = lowerDescriptor(scalar, graph, resource, plane, keepPredicates, executableBindings, sameValue, unionGuardOptions);
+          const loweredScalar = lowerDescriptor(scalar, graph, resource, plane, keepPredicates, executableBindings, sameValue, nodeGuardMode);
           if (loweredScalar.kind === 'checks') checks.push(...loweredScalar.checks);
           else if (loweredScalar.kind === 'never') return NEVER;
         } else {
           const branches = descriptor.variants
-            .map(v => lowerDescriptor(v, graph, resource, plane, keepPredicates, executableBindings, sameValue, { skipImmediateScalarGuard: false }))
+            .map(v => lowerDescriptor(v, graph, resource, plane, keepPredicates, executableBindings, sameValue, childGuardMode))
             .filter(b => b.kind !== 'always');
           if (branches.length > 0) checks.push({ kind: 'allOf', branches });
         }
@@ -956,40 +996,41 @@ export function lowerDescriptors(
 
     // Apply executable validations (TValidation) and project-level stringGuard when enabled on this plane.
     const declaredIds = executableBindings && keepPredicates && descriptor.validations !== undefined && descriptor.validations.length > 0
-      ? descriptor.validations.map(validationBindingId)
+      ? [...new Set(descriptor.validations.map(validationBindingId))].sort()
       : [];
     const applyStringGuard = shouldApplyStringGuard({
       stringGuardId,
       executableBindings,
       portable: false,
-      stringGuardActive,
-      skipImmediateScalarGuard: skipImmediate,
+      guardMode: nodeGuardMode,
       kind: descriptor.kind,
-      skipStringGuard: descriptor.serde?.skipStringGuard === true,
+      skipStringGuard: skipGuard,
     });
-    const ids = [...new Set([
-      ...declaredIds,
-      ...(applyStringGuard && stringGuardId !== undefined ? [stringGuardId] : []),
-    ])].sort();
-    if (ids.length > 0) {
-      const calls: number[] = [];
-      for (const id of ids) {
-        const entry = input.validations?.get(id);
-        if (entry === undefined) {
-          report(VALIDATE_UNKNOWN_VALIDATION, GolemDiagnosticSeverity.Error, resource, `the validation function ${JSON.stringify(id)} is not among the functions to import`);
-        } else {
-          calls.push(importIndex(entry));
-        }
+    const calls: IrValidationCall[] = [];
+    for (const id of declaredIds) {
+      const entry = input.validations?.get(id);
+      if (entry === undefined) {
+        report(VALIDATE_UNKNOWN_VALIDATION, GolemDiagnosticSeverity.Error, resource, `the validation function ${JSON.stringify(id)} is not among the functions to import`);
+      } else {
+        calls.push({ importIndex: importIndex(entry), kind: 'custom' });
       }
-      if (calls.length > 0) {
-        if (structural.kind === 'always') {
-          return { kind: 'checks', checks: [{ kind: 'validation', calls }] };
-        }
-        const structFn = allocFunction();
-        functions[structFn].body = structural;
-        sameValue.push({ to: structFn, resource });
-        return { kind: 'checks', checks: [{ kind: 'validation', fn: structFn, calls }] };
+    }
+    if (applyStringGuard && stringGuardId !== undefined) {
+      const entry = input.validations?.get(stringGuardId);
+      if (entry === undefined) {
+        report(VALIDATE_UNKNOWN_VALIDATION, GolemDiagnosticSeverity.Error, resource, `the validation function ${JSON.stringify(stringGuardId)} is not among the functions to import`);
+      } else {
+        calls.push({ importIndex: importIndex(entry), kind: 'string_guard' });
       }
+    }
+    if (calls.length > 0) {
+      if (structural.kind === 'always') {
+        return { kind: 'checks', checks: [{ kind: 'validation', calls }] };
+      }
+      const structFn = allocFunction();
+      functions[structFn].body = structural;
+      sameValue.push({ to: structFn, resource });
+      return { kind: 'checks', checks: [{ kind: 'validation', fn: structFn, calls }] };
     }
 
     return structural;
@@ -1007,7 +1048,10 @@ export function lowerDescriptors(
       plane !== 'wire',
       entry.node.validation !== false,
       edges,
-      { skipImmediateScalarGuard: false },
+      initialGuardMode(plane, {
+        stringGuardId: entry.graph.stringGuardId,
+        stringGuardApplyOn: entry.graph.stringGuardApplyOn,
+      }),
     );
     sameValueEdges[fnId] = edges;
   }
@@ -1036,19 +1080,13 @@ export function lowerDescriptors(
   });
   applyModelOwners(functions, exports, options.modelOwners);
 
-  const graphStringGuardId = input.graphs.find(graph => graph.stringGuardId !== undefined)?.stringGuardId;
-  const guardEntry = graphStringGuardId === undefined ? undefined : input.validations?.get(graphStringGuardId);
-  const stringGuardImport = guardEntry === undefined
-    ? undefined
-    : validationImports.findIndex(item => item.importPath === guardEntry.importPath && item.exportName === guardEntry.exportName);
-
   return {
     module: {
       functions,
       validations: validationImports,
       exports,
-      ...(stringGuardImport !== undefined && stringGuardImport >= 0 ? { stringGuardImport } : {}),
     },
     diagnostics,
+    synthesizedRoots,
   };
 }

@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
+import { LibError } from '@exprtlabs/golem/errors';
 import { createSchemaGraph } from '@exprtlabs/golem/internal/schema-graph';
 import type { ModelTypeDescriptor } from '@exprtlabs/golem/internal/schema';
 import { instantiateRuntime, emitCodecRuntimeText } from './emitted-runtime.js';
+import { buildModelProject, createModelProject, writeModelSources } from './model-project.js';
 import { DATE_FIELD, DATE_SERDE } from './support/date-field.js';
 
 /** A map whose keys are matched by two patterns that need the `u` flag, each with a date-time value. */
@@ -34,4 +39,99 @@ test('a patternProperties key that only the u flag matches decodes to its declar
     '\u{1F600}': new Date(1000),
     ascii: new Date(2000),
   });
+});
+
+test('closed IModel with patternProperties preserves and converts matched keys, ignores private state, and never invokes removed-key getters on strip', async (t) => {
+  const project = createModelProject(t, { prefix: 'golem-closed-pp-' });
+  writeModelSources(project.sourceRoot, {
+    'closed-pp.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
+import type { AdditionalProperties, PatternProperties } from '@exprtlabs/golem/tags';
+
+export type TClosedPattern = IModel<
+  { id: string }
+  & PatternProperties<{
+      '^x-': Date;
+      '^y-': { name: string } & AdditionalProperties<never>;
+    }>
+  & AdditionalProperties<never>
+>;
+export class ClosedPattern extends model<TClosedPattern>() {
+  privateState = 'internal-only';
+}
+
+export type TRecursivePattern = IModel<
+  { id: string }
+  & PatternProperties<{ '^child-': RecursivePattern }>
+  & AdditionalProperties<never>
+>;
+export class RecursivePattern extends model<TRecursivePattern>() {}
+`,
+  });
+  fs.writeFileSync(path.join(project.root, 'golem.yaml'), 'version: 1\nmodel: {}\n');
+  const buildResult = await buildModelProject(project.root);
+  assert.equal(buildResult.code, 0, buildResult.stderr);
+
+  const { ClosedPattern, RecursivePattern } = await import(pathToFileURL(path.join(project.root, 'build/closed-pp.model.js')).href) as {
+    readonly ClosedPattern: {
+      new (values: Record<string, unknown>): Record<string, unknown>;
+      parse(text: string): Record<string, unknown>;
+      fromWireFormat(wire: unknown): Record<string, unknown>;
+      toWireFormat(value: unknown, options?: { readonly strip?: boolean }): Record<string, unknown>;
+      stringify(value: unknown, options?: { readonly strip?: boolean }): string;
+      validate(value: unknown): boolean;
+    };
+    readonly RecursivePattern: {
+      new (values: Record<string, unknown>): Record<string, unknown>;
+      toWireFormat(value: unknown): Record<string, unknown>;
+    };
+  };
+
+  const iso = '2026-01-01T00:00:00.000Z';
+  const parsed = ClosedPattern.parse(JSON.stringify({ id: 'a1', 'x-at': iso, 'y-meta': { name: 'ok' } }));
+  assert.equal(parsed.id, 'a1');
+  assert.ok(parsed['x-at'] instanceof Date);
+  assert.equal((parsed['x-at'] as Date).toISOString(), iso);
+  assert.deepEqual(parsed['y-meta'], { name: 'ok' });
+  assert.equal(parsed.privateState, 'internal-only');
+
+  // Unknown key fails validation on closed patternProperties model.
+  assert.throws(() => ClosedPattern.parse(JSON.stringify({ id: 'a1', unknownKey: 1 })), LibError);
+
+  // Encode & validate preserve pattern-matched keys and omit privateState.
+  assert.equal(ClosedPattern.validate(parsed), true);
+  const wire = ClosedPattern.toWireFormat(parsed);
+  assert.deepEqual(wire, { id: 'a1', 'x-at': iso, 'y-meta': { name: 'ok' } });
+  assert.equal('privateState' in wire, false);
+  assert.deepEqual(JSON.parse(ClosedPattern.stringify(parsed)), { id: 'a1', 'x-at': iso, 'y-meta': { name: 'ok' } });
+
+  // strip: true strips nested extras inside pattern-matched objects while preserving matched keys & ignoring privateState.
+  const withNestedExtra = new ClosedPattern({ id: 'a1', 'x-at': new Date(iso), 'y-meta': { name: 'ok', extra: 123 } });
+  assert.deepEqual(ClosedPattern.toWireFormat(withNestedExtra, { strip: true }), { id: 'a1', 'x-at': iso, 'y-meta': { name: 'ok' } });
+  assert.deepEqual(JSON.parse(ClosedPattern.stringify(withNestedExtra, { strip: true })), { id: 'a1', 'x-at': iso, 'y-meta': { name: 'ok' } });
+
+  // Custom non-IModel class instance: strip must never execute a getter on a removed own enumerable key.
+  let removedGetterCalls = 0;
+  class CustomCarrier {
+    id = 'c1';
+    'x-at' = new Date(iso);
+  }
+  const custom = new CustomCarrier();
+  Object.defineProperty(custom, 'removedExtra', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      removedGetterCalls += 1;
+      throw new Error('getter on removed key must not run');
+    },
+  });
+  assert.deepEqual(ClosedPattern.toWireFormat(custom, { strip: true }), { id: 'c1', 'x-at': iso });
+  assert.equal(removedGetterCalls, 0);
+
+  // Cycle detection walks patternProperties keys on closed IModel instances and throws LibError instead of RangeError.
+  const cyclic = new RecursivePattern({ id: 'root' });
+  cyclic['child-loop'] = cyclic;
+  assert.throws(
+    () => RecursivePattern.toWireFormat(cyclic),
+    (error: unknown) => error instanceof LibError && error.message === 'Cyclic values cannot be converted.',
+  );
 });

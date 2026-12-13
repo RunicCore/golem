@@ -63,6 +63,7 @@ import {
   emitDispatch,
   emitUnionConversion,
   withUnionInput,
+  keyIsListed,
   keyIsNotListed,
   PRESENT_KEY,
   presentKeysCode,
@@ -71,6 +72,7 @@ import {
   type ObjectTypeDescriptor,
 } from './union-conversion.js';
 import { extraKeyValues, isRecordExpression } from './stringify-emitter.js';
+import { patternSchemas } from './schema-graph.js';
 
 /** Generators read tag values through the same rule as the shared union conversion. */
 export { AmbiguousUnionConversionError, descriptorNeedsConversion, ObjectUnionDiscriminatorError, serdeFunctions } from './union-conversion.js';
@@ -400,6 +402,16 @@ function emitNestedUncached(
     const additional = typeof additionalItem === 'object'
       ? atField(nested => emitNested(additionalItem, nested, direction, resolveModel, resolveSerde, ctx), plainValue, identifier('key'), direction, ctx.hoist)
       : plainValue;
+    const patterns = patternSchemas(descriptor);
+    const patternEntries = patterns.map(({ pattern, schema }) => {
+      const converted = schema !== undefined
+        ? atField(nested => emitNested(schema, nested, direction, resolveModel, resolveSerde, ctx), plainValue, identifier('key'), direction, ctx.hoist)
+        : plainValue;
+      const id = `__golemPattern_${createHash('sha256').update(pattern).digest('hex').slice(0, 10)}`;
+      const regex = helperName(selfPlacedHelper(id, () => code`const ${identifier(id)} = /*#__PURE__*/ new RegExp(${literal(pattern)}, 'u');`));
+      return { regex, converted, changed: !sameCode(converted, plainValue) };
+    });
+    const patternsChanged = patternEntries.some(({ changed }) => changed);
     const additionalChanged = !sameCode(additional, plainValue);
     const knownChanged = assignments.some(({ unchanged }) => !unchanged);
     const knownNames = Object.keys(descriptor.properties);
@@ -407,12 +419,13 @@ function emitNestedUncached(
     const defineProperty = rt.conversion.defineModelProperty;
     // A decoder reads the declared fields of any object by the JSON view, so it builds the copy from one Object.keys pass.
     // A projection does so in both directions, and also drops the keys it does not declare.
-    if (descriptor.projection || knownChanged || additionalChanged) {
+    if (descriptor.projection || knownChanged || additionalChanged || patternsChanged) {
       // An additionalProperties tag declares the other keys of a projection as data: they are copied as they are or by
       // the tag's type. Another object keeps its other keys the same way.
-      const hasExtras = !descriptor.projection || extraKeyValues(descriptor) !== undefined;
+      const hasAdditional = !descriptor.projection || extraKeyValues(descriptor) !== undefined;
+      const hasExtras = hasAdditional || patterns.length > 0;
       // A record with no declared field walks its entries in the runtime, which takes the conversion of one value.
-      if (knownNames.length === 0 && hasExtras) {
+      if (knownNames.length === 0 && hasExtras && patterns.length === 0) {
         const converted = typeof additionalItem === 'object'
           ? emitNested(additionalItem, FIELD_INPUT, direction, resolveModel, resolveSerde, ctx)
           : FIELD_INPUT;
@@ -432,11 +445,19 @@ function emitNestedUncached(
           ...(collectExtras ? { otherwise: code`(${EXTRA_KEYS} ??= []).push(${PRESENT_KEY});` } : {}),
         })}`]
         : [];
+      const extraBody = join([
+        ...patternEntries.map(({ regex, converted }) => code`if (${regex}.test(key)) { ${defineProperty}(out, key, ${converted}); continue; }`),
+        ...(hasAdditional ? [code`${defineProperty}(out, key, ${additional});`] : []),
+      ], code` `);
       const extras = !hasExtras
         ? join([])
-        : collectExtras
-          ? code`if (${EXTRA_KEYS} !== undefined) for (const key of ${EXTRA_KEYS}) { const value = source[key]; if (value !== undefined) ${defineProperty}(out, key, ${additional}); }`
-          : code`for (const [key, value] of Object.entries(source)) if (value !== undefined${unlisted}) ${defineProperty}(out, key, ${additional});`;
+        : patterns.length === 0
+          ? collectExtras
+            ? code`if (${EXTRA_KEYS} !== undefined) for (const key of ${EXTRA_KEYS}) { const value = source[key]; if (value !== undefined) ${defineProperty}(out, key, ${additional}); }`
+            : code`for (const [key, value] of Object.entries(source)) if (value !== undefined${unlisted}) ${defineProperty}(out, key, ${additional});`
+          : collectExtras
+            ? code`if (${EXTRA_KEYS} !== undefined) for (const key of ${EXTRA_KEYS}) { const value = source[key]; if (value === undefined) continue; ${extraBody} }`
+            : code`for (const [key, value] of Object.entries(source)) { if (value === undefined${knownNames.length === 0 ? code`` : code` || ${keyIsListed(identifier('key'), knownNames)}`}) continue; ${extraBody} }`;
       const fields = assignments.map(({ property, presentValue }, index) =>
         code`if (${projectionLocal(index)} !== undefined) ${defineProperty}(out, ${property}, ${presentValue});`);
       const body = bindInput(join([...capture, ...fields, extras].filter(piece => !isEmpty(piece)), code` `), sourceRecord, source);
