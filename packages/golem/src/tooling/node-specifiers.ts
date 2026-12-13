@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as ts from './typescript-ns.js';
-import { isRecord } from './generator-core.js';
+import { isRecord, realPathThroughLinks } from './generator-core.js';
 import { matchStarPattern } from './star-pattern.js';
 import { isRelativeSpecifier, relativeSpecifierOf } from './path-identity.js';
 import { packageName, readManifest } from './package-specifier.js';
@@ -27,9 +27,10 @@ const OUTPUT_EXTENSION: Readonly<Record<string, string>> = {
   '.ts': '.js', '.mts': '.mjs', '.cts': '.cjs', '.js': '.js', '.mjs': '.mjs', '.cjs': '.cjs', '.json': '.json',
 };
 const JSX_EXTENSIONS = ['.tsx', '.jsx'];
-const PROJECT_EXTENSIONS = [...JSX_EXTENSIONS, ...Object.keys(OUTPUT_EXTENSION)];
+const PROJECT_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'];
 /** The extensions that a specifier may spell for a file whose output extension differs. */
 const SPELLED_EXTENSIONS = ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx'];
+const DECLARATION_EXTENSION = /\.d\.[cm]?ts$/;
 // JsxEmit.Preserve: the seam does not export JsxEmit. TypeScript 6 and 7 number it the same.
 const JSX_PRESERVE = 1;
 
@@ -47,7 +48,7 @@ function stemOf(target: string): string {
 }
 
 /** The extension of the file that the build emits for the project source `filename`; undefined when the file is not a kind that emits one. */
-function outputExtension(filename: string, options: ts.CompilerOptions): string | undefined {
+export function outputExtension(filename: string, options: ts.CompilerOptions): string | undefined {
   const extension = extensionOf(filename, JSX_EXTENSIONS);
   if (extension) return options.jsx === JSX_PRESERVE ? '.jsx' : '.js';
   const found = extensionOf(filename, Object.keys(OUTPUT_EXTENSION));
@@ -136,8 +137,6 @@ function packageSpecifier(specifier: string, file: string, options: NodeSpecifie
   return undefined;
 }
 
-const EXTENSIONLESS = ['.ts', '.tsx', '.js', '.jsx'];
-
 /** The paths that a `paths` alias maps `specifier` to: the targets of its exact key, else of the key with the longest prefix, against the base of the `paths`. */
 function aliasPaths(specifier: string, compilerOptions: ts.CompilerOptions): string[] {
   const { paths } = compilerOptions;
@@ -154,21 +153,61 @@ function aliasPaths(specifier: string, compilerOptions: ts.CompilerOptions): str
   return targets.map((target) => path.posix.resolve(base, String(target).replace('*', star)));
 }
 
+/** The project source file names that a resolved module path `candidate` can denote, in TypeScript's resolution order. */
+function candidateSourceNames(candidate: string): string[] {
+  const spelled = extensionOf(candidate, SPELLED_EXTENSIONS);
+  const stems = spelled ? [candidate.slice(0, candidate.length - spelled.length), candidate] : [candidate];
+  return [
+    candidate,
+    ...stems.flatMap((stem) => PROJECT_EXTENSIONS.map((extension) => `${stem}${extension}`)),
+    ...PROJECT_EXTENSIONS.map((extension) => `${candidate}/index${extension}`),
+  ];
+}
+
+/**
+ * Resolve a `tsconfig` `paths`-aliased specifier to its non-declaration project source in `projectSources`.
+ * Checks lexical `path.posix.resolve` matches first so `preserveSymlinks: true` workspace symlinks stay matched
+ * before falling back to canonical real paths.
+ */
+export function resolvePathsAliasTarget(
+  specifier: string,
+  compilerOptions: ts.CompilerOptions,
+  projectSources: ReadonlySet<string>,
+): string | undefined {
+  const candidates = aliasPaths(specifier, compilerOptions);
+  if (candidates.length === 0) return undefined;
+  const candidateLists = candidates.map(candidateSourceNames);
+  for (const names of candidateLists) {
+    const lexical = names.find((name) => projectSources.has(name) && !DECLARATION_EXTENSION.test(name));
+    if (lexical !== undefined) return lexical;
+  }
+  const canonicalSources = new Map<string, string>();
+  for (const source of projectSources) {
+    if (DECLARATION_EXTENSION.test(source)) continue;
+    const real = realPathThroughLinks(source);
+    if (real !== undefined && !canonicalSources.has(real)) canonicalSources.set(real, source);
+  }
+  for (const names of candidateLists) {
+    for (const name of names) {
+      const real = realPathThroughLinks(name);
+      const matched = real === undefined ? undefined : canonicalSources.get(real);
+      if (matched !== undefined) return matched;
+    }
+  }
+  return undefined;
+}
+
 /**
  * The project source that a specifier names when the checker gives it no module symbol: a script file (no import or export, so a
  * side-effect import of it has no symbol). A relative specifier names a path; a `paths` alias names the paths of its targets.
  * The names that TypeScript tries, in its order.
  */
 function scriptTarget(specifier: string, file: string, options: NodeSpecifierOptions): string | undefined {
-  const candidates = isRelativeSpecifier(specifier)
-    ? [path.posix.resolve(path.posix.dirname(file), specifier.replace(/\/+$/, '') || specifier)]
-    : aliasPaths(specifier, options.compilerOptions);
-  for (const p of candidates) {
-    const names = [p, ...EXTENSIONLESS.map((extension) => `${p}${extension}`), ...EXTENSIONLESS.map((extension) => `${p}/index${extension}`)];
-    const found = names.find((name) => options.projectSources.has(name) && !name.endsWith('.d.ts'));
-    if (found) return found;
+  if (!isRelativeSpecifier(specifier)) {
+    return resolvePathsAliasTarget(specifier, options.compilerOptions, options.projectSources);
   }
-  return undefined;
+  const resolved = path.posix.resolve(path.posix.dirname(file), specifier.replace(/\/+$/, '') || specifier);
+  return candidateSourceNames(resolved).find((name) => options.projectSources.has(name) && !DECLARATION_EXTENSION.test(name));
 }
 
 /**

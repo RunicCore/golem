@@ -4,10 +4,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { decodeMappings } from '#golem/source-map';
 import { copyFixture, fileFixtureScope, linkProjectPackages, onceShared } from './fixture-project.js';
-import { MINIMAL_GOLEM_YAML, writeModelSources } from './model-project.js';
+import { createModelProject, MINIMAL_GOLEM_YAML, writeModelSources } from './model-project.js';
 import { build, editTsconfig, TSC } from './support/build-project.js';
 import { createNodeSpecifierProject } from './support/node-specifiers-project.js';
 import { command, workspace } from './support/process.js';
@@ -227,4 +228,60 @@ test('a build accepts "target": "es2026"', async () => {
   const root = formsProject({ target: 'es2026' });
   assert.equal((await build(root)).exitCode, 0);
   assert.equal(await runData(root), 'Item:built:strict:label');
+});
+
+test('remapped model build rewrites paths-aliased stringGuard (.js and .mts), composes external and inline source maps, and runs in Node ESM', async t => {
+  // protects: T-1128 remapped .golem/models rewrites paths aliases and preserves composed source maps
+  for (const scenario of [
+    { name: 'external-map', guardFile: 'guard.ts', guardSpec: '@app/guard.js#assertPlainText', expectedImport: '../../guard.js', inline: false },
+    { name: 'inline-map-mts', guardFile: 'esm-guard.mts', guardSpec: '@app/esm-guard.mjs#assertPlainText', expectedImport: '../../esm-guard.mjs', inline: true },
+  ] as const) {
+    const { root, sourceRoot } = createModelProject(t, {
+      prefix: `golem-remapped-paths-${scenario.name}-`,
+      rootDir: 'src',
+      outDir: 'dist',
+      linkTypescript: true,
+      include: ['src/**/*.ts', 'src/**/*.mts', 'src/**/*.cts'],
+      compilerOptions: {
+        paths: { '@app/*': ['./src/*'] },
+        ...(scenario.inline ? { sourceMap: false, inlineSourceMap: true } : { sourceMap: true }),
+      },
+    });
+    writeModelSources(sourceRoot, {
+      [scenario.guardFile]: 'export const assertPlainText = (value: string): boolean => !value.includes("<");\n',
+      'note.model.ts': "import { model, type IModel } from '@exprtlabs/golem/model';\nexport type TNote = IModel<{ title: string }>;\nexport class Note extends model<TNote>() {}\n",
+    });
+    fs.writeFileSync(path.join(root, 'golem.yaml'), `version: 1\nmodel:\n  stringGuard: ${JSON.stringify(scenario.guardSpec)}\n`);
+    assert.equal((await build(root)).exitCode, 0);
+
+    const validatorsJs = path.join(root, 'dist/__golem__/models/models.validators.generated.js');
+    const emitted = fs.readFileSync(validatorsJs, 'utf8');
+    assert.ok(emitted.includes(scenario.expectedImport), `${scenario.name}: expected ${scenario.expectedImport}`);
+    assert.equal(emitted.includes('@app/'), false, `${scenario.name}: paths alias must be rewritten`);
+
+    const mapPath = `${validatorsJs}.map`;
+    if (scenario.inline) {
+      assert.equal(fs.existsSync(mapPath), false, 'inlineSourceMap must not emit external .map');
+      const match = /\/\/# sourceMappingURL=data:application\/json;base64,([A-Za-z0-9+/=]+)/.exec(emitted);
+      assert.ok(match, 'inline source map comment present');
+      const map = JSON.parse(Buffer.from(match[1]!, 'base64').toString('utf8')) as { mappings: string };
+      assert.ok(decodeMappings(map.mappings).length > 0);
+    } else {
+      assert.ok(fs.existsSync(mapPath), 'external source map emitted');
+      const map = JSON.parse(fs.readFileSync(mapPath, 'utf8')) as { mappings: string };
+      const original = fs.readFileSync(path.join(root, '.golem/models/models.validators.generated.ts'), 'utf8').split('\n');
+      const genLines = emitted.split('\n');
+      const genLine = genLines.findIndex(line => line.includes(scenario.expectedImport));
+      assert.notEqual(genLine, -1);
+      const segment = decodeMappings(map.mappings)[genLine]?.find(candidate => candidate.length >= 4);
+      assert.ok(segment, 'composed source map covers rewritten import line');
+      assert.equal(segment[2], original.findIndex(line => line.includes('@app/')));
+    }
+
+    const { Note } = await import(pathToFileURL(path.join(root, 'dist/note.model.js')).href) as {
+      readonly Note: { parse(text: string): { readonly title: string } };
+    };
+    assert.equal(Note.parse('{"title":"safe"}').title, 'safe');
+    assert.throws(() => Note.parse('{"title":"<bad>"}'));
+  }
 });

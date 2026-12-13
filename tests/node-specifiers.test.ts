@@ -2,8 +2,10 @@
 // specifier. The fixture (tests/fixtures/node-specifiers) is a Bundler project: no `.js` on its relative imports, an alias with no
 // `baseUrl`, and fake packages with and without an `exports` map. TypeScript 6 and 7 writing the same text is the identity test's claim.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { resolvePathsAliasTarget } from '#golem/node-specifiers';
 import { copyFixture, fileFixtureScope, onceShared, type FixtureScope } from './fixture-project.js';
 import { writeModelSources } from './model-project.js';
 import { createNodeSpecifierProject, editProjectSources, type EditedSource } from './support/node-specifiers-project.js';
@@ -198,4 +200,39 @@ test('a paths pattern whose prefix and suffix overlap in the specifier does not 
     'main.ts': "import 'abXba';\nimport 'aba';\n",
   });
   assert.equal(editProjectSources(root).get('src/main.ts')?.code, "import './lib/preXpost.js';\nimport 'aba';\n");
+});
+
+test('resolvePathsAliasTarget resolves .mts, .cts, spelled .js suffixes, excludes declarations, and prefers lexical symlink paths', t => {
+  // protects: T-1128 shared paths alias resolution for emitted and remapped model files
+  const root = createNodeSpecifierProject(t, { prefix: 'golem-resolve-paths-alias-' });
+  const realDir = path.join(root, 'external-lib');
+  const linkedDir = path.join(root, 'src/linked');
+  fs.mkdirSync(realDir, { recursive: true });
+  fs.writeFileSync(path.join(realDir, 'guard.ts'), 'export const ok = true;\n');
+  fs.symlinkSync(realDir, linkedDir, 'dir');
+
+  const posixRoot = root.split(path.sep).join('/');
+  const compilerOptions = {
+    pathsBasePath: posixRoot,
+    paths: { '@app/*': ['./src/*'] },
+  };
+  const projectSources = new Set([
+    `${posixRoot}/src/guard.ts`,
+    `${posixRoot}/src/esm.mts`,
+    `${posixRoot}/src/cjs.cts`,
+    `${posixRoot}/src/types.d.ts`,
+    `${posixRoot}/src/types-m.d.mts`,
+    `${posixRoot}/src/types-c.d.cts`,
+    `${posixRoot}/src/linked/guard.ts`,
+  ]);
+
+  assert.equal(resolvePathsAliasTarget('@app/guard.js', compilerOptions, projectSources), `${posixRoot}/src/guard.ts`);
+  assert.equal(resolvePathsAliasTarget('@app/esm', compilerOptions, projectSources), `${posixRoot}/src/esm.mts`);
+  assert.equal(resolvePathsAliasTarget('@app/esm.mjs', compilerOptions, projectSources), `${posixRoot}/src/esm.mts`);
+  assert.equal(resolvePathsAliasTarget('@app/cjs', compilerOptions, projectSources), `${posixRoot}/src/cjs.cts`);
+  assert.equal(resolvePathsAliasTarget('@app/cjs.cjs', compilerOptions, projectSources), `${posixRoot}/src/cjs.cts`);
+  assert.equal(resolvePathsAliasTarget('@app/types', compilerOptions, projectSources), undefined);
+  assert.equal(resolvePathsAliasTarget('@app/types-m', compilerOptions, projectSources), undefined);
+  assert.equal(resolvePathsAliasTarget('@app/types-c', compilerOptions, projectSources), undefined);
+  assert.equal(resolvePathsAliasTarget('@app/linked/guard.js', compilerOptions, projectSources), `${posixRoot}/src/linked/guard.ts`);
 });
