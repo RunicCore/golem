@@ -239,7 +239,7 @@ test('remapped model build rewrites paths-aliased stringGuard (.js and .mts), co
     const { root, sourceRoot } = createModelProject(t, {
       prefix: `golem-remapped-paths-${scenario.name}-`,
       rootDir: 'src',
-      outDir: 'dist',
+      outDir: 'build',
       linkTypescript: true,
       include: ['src/**/*.ts', 'src/**/*.mts', 'src/**/*.cts'],
       compilerOptions: {
@@ -254,7 +254,7 @@ test('remapped model build rewrites paths-aliased stringGuard (.js and .mts), co
     fs.writeFileSync(path.join(root, 'golem.yaml'), `version: 1\nmodel:\n  stringGuard: ${JSON.stringify(scenario.guardSpec)}\n`);
     assert.equal((await build(root)).exitCode, 0);
 
-    const validatorsJs = path.join(root, 'dist/__golem__/models/models.validators.generated.js');
+    const validatorsJs = path.join(root, 'build/__golem__/models/models.validators.generated.js');
     const emitted = fs.readFileSync(validatorsJs, 'utf8');
     assert.ok(emitted.includes(scenario.expectedImport), `${scenario.name}: expected ${scenario.expectedImport}`);
     assert.equal(emitted.includes('@app/'), false, `${scenario.name}: paths alias must be rewritten`);
@@ -278,7 +278,7 @@ test('remapped model build rewrites paths-aliased stringGuard (.js and .mts), co
       assert.equal(segment[2], original.findIndex(line => line.includes('@app/')));
     }
 
-    const { Note } = await import(pathToFileURL(path.join(root, 'dist/note.model.js')).href) as {
+    const { Note } = await import(pathToFileURL(path.join(root, 'build/note.model.js')).href) as {
       readonly Note: { parse(text: string): { readonly title: string } };
     };
     assert.equal(Note.parse('{"title":"safe"}').title, 'safe');
