@@ -1,6 +1,6 @@
-import { basename, dirname, isAbsolute, join, normalize, relative, resolve as resolvePath, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { displayPath } from './generator-core.js';
-import { inNodeModules } from './path-identity.js';
+import { canonicalFilename, inNodeModules, isDeclarationFilename } from './path-identity.js';
 import type { CompilerOptions, Diagnostic, OpenProgramOptions, VirtualFiles } from './typescript-types.js';
 
 /** The diagnostic code of a configuration that matches no file. */
@@ -110,11 +110,9 @@ export function assertNotSolutionTsconfig(configFile: string, parsed: { readonly
   throw referencesRefusal(configFile, parsed.projectReferences, named === 'yaml' ? `${lead} Name one referenced project in the tsconfig key of golem.yaml.` : `${lead} A golem.yaml names one project.`);
 }
 
-const DECLARATION_FILE = /\.d\.(?:[^./\\]+\.)?[cm]?ts(?:\.map)?$/;
-
 /** Whether a name is a declaration file or its map, such as `a.d.ts`, `a.d.mts.map` or `a.d.css.ts`: what an emit of declarations writes. */
 function isDeclarationFile(filename: string): boolean {
-  return DECLARATION_FILE.test(filename);
+  return isDeclarationFilename(filename.endsWith('.map') ? filename.slice(0, -4) : filename);
 }
 
 /** A source `tsc` replaces with a declaration output when another project reads it through a reference: not a declaration file, not JSON. */
@@ -261,9 +259,7 @@ function parsedFlagOptions(flags: readonly string[], parse: (flags: readonly str
 }
 
 /** A path in the one spelling that both backends key their overlays, caches and observed inputs by. */
-export function canonical(filename: string): string {
-  return normalize(resolvePath(filename));
-}
+export { canonicalFilename as canonical };
 
 /** What a module lookup counts as present among `VirtualFiles`, for the files and folders the compiler probes; both backends ask it. */
 export interface VirtualLookup {
@@ -278,8 +274,8 @@ export function hasVirtualFiles(virtual: VirtualFiles | undefined): virtual is V
 
 /** The lookup of `virtual`; the paths it is asked about are canonical. */
 export function virtualLookup(virtual: VirtualFiles): VirtualLookup {
-  const files = new Set([...virtual.files].map(canonical));
-  const folders = virtual.folders.map(canonical);
+  const files = new Set([...virtual.files].map(canonicalFilename));
+  const folders = virtual.folders.map(canonicalFilename);
   const inside = (outer: string, inner: string): boolean => outer === inner || inner.startsWith(outer.endsWith(sep) ? outer : `${outer}${sep}`);
   const paths = [...files, ...folders];
   return {
@@ -315,13 +311,13 @@ export interface ProgramRequest extends ProgramConfig {
 
 /** The request of a program from its options: both compiler backends open it the same way. `host` tells which configuration files exist. */
 export function programRequest(options: OpenProgramOptions, host: { fileExists(filename: string): boolean }, referencesOf: (configPath: string, overlays: ReadonlyMap<string, string>) => readonly ConfigReference[]): ProgramRequest {
-  return { ...programConfig(options, (filename) => host.fileExists(filename), referencesOf), rootNames: [...new Set(options.sources.map(canonical))] };
+  return { ...programConfig(options, (filename) => host.fileExists(filename), referencesOf), rootNames: [...new Set(options.sources.map(canonicalFilename))] };
 }
 
 /** The configuration a program opens, from the request: a default tsconfig for a folder without one, and a virtual configuration for option overrides. */
 function programConfig(options: OpenProgramOptions, fileExists: (filename: string) => boolean, referencesOf: (configPath: string, overlays: ReadonlyMap<string, string>) => readonly ConfigReference[]): ProgramConfig {
-  const overlays = new Map([...options.overlays ?? []].map(([filename, content]) => [canonical(filename), content]));
-  const baseConfigPath = canonical(options.configFile === undefined
+  const overlays = new Map([...options.overlays ?? []].map(([filename, content]) => [canonicalFilename(filename), content]));
+  const baseConfigPath = canonicalFilename(options.configFile === undefined
     ? join(options.root, 'tsconfig.json')
     : isAbsolute(options.configFile) ? options.configFile : join(options.root, options.configFile));
   const hidden = new Set<string>();

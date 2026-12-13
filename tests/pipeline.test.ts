@@ -746,3 +746,38 @@ test('a run that skips a current job removes the temporary file a killed write l
   assert.equal(state.ran.has('generator:out'), false, 'the job cache skipped the job');
   assert.deepEqual(fs.readdirSync(path.join(root, 'out')).sort(), ['out.txt', path.basename(beyondPid), path.basename(running)].sort());
 });
+
+test('validateResult rejects a manifest whose profile contains removed extensions while accepting omitted defaultable fields', async (t: TestContext) => {
+  // protects: G2.1a validateResult compares normalized profiles symmetrically instead of iterating only active profile keys
+  const root = createFixtureProject(t, 'golem-pipeline-profile-manifest-');
+  fs.writeFileSync(path.join(root, 'package.json'), '{"name":"profile-manifest-fixture","type":"module"}');
+  installGenerator(root, 'manifestor', `import fs from 'node:fs';
+import path from 'node:path';
+export const apiVersion = 1;
+export function generate(context) {
+  const profileFile = path.join(context.directory, 'manifest-profile.json');
+  context.onInput(profileFile);
+  const profile = JSON.parse(fs.readFileSync(profileFile, 'utf8'));
+  const manifestPath = path.join(context.output, 'model-manifest.json');
+  return {
+    apiVersion: 1,
+    artifacts: [{ path: manifestPath, content: JSON.stringify({ 'x-generator': '@fixture/manifestor', profile, models: [] }) }],
+    manifestPaths: [manifestPath],
+    watchInputs: [profileFile],
+  };
+}
+`);
+  const profileFile = path.join(root, 'manifest-profile.json');
+  const config = path.join(root, 'golem.yaml');
+  fs.writeFileSync(config, ['version: 1', 'validation: true', 'manifestor:', '  output: out', ''].join('\n'));
+
+  // Extra removed extension key in manifest.profile must be rejected even though active profile has no `extensions` key.
+  fs.writeFileSync(profileFile, JSON.stringify({ validation: true, allowAny: false, unknownFormats: 'error', extensions: { '@acme/ext': { flag: true } } }));
+  await assert.rejects(runPipeline(config), /returned a manifest with a different generation profile/);
+
+  // Omitted defaultable field (`unknownFormats`) matches normalized active profile cleanly.
+  fs.writeFileSync(profileFile, JSON.stringify({ validation: true, allowAny: false }));
+  const state = await runPipeline(config);
+  assert.equal(state.ran.has('generator:out'), true);
+});
+

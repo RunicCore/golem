@@ -3,9 +3,12 @@
 // `baseUrl`, and fake packages with and without an `exports` map. TypeScript 6 and 7 writing the same text is the identity test's claim.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { resolvePathsAliasTarget } from '#golem/node-specifiers';
+import { emittedPathOf, resolvePathsAliasTarget } from '#golem/node-specifiers';
+import { packageSpecifier, readManifest } from '#golem/package-specifier';
+import { isDeclarationFilename, resolveSpelledSource, runtimeExtensionOf, SPELLED_COMPATIBLE } from '#golem/path-identity';
 import { copyFixture, fileFixtureScope, onceShared, type FixtureScope } from './fixture-project.js';
 import { writeModelSources } from './model-project.js';
 import { createNodeSpecifierProject, editProjectSources, type EditedSource } from './support/node-specifiers-project.js';
@@ -242,4 +245,100 @@ test('resolvePathsAliasTarget resolves .mts, .cts, spelled .js suffixes, exclude
   assert.equal(resolvePathsAliasTarget('@app/types-c', compilerOptions, projectSources), undefined);
   assert.equal(resolvePathsAliasTarget('@app/styles.d.css', compilerOptions, projectSources), undefined);
   assert.equal(resolvePathsAliasTarget('@app/linked/guard.js', compilerOptions, projectSources), `${posixRoot}/src/linked/guard.ts`);
+});
+
+test('resolvePathsAliasTarget normalizes Windows backslash base paths and rejects multi-star patterns', () => {
+  // protects: G2.1d backslash baseUrl/pathsBasePath normalization and single-star pattern guard
+  const projectSources = new Set(['/repo/app/src/guard.ts', '/repo/app/src/a/b.ts']);
+  assert.equal(
+    resolvePathsAliasTarget('@app/guard.js', { baseUrl: '\\repo\\app', paths: { '@app/*': ['./src/*'] } }, projectSources),
+    '/repo/app/src/guard.ts',
+  );
+  assert.equal(
+    resolvePathsAliasTarget('@app/a/b', { pathsBasePath: '/repo/app', paths: { '@app/*/*': ['./src/*/*'] } }, projectSources),
+    undefined,
+  );
+});
+
+test('packageSpecifier canonicalizes symlinked package roots, rejects multi-star exports, and readManifest invalidates on edit and ENOENT', t => {
+  // protects: G2.1c canonical root comparison in packageSpecifier; G2.1d readManifest stat cache invalidation/ENOENT and multi-star exports guard
+  const tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'golem-pkg-spec-')));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const realPkg = path.join(tempDir, 'real-pkg');
+  const linkedPkg = path.join(tempDir, 'linked-pkg');
+  fs.mkdirSync(path.join(realPkg, 'dist/ok'), { recursive: true });
+  fs.writeFileSync(path.join(realPkg, 'package.json'), JSON.stringify({
+    name: '@acme/pkg',
+    exports: {
+      './a/*/b/*': './dist/a/*/b/*.js',
+      './ok/*': './dist/ok/*.js',
+    },
+  }));
+  fs.writeFileSync(path.join(realPkg, 'dist/ok/a.js'), 'export const a = 1;\n');
+  fs.writeFileSync(path.join(realPkg, 'dist/ok/b.js'), 'export const b = 2;\n');
+  fs.symlinkSync(realPkg, linkedPkg, 'dir');
+
+  // Same package reached via symlink vs real path must resolve as same-package even when consumerRoot is external.
+  assert.deepEqual(
+    packageSpecifier(path.join(realPkg, 'dist/ok/a.js'), path.join(linkedPkg, 'dist/ok/b.js'), path.join(tempDir, 'other-root')),
+    { kind: 'same-package' },
+  );
+
+  // Consumer outside the package: valid single-star export matches, multi-star export is ignored.
+  const consumerDir = path.join(tempDir, 'consumer');
+  const consumer = path.join(consumerDir, 'index.js');
+  fs.mkdirSync(consumerDir, { recursive: true });
+  fs.writeFileSync(path.join(consumerDir, 'package.json'), JSON.stringify({ name: 'consumer' }));
+  fs.writeFileSync(consumer, 'export {};\n');
+  assert.deepEqual(
+    packageSpecifier(path.join(realPkg, 'dist/ok/a.js'), consumer, consumerDir),
+    { kind: 'package', specifier: '@acme/pkg/ok/a' },
+  );
+  fs.mkdirSync(path.join(realPkg, 'dist/a/x/b'), { recursive: true });
+  const multiStarFile = path.join(realPkg, 'dist/a/x/b/y.js');
+  fs.writeFileSync(multiStarFile, 'export {};\n');
+  assert.deepEqual(
+    packageSpecifier(multiStarFile, consumer, consumerDir),
+    { kind: 'unexported', packageName: '@acme/pkg', packageRoot: realPkg },
+  );
+
+  // readManifest cache invalidates on edit and deletes entry on ENOENT.
+  const manifestFile = path.join(consumerDir, 'package.json');
+  assert.equal(readManifest(manifestFile)?.name, 'consumer');
+  fs.writeFileSync(manifestFile, JSON.stringify({ name: 'consumer-renamed', version: '2.0.0' }));
+  assert.equal(readManifest(manifestFile)?.name, 'consumer-renamed');
+  fs.rmSync(manifestFile);
+  assert.equal(readManifest(manifestFile), undefined);
+});
+
+test('path-identity helpers and emittedPathOf classify declarations, runtime extensions, spelled sources, and JSX preserve', () => {
+  // protects: G2.2 path-identity leaf helpers and emittedPathOf
+  assert.equal(isDeclarationFilename('a.d.ts'), true);
+  assert.equal(isDeclarationFilename('a.d.mts'), true);
+  assert.equal(isDeclarationFilename('a.d.cts'), true);
+  assert.equal(isDeclarationFilename('styles.d.css.ts'), true);
+  assert.equal(isDeclarationFilename('a.ts'), false);
+  assert.equal(isDeclarationFilename('a.d.ts.map'), false);
+
+  assert.equal(runtimeExtensionOf('a.ts'), '.js');
+  assert.equal(runtimeExtensionOf('a.mts'), '.mjs');
+  assert.equal(runtimeExtensionOf('a.cts'), '.cjs');
+  assert.equal(runtimeExtensionOf('a.js'), '.js');
+  assert.equal(runtimeExtensionOf('a.json'), '.json');
+  assert.equal(runtimeExtensionOf('a.tsx'), undefined);
+  assert.deepEqual(SPELLED_COMPATIBLE['.mjs'], ['.mts', '.mjs']);
+
+  const existing = new Set(['/p/guard.ts', '/p/esm.mts', '/p/cjs.cts', '/p/bare.ts']);
+  assert.equal(resolveSpelledSource('/p/guard.js', (p) => existing.has(p)), '/p/guard.ts');
+  assert.equal(resolveSpelledSource('/p/esm.mjs', (p) => existing.has(p)), '/p/esm.mts');
+  assert.equal(resolveSpelledSource('/p/cjs.cjs', (p) => existing.has(p)), '/p/cjs.cts');
+  assert.equal(resolveSpelledSource('/p/bare', (p) => existing.has(p)), '/p/bare.ts');
+  assert.equal(resolveSpelledSource('/p/missing.js', (p) => existing.has(p)), undefined);
+
+  assert.equal(emittedPathOf('/p/a.ts', {}), '/p/a.js');
+  assert.equal(emittedPathOf('/p/a.mts', {}), '/p/a.mjs');
+  assert.equal(emittedPathOf('/p/a.cts', {}), '/p/a.cjs');
+  assert.equal(emittedPathOf('/p/view.tsx', { jsx: 1 }), '/p/view.jsx');
+  assert.equal(emittedPathOf('/p/view.tsx', {}), '/p/view.js');
+  assert.equal(emittedPathOf('/p/types.d.ts', {}), '/p/types.d.ts');
 });

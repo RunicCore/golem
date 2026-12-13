@@ -7,7 +7,7 @@ import { REWRITE_IMPORT_PREFIX } from './rewrite.js';
 import { ExtensionFaultError, checkedResult, editsOverlap } from './rewrite-participant.js';
 import type { LoadedParticipant, RewriteCore } from './rewrite-participant.js';
 import type { FileRewrite, RewriteEdit, RewriteImport } from './rewrite.js';
-import { inNodeModules, isInstalledFile, portableRelativeFilename, relativeSpecifierOf } from './path-identity.js';
+import { inNodeModules, isDeclarationFilename, isInstalledFile, portableRelativeFilename, relativeSpecifierOf, runtimeExtensionOf } from './path-identity.js';
 import { createProjectProgram, canonicalFilename, companionFilename, isGeneratedCompanion, modelBoundary, retainedProgramSession, type ModelBoundary } from './type-analysis/project.js';
 import { packageSpecifier } from './package-specifier.js';
 import { fieldProvenance } from './type-analysis/projections.js';
@@ -54,7 +54,7 @@ const SERDE_METHODS: ReadonlyMap<string, string> = new Map([
 
 
 function portable(root: string, filename: string): string {
-  return path.relative(root, filename).split(path.sep).join('/');
+  return portableRelativeFilename(filename, root);
 }
 
 // Codec keys
@@ -448,7 +448,8 @@ function importSpecifierOf(checker: ts.TypeChecker, name: ts.EntityName): string
 
 /** The spelling of a project source's module from `from`: relative, with the extension of its emitted file, as Node, the bundlers and tsc all resolve it. */
 function relativeSpecifier(from: string, target: string): string {
-  const emitted = target.replace(/\.ts$/, '.js').replace(/\.mts$/, '.mjs').replace(/\.cts$/, '.cjs');
+  const ext = runtimeExtensionOf(target);
+  const emitted = ext !== undefined && /\.[cm]?ts$/.test(target) ? `${target.slice(0, target.lastIndexOf('.'))}${ext}` : target;
   const relative = path.relative(path.dirname(from), emitted).split(path.sep).join('/');
   return relativeSpecifierOf(relative);
 }
@@ -468,9 +469,10 @@ function loadCodecModule(
   const { root, checker, keys, file, codecImportSpecifier } = input;
   const module = keys.moduleOf(id);
   if (module === file.fileName) return;
-  const project = module !== undefined && !inNodeModules(module) && !/\.d\.[cm]?ts$/.test(module);
+  const project = module !== undefined && !isInstalledFile(module) && !isDeclarationFilename(module);
   const installed = module === undefined || project ? undefined : packageSpecifier(module, file.fileName, root);
-  const specifier = project ? (codecImportSpecifier?.(file.fileName, module) ?? relativeSpecifier(file.fileName, module))
+  const specifier = module !== undefined && (project || installed?.kind === 'same-package')
+    ? (codecImportSpecifier?.(file.fileName, module) ?? relativeSpecifier(file.fileName, module))
     : installed?.kind === 'package' ? installed.specifier
       : typeName && importSpecifierOf(checker, typeName);
   if (specifier) scan.loads.add(specifier);
@@ -875,10 +877,6 @@ export function projectSources(program: ts.Program): ts.SourceFile[] {
     && !inNodeModules(file.fileName));
 }
 
-/** `noEmit` and `emitDeclarationOnly` leave no JavaScript to emit: `golem build` runs no emit program then. */
-export function emitsJavaScript(options: ts.CompilerOptions): boolean {
-  return options.noEmit !== true && options.emitDeclarationOnly !== true;
-}
 
 /** Finds the rewrite sites of the files of one program. A file's text is the program's own; the codec keys come from `codecKeysFile`. */
 export class RewriteScanner {

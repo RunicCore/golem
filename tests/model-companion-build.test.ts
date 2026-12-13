@@ -395,9 +395,8 @@ test('in-root build with excluded .golem and preserveSymlinks rewrites paths-ali
     },
   });
   const tsconfigPath = path.join(root, 'tsconfig.json');
-  const tsconfig = JSON.parse(fs.readFileSync(tsconfigPath, 'utf8')) as Record<string, unknown>;
-  tsconfig.exclude = ['**/.golem'];
-  fs.writeFileSync(tsconfigPath, JSON.stringify(tsconfig));
+  const tsconfig = requireRecord(JSON.parse(fs.readFileSync(tsconfigPath, 'utf8')), 'tsconfig.json');
+  fs.writeFileSync(tsconfigPath, JSON.stringify({ ...tsconfig, exclude: ['**/.golem'] }));
 
   const externalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'golem-symlink-shared-'));
   t.after(() => fs.rmSync(externalDir, { recursive: true, force: true }));
@@ -416,9 +415,10 @@ test('in-root build with excluded .golem and preserveSymlinks rewrites paths-ali
   assert.match(validatorsJs, /from ['"]\.\.\/\.\.\/shared\/guard\.js['"]/);
   assert.equal(validatorsJs.includes('@shared/guard'), false);
 
-  const { Note } = await import(pathToFileURL(path.join(root, 'dist/src/note.model.js')).href) as {
-    readonly Note: { parse(text: string): { readonly title: string } };
-  };
-  assert.equal(Note.parse('{"title":"safe"}').title, 'safe');
-  assert.throws(() => Note.parse('{"title":"<bad>"}'));
+  const loaded: unknown = await import(pathToFileURL(path.join(root, 'dist/src/note.model.js')).href);
+  const noteClass = requireFunction(requireRecord(loaded, 'note.model.js').Note, 'Note');
+  const parseNote = requireFunction(Reflect.get(noteClass, 'parse'), 'Note.parse').bind(noteClass);
+  const safe = requireRecord(parseNote('{"title":"safe"}'), 'parsed Note');
+  assert.equal(safe.title, 'safe');
+  assert.throws(() => parseNote('{"title":"<bad>"}'));
 });

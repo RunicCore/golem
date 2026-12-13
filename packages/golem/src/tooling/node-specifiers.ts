@@ -3,7 +3,7 @@ import path from 'node:path';
 import * as ts from './typescript-ns.js';
 import { isRecord, realPathThroughLinks } from './generator-core.js';
 import { matchStarPattern } from './star-pattern.js';
-import { isRelativeSpecifier, relativeSpecifierOf } from './path-identity.js';
+import { isDeclarationFilename, isRelativeSpecifier, relativeSpecifierOf, runtimeExtensionOf, SPELLED_COMPATIBLE } from './path-identity.js';
 import { packageName, readManifest } from './package-specifier.js';
 import type { RewriteEdit } from './rewrite.js';
 
@@ -22,21 +22,22 @@ export interface NodeSpecifierEdits {
   readonly specifiers: ReadonlyMap<string, string>;
 }
 
-/** The extensions of a project source. The value is the extension of its emitted file; `.tsx` and `.jsx` depend on the `jsx` option. */
-const OUTPUT_EXTENSION: Readonly<Record<string, string>> = {
-  '.ts': '.js', '.mts': '.mjs', '.cts': '.cjs', '.js': '.js', '.mjs': '.mjs', '.cjs': '.cjs', '.json': '.json',
-};
 const JSX_EXTENSIONS = ['.tsx', '.jsx'];
 const PROJECT_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'];
 /** The extensions that a specifier may spell for a file whose output extension differs. */
 const SPELLED_EXTENSIONS = ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx'];
-const DECLARATION_EXTENSION = /\.d\.(?:[^./\\]+\.)?[cm]?ts$/;
-// JsxEmit.Preserve: the seam does not export JsxEmit. TypeScript 6 and 7 number it the same.
-const JSX_PRESERVE = 1;
 
 /** A change to the end of a specifier: drop `strip` characters, then add `add`. */
 interface Suffix { readonly strip: number; readonly add: string }
 const UNCHANGED: Suffix = { strip: 0, add: '' };
+
+function toPosix(filename: string): string {
+  return filename.replace(/\\/g, '/');
+}
+
+function isSingleStarPattern(pattern: string): boolean {
+  return pattern.indexOf('*') === pattern.lastIndexOf('*');
+}
 
 function extensionOf(filename: string, extensions: readonly string[]): string | undefined {
   return extensions.find((extension) => filename.endsWith(extension));
@@ -48,11 +49,17 @@ function stemOf(target: string): string {
 }
 
 /** The extension of the file that the build emits for the project source `filename`; undefined when the file is not a kind that emits one. */
-export function outputExtension(filename: string, options: ts.CompilerOptions): string | undefined {
+function outputExtension(filename: string, options: ts.CompilerOptions): string | undefined {
+  if (isDeclarationFilename(filename)) return undefined;
   const extension = extensionOf(filename, JSX_EXTENSIONS);
-  if (extension) return options.jsx === JSX_PRESERVE ? '.jsx' : '.js';
-  const found = extensionOf(filename, Object.keys(OUTPUT_EXTENSION));
-  return found && OUTPUT_EXTENSION[found];
+  if (extension) return options.jsx === ts.JsxEmit.Preserve ? '.jsx' : '.js';
+  return runtimeExtensionOf(filename);
+}
+
+/** The emitted path corresponding to a project source `file` under `options`, or `file` unchanged when it has no emitted extension. */
+export function emittedPathOf(file: string, options: ts.CompilerOptions): string {
+  const extension = outputExtension(file, options);
+  return extension === undefined ? file : `${stemOf(file)}${extension}`;
 }
 
 /**
@@ -72,35 +79,56 @@ function suffixFor(p: string, target: string, extension: string): Suffix | undef
 
 /** Whether `specifier` matches a key of the `paths` option. */
 function matchesPaths(specifier: string, paths: unknown): boolean {
-  return isRecord(paths) && Object.keys(paths).some((pattern) => matchStarPattern(pattern, specifier) !== undefined);
+  return isRecord(paths) && Object.keys(paths).some((pattern) => isSingleStarPattern(pattern) && matchStarPattern(pattern, specifier) !== undefined);
+}
+
+interface DiskAnswers {
+  readonly dirs: Map<string, boolean>;
+  readonly files: Map<string, boolean>;
 }
 
 /** What one build learned from the disk, kept for the options object it passes to every file: a package root, a file. */
-const diskAnswers = new WeakMap<NodeSpecifierOptions, Map<string, unknown>>();
+const diskAnswers = new WeakMap<NodeSpecifierOptions, DiskAnswers>();
 
-function remembered<T>(options: NodeSpecifierOptions, key: string, read: () => T): T {
+function answersOf(options: NodeSpecifierOptions): DiskAnswers {
   let answers = diskAnswers.get(options);
-  if (!answers) diskAnswers.set(options, answers = new Map());
-  if (!answers.has(key)) answers.set(key, read());
-  return answers.get(key) as T;
+  if (!answers) {
+    answers = { dirs: new Map(), files: new Map() };
+    diskAnswers.set(options, answers);
+  }
+  return answers;
+}
+
+function isDirectory(candidate: string, options: NodeSpecifierOptions): boolean {
+  const { dirs } = answersOf(options);
+  const cached = dirs.get(candidate);
+  if (cached !== undefined) return cached;
+  const found = fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory() === true;
+  dirs.set(candidate, found);
+  return found;
 }
 
 /** The package folder that Node finds for `name`: the nearest `node_modules/<name>` from the folder of the importing file upward. */
 function packageRoot(directory: string, name: string, options: NodeSpecifierOptions): string | undefined {
   for (let current = directory; ; current = path.posix.dirname(current)) {
     const candidate = path.posix.join(current, 'node_modules', name);
-    if (remembered(options, `directory:${candidate}`, () => fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory() === true)) return candidate;
+    if (isDirectory(candidate, options)) return candidate;
     if (path.posix.dirname(current) === current) return undefined;
   }
 }
 
 function isFile(filename: string, options: NodeSpecifierOptions): boolean {
-  return remembered(options, `file:${filename}`, () => fs.statSync(filename, { throwIfNoEntry: false })?.isFile() === true);
+  const { files } = answersOf(options);
+  const cached = files.get(filename);
+  if (cached !== undefined) return cached;
+  const found = fs.statSync(filename, { throwIfNoEntry: false })?.isFile() === true;
+  files.set(filename, found);
+  return found;
 }
 
 /** The spelled path of a project source from `file`: relative, with `./` in front, and the emitted extension. */
 function relativeSpecifier(file: string, target: string, extension: string): string {
-  const relative = path.posix.relative(path.posix.dirname(file), `${stemOf(target)}${extension}`);
+  const relative = path.posix.relative(path.posix.dirname(toPosix(file)), `${stemOf(toPosix(target))}${extension}`);
   return relativeSpecifierOf(relative);
 }
 
@@ -111,7 +139,7 @@ function projectSourceSpecifier(specifier: string, file: string, target: string,
   if (isRelativeSpecifier(specifier)) {
     // './dir/' names the folder, as './dir' does.
     const base = specifier.replace(/\/+$/, '') || specifier;
-    const suffix = suffixFor(path.posix.resolve(path.posix.dirname(file), base), target, extension);
+    const suffix = suffixFor(path.posix.resolve(path.posix.dirname(toPosix(file)), base), toPosix(target), extension);
     return suffix && base.slice(0, base.length - suffix.strip) + suffix.add;
   }
   return matchesPaths(specifier, options.paths) ? relativeSpecifier(file, target, extension) : undefined;
@@ -125,7 +153,7 @@ function packageSpecifier(specifier: string, file: string, options: NodeSpecifie
   const name = packageName(specifier);
   const deep = specifier.slice(name.length).replace(/\/+$/, '');
   if (deep === '') return undefined;
-  const root = packageRoot(path.posix.dirname(file), name, options);
+  const root = packageRoot(path.posix.dirname(toPosix(file)), name, options);
   if (root === undefined) return undefined;
   // readManifest throws for a package.json that is not JSON: the build stops and names the file.
   const manifest = readManifest(`${root}/package.json`);
@@ -142,28 +170,18 @@ function aliasPaths(specifier: string, compilerOptions: ts.CompilerOptions): str
   const { paths } = compilerOptions;
   const base = compilerOptions.baseUrl ?? compilerOptions.pathsBasePath;
   if (!isRecord(paths) || typeof base !== 'string') return [];
+  const posixBase = toPosix(base);
   let best: { readonly star: string; readonly prefix: number; readonly targets: unknown } | undefined;
   for (const [pattern, targets] of Object.entries(paths)) {
+    if (!isSingleStarPattern(pattern)) continue;
     const star = matchStarPattern(pattern, specifier);
     const prefix = pattern.indexOf('*') < 0 ? Infinity : pattern.indexOf('*');
     if (star !== undefined && (!best || prefix > best.prefix)) best = { star, prefix, targets };
   }
   if (!best || !Array.isArray(best.targets)) return [];
   const { star, targets } = best;
-  return targets.map((target) => path.posix.resolve(base, String(target).replace('*', star)));
+  return targets.map((target) => path.posix.resolve(posixBase, toPosix(String(target)).replace('*', star)));
 }
-
-/** Compatible source extensions for each spelled extension, in TypeScript's resolution order. */
-const SPELLED_COMPATIBLE: Readonly<Record<string, readonly string[]>> = {
-  '.mjs': ['.mts', '.mjs'],
-  '.cjs': ['.cts', '.cjs'],
-  '.js': ['.ts', '.tsx', '.js', '.jsx'],
-  '.jsx': ['.tsx', '.jsx'],
-  '.ts': ['.ts'],
-  '.mts': ['.mts'],
-  '.cts': ['.cts'],
-  '.tsx': ['.tsx'],
-};
 
 /** The project source file names that a resolved module path `candidate` can denote, in TypeScript's resolution order. */
 function candidateSourceNames(candidate: string): string[] {
@@ -188,7 +206,7 @@ function canonicalSourcesOf(projectSources: ReadonlySet<string>): Map<string, st
   if (!cached) {
     cached = new Map<string, string>();
     for (const source of projectSources) {
-      if (DECLARATION_EXTENSION.test(source)) continue;
+      if (isDeclarationFilename(source)) continue;
       const real = realPathThroughLinks(source);
       if (real !== undefined && !cached.has(real)) cached.set(real, source);
     }
@@ -211,7 +229,7 @@ export function resolvePathsAliasTarget(
   if (candidates.length === 0) return undefined;
   const candidateLists = candidates.map(candidateSourceNames);
   for (const names of candidateLists) {
-    const lexical = names.find((name) => projectSources.has(name) && !DECLARATION_EXTENSION.test(name));
+    const lexical = names.find((name) => projectSources.has(name) && !isDeclarationFilename(name));
     if (lexical !== undefined) return lexical;
   }
   const canonicalSources = canonicalSourcesOf(projectSources);
@@ -234,8 +252,8 @@ function scriptTarget(specifier: string, file: string, options: NodeSpecifierOpt
   if (!isRelativeSpecifier(specifier)) {
     return resolvePathsAliasTarget(specifier, options.compilerOptions, options.projectSources);
   }
-  const resolved = path.posix.resolve(path.posix.dirname(file), specifier.replace(/\/+$/, '') || specifier);
-  return candidateSourceNames(resolved).find((name) => options.projectSources.has(name) && !DECLARATION_EXTENSION.test(name));
+  const resolved = path.posix.resolve(path.posix.dirname(toPosix(file)), specifier.replace(/\/+$/, '') || specifier);
+  return candidateSourceNames(resolved).find((name) => options.projectSources.has(name) && !isDeclarationFilename(name));
 }
 
 /**

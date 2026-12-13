@@ -8,7 +8,7 @@ import { coreRecordsOf, digest, loadInventory, applyJob, removeLeftoverTemporari
 import type { FileChanges, Inventory, OutputFiles } from './outputs.js';
 import { absoluteRecordPath, golemCode, insideAny, inventoryPaths, JobInputs, hookCode, jobIsCurrent, jobKey, jobStartTime, loadedCode, loadJobRecords, programViewOf, recordPath, sameSetup, saveJobRecords } from './job-cache.js';
 import type { CodePackage, JobRecord } from './job-cache.js';
-import { GolemDiagnosticSeverity, checkedDiagnostics, displayPath, errorMessage, isInsideDirectory, isRecord, stableJson } from './generator-core.js';
+import { GolemDiagnosticSeverity, checkedDiagnostics, displayPath, errorMessage, isInsideDirectory, isRecord, resolveProfile, stableJson } from './generator-core.js';
 import { observedFolders, watchingJobs } from './job-facts.js';
 import { writeEditorSchema } from './editor-schema.js';
 import { recordLoadedFiles } from './load-record.js';
@@ -211,7 +211,7 @@ function validateResult(result: unknown, job: GolemJob, profile: GolemConfig['pr
     try { parsed = JSON.parse(artifact.content); }
     catch (error) { throw new Error(`${job.package} returned a manifest that is not valid JSON: ${displayPath(filename)}: ${errorMessage(error)}`, { cause: error }); }
     const manifest = validateModelManifest(parsed, filename);
-    if (Object.entries(profile).some(([key, value]) => stableJson(Reflect.get(manifest.profile, key)) !== stableJson(value))) {
+    if (stableJson(resolveProfile(manifest.profile)) !== stableJson(resolveProfile(profile))) {
       throw new Error(`${job.package} returned a manifest with a different generation profile. Regenerate with a compatible provider.`);
     }
   }

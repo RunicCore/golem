@@ -1,4 +1,4 @@
-import { displayPath, errorMessage } from './generator-core.js';
+import { displayPath, errorMessage, isRecord } from './generator-core.js';
 
 // Source text, not a regex literal: emit would print a U+2028 escape in a literal as the raw character.
 const LINE_BREAK_SOURCE = '\\r\\n|[\\r\\n\\u2028\\u2029]';
@@ -128,9 +128,9 @@ function locate(lines: readonly (readonly (readonly number[])[])[], line: number
     if (segments[middle][0] <= col) { index = middle; low = middle + 1; } else high = middle - 1;
   }
   const start = segments[index];
-  if (!start) return undefined;
+  if (!start || start.length < 4) return undefined;
   const next = segments[index + 1];
-  const linear = !next || (next[1] === start[1] && next[2] === start[2] && next[3] - start[3] === next[0] - start[0]);
+  const linear = !next || (next.length >= 4 && next[1] === start[1] && next[2] === start[2] && next[3] - start[3] === next[0] - start[0]);
   return [start[1], start[2], start[3] + (linear ? col - start[0] : 0)];
 }
 
@@ -145,7 +145,7 @@ const mappedSegments = (mappings: string): number[][][] => decodeMappings(mappin
  * segment of their line, or on a line the inner map does not cover, are dropped.
  */
 export function composeSourceMaps(outer: SourceMapV3, inner: SourceMapV3): SourceMapV3 {
-  const innerLines = mappedSegments(inner.mappings);
+  const innerLines = decodeMappings(inner.mappings);
   const lines = mappedSegments(outer.mappings).map((line) => {
     const composed: MappingSegment[] = [];
     for (const segment of line) {
@@ -166,11 +166,30 @@ export function composeSourceMaps(outer: SourceMapV3, inner: SourceMapV3): Sourc
 
 /** The map the compiler wrote, read as JSON: a text that is not JSON is named by its file, not left as a bare SyntaxError. */
 function parseEmittedMap(text: string, filename: string): SourceMapV3 {
+  let parsed: unknown;
   try {
-    return JSON.parse(text) as SourceMapV3;
+    parsed = JSON.parse(text);
   } catch (error) {
     throw new Error(`golem build: the source map ${displayPath(filename)} that the compiler wrote is not JSON: ${errorMessage(error)}`, { cause: error });
   }
+  if (!isRecord(parsed) || typeof parsed.mappings !== 'string') {
+    throw new Error(`golem build: the source map ${displayPath(filename)} that the compiler wrote is missing string mappings.`);
+  }
+  const file = typeof parsed.file === 'string' ? parsed.file : undefined;
+  const sources = Array.isArray(parsed.sources) ? parsed.sources.filter((source): source is string => typeof source === 'string') : [];
+  const sourcesContent = Array.isArray(parsed.sourcesContent)
+    ? parsed.sourcesContent.filter((entry): entry is string | null => typeof entry === 'string' || entry === null)
+    : undefined;
+  const names = Array.isArray(parsed.names) ? parsed.names.filter((name): name is string => typeof name === 'string') : [];
+  return {
+    ...parsed,
+    version: 3,
+    ...(file === undefined ? {} : { file }),
+    sources,
+    ...(sourcesContent === undefined ? {} : { sourcesContent }),
+    names,
+    mappings: parsed.mappings,
+  };
 }
 
 /**

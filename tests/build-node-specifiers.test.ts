@@ -11,6 +11,7 @@ import { runBuild } from '#golem/build';
 import { decodeMappings } from '#golem/source-map';
 import { copyFixture, fileFixtureScope, linkProjectPackages, onceShared } from './fixture-project.js';
 import { createModelProject, MINIMAL_GOLEM_YAML, writeModelSources } from './model-project.js';
+import { requireFunction, requireRecord } from './openapi/helpers.js';
 import { build, editTsconfig, TSC } from './support/build-project.js';
 import { createNodeSpecifierProject } from './support/node-specifiers-project.js';
 import { command, workspace } from './support/process.js';
@@ -232,6 +233,27 @@ test('a build accepts "target": "es2026"', async () => {
   assert.equal(await runData(root), 'Item:built:strict:label');
 });
 
+const PLAIN_TEXT_GUARD = 'export const assertPlainText = (value: string): boolean => !value.includes("<");\n';
+const NOTE_MODEL = "import { model, type IModel } from '@exprtlabs/golem/model';\nexport type TNote = IModel<{ title: string }>;\nexport class Note extends model<TNote>() {}\n";
+
+function requireMapMappings(parsed: unknown, label: string): string {
+  const record = requireRecord(parsed, label);
+  assert.equal(typeof record.mappings, 'string', `${label}: mappings must be a string`);
+  return typeof record.mappings === 'string' ? record.mappings : '';
+}
+
+async function assertPlainTextNoteParser(modulePath: string, exportName: 'Note' | 'parseNote'): Promise<void> {
+  const loaded: unknown = await import(pathToFileURL(modulePath).href);
+  const record = requireRecord(loaded, path.basename(modulePath));
+  const noteClass = exportName === 'Note' ? requireFunction(record.Note, 'Note') : undefined;
+  const parse = noteClass === undefined
+    ? requireFunction(record.parseNote, 'parseNote')
+    : requireFunction(Reflect.get(noteClass, 'parse'), 'Note.parse').bind(noteClass);
+  const safe = requireRecord(parse('{"title":"safe"}'), 'parsed Note');
+  assert.equal(safe.title, 'safe');
+  assert.throws(() => parse('{"title":"<bad>"}'));
+}
+
 test('remapped model build rewrites paths-aliased stringGuard (.js and .mts), composes external and inline source maps, and runs in Node ESM', async t => {
   // protects: T-1128 remapped .golem/models rewrites paths aliases and preserves composed source maps
   for (const scenario of [
@@ -250,8 +272,8 @@ test('remapped model build rewrites paths-aliased stringGuard (.js and .mts), co
       },
     });
     writeModelSources(sourceRoot, {
-      [scenario.guardFile]: 'export const assertPlainText = (value: string): boolean => !value.includes("<");\n',
-      'note.model.ts': "import { model, type IModel } from '@exprtlabs/golem/model';\nexport type TNote = IModel<{ title: string }>;\nexport class Note extends model<TNote>() {}\n",
+      [scenario.guardFile]: PLAIN_TEXT_GUARD,
+      'note.model.ts': NOTE_MODEL,
     });
     fs.writeFileSync(path.join(root, 'golem.yaml'), `version: 1\nmodel:\n  stringGuard: ${JSON.stringify(scenario.guardSpec)}\n`);
     assert.equal((await build(root)).exitCode, 0);
@@ -265,26 +287,23 @@ test('remapped model build rewrites paths-aliased stringGuard (.js and .mts), co
     if (scenario.inline) {
       assert.equal(fs.existsSync(mapPath), false, 'inlineSourceMap must not emit external .map');
       const match = /\/\/# sourceMappingURL=data:application\/json;base64,([A-Za-z0-9+/=]+)/.exec(emitted);
-      assert.ok(match, 'inline source map comment present');
-      const map = JSON.parse(Buffer.from(match[1]!, 'base64').toString('utf8')) as { mappings: string };
-      assert.ok(decodeMappings(map.mappings).length > 0);
+      const encoded = match?.[1];
+      assert.ok(encoded !== undefined, 'inline source map comment present');
+      const mappings = requireMapMappings(JSON.parse(Buffer.from(encoded, 'base64').toString('utf8')), 'inline source map');
+      assert.ok(decodeMappings(mappings).length > 0);
     } else {
       assert.ok(fs.existsSync(mapPath), 'external source map emitted');
-      const map = JSON.parse(fs.readFileSync(mapPath, 'utf8')) as { mappings: string };
+      const mappings = requireMapMappings(JSON.parse(fs.readFileSync(mapPath, 'utf8')), 'external source map');
       const original = fs.readFileSync(path.join(root, '.golem/models/models.validators.generated.ts'), 'utf8').split('\n');
       const genLines = emitted.split('\n');
       const genLine = genLines.findIndex(line => line.includes(scenario.expectedImport));
       assert.notEqual(genLine, -1);
-      const segment = decodeMappings(map.mappings)[genLine]?.find(candidate => candidate.length >= 4);
+      const segment = decodeMappings(mappings)[genLine]?.find(candidate => candidate.length >= 4);
       assert.ok(segment, 'composed source map covers rewritten import line');
       assert.equal(segment[2], original.findIndex(line => line.includes('@app/')));
     }
 
-    const { Note } = await import(pathToFileURL(path.join(root, 'build/note.model.js')).href) as {
-      readonly Note: { parse(text: string): { readonly title: string } };
-    };
-    assert.equal(Note.parse('{"title":"safe"}').title, 'safe');
-    assert.throws(() => Note.parse('{"title":"<bad>"}'));
+    await assertPlainTextNoteParser(path.join(root, 'build/note.model.js'), 'Note');
   }
 });
 
@@ -301,8 +320,8 @@ test('rootDir-less project including both src and .golem/models stays in-root wi
     },
   });
   writeModelSources(sourceRoot, {
-    'guard.ts': 'export const assertPlainText = (value: string): boolean => !value.includes("<");\n',
-    'note.model.ts': "import { model, type IModel } from '@exprtlabs/golem/model';\nexport type TNote = IModel<{ title: string }>;\nexport class Note extends model<TNote>() {}\n",
+    'guard.ts': PLAIN_TEXT_GUARD,
+    'note.model.ts': NOTE_MODEL,
   });
   fs.writeFileSync(path.join(root, 'golem.yaml'), 'version: 1\nmodel:\n  stringGuard: "@app/guard.js#assertPlainText"\n');
   assert.equal((await build(root)).exitCode, 0);
@@ -314,11 +333,7 @@ test('rootDir-less project including both src and .golem/models stays in-root wi
   assert.match(emitted, /from ['"]\.\.\/\.\.\/src\/guard\.js['"]/);
   assert.equal(emitted.includes('@app/'), false);
 
-  const { Note } = await import(pathToFileURL(path.join(root, 'build/src/note.model.js')).href) as {
-    readonly Note: { parse(text: string): { readonly title: string } };
-  };
-  assert.equal(Note.parse('{"title":"safe"}').title, 'safe');
-  assert.throws(() => Note.parse('{"title":"<bad>"}'));
+  await assertPlainTextNoteParser(path.join(root, 'build/src/note.model.js'), 'Note');
 });
 
 test('preserveSymlinks with external symlinked folder keeps effectiveRoot containment across remapped and rootDir-less builds', async t => {
@@ -326,10 +341,9 @@ test('preserveSymlinks with external symlinked folder keeps effectiveRoot contai
   const externalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'golem-preserve-symlinks-ext-'));
   t.after(() => fs.rmSync(externalDir, { recursive: true, force: true }));
   writeModelSources(externalDir, {
-    'guard.ts': 'export const assertPlainText = (value: string): boolean => !value.includes("<");\n',
+    'guard.ts': PLAIN_TEXT_GUARD,
     'consumer.ts': "import { parse } from '@exprtlabs/golem/serde';\nimport type { Note } from '../note.model.js';\nexport const parseNote = (text: string): Note => parse<Note>(text);\n",
   });
-  const noteModel = "import { model, type IModel } from '@exprtlabs/golem/model';\nexport type TNote = IModel<{ title: string }>;\nexport class Note extends model<TNote>() {}\n";
 
   // Case 1: explicit rootDir: 'src' (remapped models -> tests RUNM1094 + codecImportSpecifier on symlinked consumer).
   const remapped = createModelProject(t, {
@@ -340,7 +354,7 @@ test('preserveSymlinks with external symlinked folder keeps effectiveRoot contai
     include: ['src/**/*.ts'],
     compilerOptions: { preserveSymlinks: true },
   });
-  writeModelSources(remapped.sourceRoot, { 'note.model.ts': noteModel });
+  writeModelSources(remapped.sourceRoot, { 'note.model.ts': NOTE_MODEL });
   fs.symlinkSync(externalDir, path.join(remapped.sourceRoot, 'shared'), 'dir');
   fs.writeFileSync(path.join(remapped.root, 'golem.yaml'), 'version: 1\nmodel:\n  stringGuard: "./src/shared/guard.ts#assertPlainText"\n');
 
@@ -348,11 +362,7 @@ test('preserveSymlinks with external symlinked folder keeps effectiveRoot contai
   assert.ok(fs.existsSync(path.join(remapped.root, 'build/__golem__/models/models.validators.generated.js')), 'models remapped to build/__golem__/models');
   const remappedConsumer = path.join(remapped.root, 'build/shared/consumer.js');
   assert.match(fs.readFileSync(remappedConsumer, 'utf8'), /import ['"]\.\.\/__golem__\/models\//);
-  const { parseNote: parseRemapped } = await import(pathToFileURL(remappedConsumer).href) as {
-    readonly parseNote: (text: string) => { readonly title: string };
-  };
-  assert.equal(parseRemapped('{"title":"safe"}').title, 'safe');
-  assert.throws(() => parseRemapped('{"title":"<bad>"}'));
+  await assertPlainTextNoteParser(remappedConsumer, 'parseNote');
 
   // Case 2: rootDir-less project with external symlinked dir (tests lexical resolveEffectiveRoots + RUNM1094 without root collapse).
   const noRoot = createModelProject(t, {
@@ -362,17 +372,12 @@ test('preserveSymlinks with external symlinked folder keeps effectiveRoot contai
     include: ['note.model.ts', 'shared/**/*.ts'],
     compilerOptions: { rootDir: undefined, preserveSymlinks: true },
   });
-  writeModelSources(noRoot.root, { 'note.model.ts': noteModel });
+  writeModelSources(noRoot.root, { 'note.model.ts': NOTE_MODEL });
   fs.symlinkSync(externalDir, path.join(noRoot.root, 'shared'), 'dir');
   fs.writeFileSync(path.join(noRoot.root, 'golem.yaml'), 'version: 1\nmodel:\n  stringGuard: "./shared/guard.ts#assertPlainText"\n');
 
   assert.equal((await runBuild({ watch: false, config: path.join(noRoot.root, 'golem.yaml') })).exitCode, 0);
   const inRootValidators = path.join(noRoot.root, 'build/.golem/models/models.validators.generated.js');
   assert.ok(fs.existsSync(inRootValidators), 'in-root models emitted under build/.golem/models');
-  const noRootConsumer = path.join(noRoot.root, 'build/shared/consumer.js');
-  const { parseNote: parseNoRoot } = await import(pathToFileURL(noRootConsumer).href) as {
-    readonly parseNote: (text: string) => { readonly title: string };
-  };
-  assert.equal(parseNoRoot('{"title":"safe"}').title, 'safe');
-  assert.throws(() => parseNoRoot('{"title":"<bad>"}'));
+  await assertPlainTextNoteParser(path.join(noRoot.root, 'build/shared/consumer.js'), 'parseNote');
 });

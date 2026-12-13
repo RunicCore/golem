@@ -238,7 +238,8 @@ export function validateConfigInputs(config: GolemConfig): void {
     for (const root of job.facts.scanRoots ?? []) if (!writtenInside(earlier, root)) existing(root, 'directory', `Job ${job.id}: root`);
     for (const input of job.facts.inputFiles) if (!writtenBefore(earlier, input)) existing(input, 'file', `Job ${job.id}: input file`);
     for (const output of job.facts.outputs) {
-      if (fs.existsSync(output.path) && fs.statSync(output.path).isDirectory() !== (output.kind === 'folder')) throw new Error(`Job ${job.id}: output must be a ${output.kind}: ${displayPath(output.path)}`);
+      const stat = fs.statSync(output.path, { throwIfNoEntry: false });
+      if (stat !== undefined && stat.isDirectory() !== (output.kind === 'folder')) throw new Error(`Job ${job.id}: output must be a ${output.kind}: ${displayPath(output.path)}`);
     }
   }
 }
