@@ -264,8 +264,9 @@ function collectModelOutputFiles(directory: string): string[] {
 }
 
 /** Return `target` relative to `effectiveRoot`, checking lexical containment first so `preserveSymlinks: true` symlinks stay inside `effectiveRoot`. */
-function relativeToEffectiveRoot(effectiveRoot: string, target: string): string | undefined {
+function relativeToEffectiveRoot(effectiveRoot: string, lexicalEffectiveRoot: string, target: string): string | undefined {
   const lexical = path.resolve(target);
+  if (isInsideDirectory(lexicalEffectiveRoot, lexical)) return path.relative(lexicalEffectiveRoot, lexical);
   if (isInsideDirectory(effectiveRoot, lexical)) return path.relative(effectiveRoot, lexical);
   const canonical = canonicalPath(lexical);
   return isInsideDirectory(effectiveRoot, canonical) ? path.relative(effectiveRoot, canonical) : undefined;
@@ -301,20 +302,21 @@ function remapModelFileImports(
   text: string,
   emittedFile: string,
   effectiveRoot: string,
+  lexicalEffectiveRoot: string,
   outDir: string,
   compilerOptions: ts.CompilerOptions,
   projectSourcePaths: ReadonlySet<string>,
 ): { readonly code: string; readonly map: SourceMapV3 } | undefined {
   return rewriteModuleSpecifiers(session, file, text, (specifier) => {
     if (isRelativeSpecifier(specifier)) {
-      const rel = relativeToEffectiveRoot(effectiveRoot, path.resolve(path.dirname(file), specifier));
+      const rel = relativeToEffectiveRoot(effectiveRoot, lexicalEffectiveRoot, path.resolve(path.dirname(file), specifier));
       if (rel === undefined) return undefined;
       const emittedTarget = path.join(outDir, rel);
       return relativeSpecifierOf(posix(path.relative(path.dirname(emittedFile), emittedTarget)));
     }
     const resolved = resolvePathsAliasTarget(specifier, compilerOptions, projectSourcePaths);
     if (resolved === undefined) return undefined;
-    const rel = relativeToEffectiveRoot(effectiveRoot, resolved);
+    const rel = relativeToEffectiveRoot(effectiveRoot, lexicalEffectiveRoot, resolved);
     if (rel === undefined) return undefined;
     const ext = outputExtension(resolved, compilerOptions);
     if (ext === undefined) return undefined;
@@ -382,6 +384,7 @@ function emitRemappedModelOutput(
   session: ts.ProgramSession,
   modelOutput: string,
   effectiveRoot: string,
+  lexicalEffectiveRoot: string,
   outDir: string,
   compilerOptions: ts.CompilerOptions,
   projectSourcePaths: ReadonlySet<string>,
@@ -403,7 +406,7 @@ function emitRemappedModelOutput(
     const rel = path.relative(modelOutput, canonicalPath(sourceFile));
     const emittedJs = path.join(destDir, rel.replace(/\.ts$/, '.js').replace(/\.mts$/, '.mjs').replace(/\.cts$/, '.cjs'));
     const raw = fs.readFileSync(sourceFile, 'utf8');
-    const rewritten = remapModelFileImports(session, sourceFile, raw, emittedJs, effectiveRoot, outDir, compilerOptions, projectSourcePaths);
+    const rewritten = remapModelFileImports(session, sourceFile, raw, emittedJs, effectiveRoot, lexicalEffectiveRoot, outDir, compilerOptions, projectSourcePaths);
     const transpileOptions: ts.CompilerOptions = {
       ...baseTranspileOptions,
       module: remappedModuleKind(sourceFile, compilerOptions, packageType),
@@ -744,13 +747,18 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
   const writesDeclarations = project.declaration && !project.noEmit;
   let declarations = writesDeclarations ? program.emitToMemory('declarations') : undefined;
   const sources = projectSources(program);
+  const parsedRootSet = new Set(parsed.fileNames.map((file) => path.resolve(file)));
   const boundary = golemConfig.contracts.ModelBoundary;
   const lexicalModelOutput = boundary?.output ? path.resolve(boundary.output) : undefined;
   const modelOutput = lexicalModelOutput === undefined ? undefined : canonicalPath(lexicalModelOutput);
   const isInModelOutput = (filename: string): boolean => (lexicalModelOutput !== undefined && isInsideDirectory(lexicalModelOutput, path.resolve(filename)))
     || (modelOutput !== undefined && isInsideDirectory(modelOutput, canonicalPath(filename)));
   const userSources = modelOutput === undefined ? sources : sources.filter((source) => !isInModelOutput(source.fileName));
-  const effectiveRoot = effectiveRootDir(project, userSources);
+  const rootSources = modelOutput === undefined
+    ? sources
+    : sources.filter((source) => !isInModelOutput(source.fileName) || parsedRootSet.has(path.resolve(source.fileName)));
+  const effectiveRoot = effectiveRootDir(project, rootSources);
+  const lexicalEffectiveRoot = project.rootDir !== undefined ? path.resolve(project.root, project.rootDir) : effectiveRoot;
   const guardSpecifier = boundary?.stringGuardSpecifier;
   if (boundary !== undefined && guardSpecifier !== undefined && isRelativeSpecifier(guardSpecifier)) {
     const canonicalResolved = resolveRelativeStringGuard(session, boundary.directory, guardSpecifier, program.getCompilerOptions());
@@ -810,10 +818,10 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
     : undefined;
   const inRootModelFiles = inRootModelDir === undefined ? [] : collectModelOutputFiles(inRootModelDir);
   for (const file of inRootModelFiles) observe(file);
-  const existingRootNames = new Set(parsed.fileNames.map((file) => path.resolve(file)));
+  const baseRootNames = remapModels ? parsed.fileNames.filter((file) => !isInModelOutput(file)) : parsed.fileNames;
   const emitRootNames = inRootModelFiles.length === 0
-    ? parsed.fileNames
-    : [...parsed.fileNames, ...inRootModelFiles.filter((file) => !existingRootNames.has(path.resolve(file)))];
+    ? baseRootNames
+    : [...baseRootNames, ...inRootModelFiles.filter((file) => !parsedRootSet.has(path.resolve(file)))];
   const hasMissingInRootModel = inRootModelFiles.some(
     (file) => program.getSourceFile(file) === undefined && program.getSourceFile(posix(file)) === undefined,
   );
@@ -915,7 +923,7 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
     } else files.set(file, text);
   }
   const remapped = remapModels
-    ? emitRemappedModelOutput(session, modelOutput, effectiveRoot, project.outDir, program.getCompilerOptions(), new Set(userSources.map((source) => source.fileName)), inline)
+    ? emitRemappedModelOutput(session, modelOutput, effectiveRoot, lexicalEffectiveRoot, project.outDir, program.getCompilerOptions(), new Set(userSources.map((source) => source.fileName)), inline)
     : undefined;
   if (remapped) {
     for (const [file, text] of remapped.files) files.set(file, text);

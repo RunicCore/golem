@@ -153,15 +153,48 @@ function aliasPaths(specifier: string, compilerOptions: ts.CompilerOptions): str
   return targets.map((target) => path.posix.resolve(base, String(target).replace('*', star)));
 }
 
+/** Compatible source extensions for each spelled extension, in TypeScript's resolution order. */
+const SPELLED_COMPATIBLE: Readonly<Record<string, readonly string[]>> = {
+  '.mjs': ['.mts', '.mjs'],
+  '.cjs': ['.cts', '.cjs'],
+  '.js': ['.ts', '.tsx', '.js', '.jsx'],
+  '.jsx': ['.tsx', '.jsx'],
+  '.ts': ['.ts'],
+  '.mts': ['.mts'],
+  '.cts': ['.cts'],
+  '.tsx': ['.tsx'],
+};
+
 /** The project source file names that a resolved module path `candidate` can denote, in TypeScript's resolution order. */
 function candidateSourceNames(candidate: string): string[] {
   const spelled = extensionOf(candidate, SPELLED_EXTENSIONS);
-  const stems = spelled ? [candidate.slice(0, candidate.length - spelled.length), candidate] : [candidate];
+  if (spelled !== undefined) {
+    const stem = candidate.slice(0, candidate.length - spelled.length);
+    const compatible = SPELLED_COMPATIBLE[spelled] ?? [spelled];
+    return compatible.map((extension) => `${stem}${extension}`);
+  }
   return [
     candidate,
-    ...stems.flatMap((stem) => PROJECT_EXTENSIONS.map((extension) => `${stem}${extension}`)),
+    ...PROJECT_EXTENSIONS.map((extension) => `${candidate}${extension}`),
     ...PROJECT_EXTENSIONS.map((extension) => `${candidate}/index${extension}`),
   ];
+}
+
+/** Cached canonical-path index per `projectSources` set so `realPathThroughLinks` is computed at most once per build. */
+const canonicalSourcesCache = new WeakMap<ReadonlySet<string>, Map<string, string>>();
+
+function canonicalSourcesOf(projectSources: ReadonlySet<string>): Map<string, string> {
+  let cached = canonicalSourcesCache.get(projectSources);
+  if (!cached) {
+    cached = new Map<string, string>();
+    for (const source of projectSources) {
+      if (DECLARATION_EXTENSION.test(source)) continue;
+      const real = realPathThroughLinks(source);
+      if (real !== undefined && !cached.has(real)) cached.set(real, source);
+    }
+    canonicalSourcesCache.set(projectSources, cached);
+  }
+  return cached;
 }
 
 /**
@@ -181,12 +214,7 @@ export function resolvePathsAliasTarget(
     const lexical = names.find((name) => projectSources.has(name) && !DECLARATION_EXTENSION.test(name));
     if (lexical !== undefined) return lexical;
   }
-  const canonicalSources = new Map<string, string>();
-  for (const source of projectSources) {
-    if (DECLARATION_EXTENSION.test(source)) continue;
-    const real = realPathThroughLinks(source);
-    if (real !== undefined && !canonicalSources.has(real)) canonicalSources.set(real, source);
-  }
+  const canonicalSources = canonicalSourcesOf(projectSources);
   for (const names of candidateLists) {
     for (const name of names) {
       const real = realPathThroughLinks(name);

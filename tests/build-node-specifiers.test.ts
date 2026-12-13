@@ -285,3 +285,36 @@ test('remapped model build rewrites paths-aliased stringGuard (.js and .mts), co
     assert.throws(() => Note.parse('{"title":"<bad>"}'));
   }
 });
+
+test('rootDir-less project including both src and .golem/models stays in-root without remapModels divergence and runs in Node ESM', async t => {
+  // protects: T-1128 C-1 effectiveRootDir keeps parsed .golem/models roots aligned with emitProgram commonSourceDirectory
+  const { root, sourceRoot } = createModelProject(t, {
+    prefix: 'golem-no-rootdir-inroot-models-',
+    outDir: 'build',
+    linkTypescript: true,
+    include: ['src/**/*.ts', '.golem/models/**/*.ts'],
+    compilerOptions: {
+      rootDir: undefined,
+      paths: { '@app/*': ['./src/*'] },
+    },
+  });
+  writeModelSources(sourceRoot, {
+    'guard.ts': 'export const assertPlainText = (value: string): boolean => !value.includes("<");\n',
+    'note.model.ts': "import { model, type IModel } from '@exprtlabs/golem/model';\nexport type TNote = IModel<{ title: string }>;\nexport class Note extends model<TNote>() {}\n",
+  });
+  fs.writeFileSync(path.join(root, 'golem.yaml'), 'version: 1\nmodel:\n  stringGuard: "@app/guard.js#assertPlainText"\n');
+  assert.equal((await build(root)).exitCode, 0);
+
+  const validatorsJs = path.join(root, 'build/.golem/models/models.validators.generated.js');
+  assert.ok(fs.existsSync(validatorsJs), 'emitted in-root under build/.golem/models');
+  assert.equal(fs.existsSync(path.join(root, 'build/__golem__')), false, 'must not remap to build/__golem__');
+  const emitted = fs.readFileSync(validatorsJs, 'utf8');
+  assert.match(emitted, /from ['"]\.\.\/\.\.\/src\/guard\.js['"]/);
+  assert.equal(emitted.includes('@app/'), false);
+
+  const { Note } = await import(pathToFileURL(path.join(root, 'build/src/note.model.js')).href) as {
+    readonly Note: { parse(text: string): { readonly title: string } };
+  };
+  assert.equal(Note.parse('{"title":"safe"}').title, 'safe');
+  assert.throws(() => Note.parse('{"title":"<bad>"}'));
+});

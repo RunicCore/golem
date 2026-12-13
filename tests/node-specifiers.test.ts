@@ -218,6 +218,8 @@ test('resolvePathsAliasTarget resolves .mts, .cts, spelled .js suffixes, exclude
   };
   const projectSources = new Set([
     `${posixRoot}/src/guard.ts`,
+    `${posixRoot}/src/dual.ts`,
+    `${posixRoot}/src/dual.mts`,
     `${posixRoot}/src/esm.mts`,
     `${posixRoot}/src/cjs.cts`,
     `${posixRoot}/src/types.d.ts`,
@@ -227,6 +229,9 @@ test('resolvePathsAliasTarget resolves .mts, .cts, spelled .js suffixes, exclude
   ]);
 
   assert.equal(resolvePathsAliasTarget('@app/guard.js', compilerOptions, projectSources), `${posixRoot}/src/guard.ts`);
+  assert.equal(resolvePathsAliasTarget('@app/guard.mjs', compilerOptions, projectSources), undefined);
+  assert.equal(resolvePathsAliasTarget('@app/guard.cjs', compilerOptions, projectSources), undefined);
+  assert.equal(resolvePathsAliasTarget('@app/dual.mjs', compilerOptions, projectSources), `${posixRoot}/src/dual.mts`);
   assert.equal(resolvePathsAliasTarget('@app/esm', compilerOptions, projectSources), `${posixRoot}/src/esm.mts`);
   assert.equal(resolvePathsAliasTarget('@app/esm.mjs', compilerOptions, projectSources), `${posixRoot}/src/esm.mts`);
   assert.equal(resolvePathsAliasTarget('@app/cjs', compilerOptions, projectSources), `${posixRoot}/src/cjs.cts`);
