@@ -225,6 +225,7 @@ test('resolvePathsAliasTarget resolves .mts, .cts, spelled .js suffixes, exclude
     `${posixRoot}/src/types.d.ts`,
     `${posixRoot}/src/types-m.d.mts`,
     `${posixRoot}/src/types-c.d.cts`,
+    `${posixRoot}/src/styles.d.css.ts`,
     `${posixRoot}/src/linked/guard.ts`,
   ]);
 
@@ -239,5 +240,6 @@ test('resolvePathsAliasTarget resolves .mts, .cts, spelled .js suffixes, exclude
   assert.equal(resolvePathsAliasTarget('@app/types', compilerOptions, projectSources), undefined);
   assert.equal(resolvePathsAliasTarget('@app/types-m', compilerOptions, projectSources), undefined);
   assert.equal(resolvePathsAliasTarget('@app/types-c', compilerOptions, projectSources), undefined);
+  assert.equal(resolvePathsAliasTarget('@app/styles.d.css', compilerOptions, projectSources), undefined);
   assert.equal(resolvePathsAliasTarget('@app/linked/guard.js', compilerOptions, projectSources), `${posixRoot}/src/linked/guard.ts`);
 });

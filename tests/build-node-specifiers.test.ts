@@ -3,9 +3,11 @@
 // tests/node-specifiers.test.ts; this file proves the build applies it, in the emitted code and in its source maps.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { runBuild } from '#golem/build';
 import { decodeMappings } from '#golem/source-map';
 import { copyFixture, fileFixtureScope, linkProjectPackages, onceShared } from './fixture-project.js';
 import { createModelProject, MINIMAL_GOLEM_YAML, writeModelSources } from './model-project.js';
@@ -317,4 +319,60 @@ test('rootDir-less project including both src and .golem/models stays in-root wi
   };
   assert.equal(Note.parse('{"title":"safe"}').title, 'safe');
   assert.throws(() => Note.parse('{"title":"<bad>"}'));
+});
+
+test('preserveSymlinks with external symlinked folder keeps effectiveRoot containment across remapped and rootDir-less builds', async t => {
+  // protects: T-1129 preserveSymlinks effectiveRoot keeps symlinked sources contained for RUNM1094, remapModels, and codecImportSpecifier
+  const externalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'golem-preserve-symlinks-ext-'));
+  t.after(() => fs.rmSync(externalDir, { recursive: true, force: true }));
+  writeModelSources(externalDir, {
+    'guard.ts': 'export const assertPlainText = (value: string): boolean => !value.includes("<");\n',
+    'consumer.ts': "import { parse } from '@exprtlabs/golem/serde';\nimport type { Note } from '../note.model.js';\nexport const parseNote = (text: string): Note => parse<Note>(text);\n",
+  });
+  const noteModel = "import { model, type IModel } from '@exprtlabs/golem/model';\nexport type TNote = IModel<{ title: string }>;\nexport class Note extends model<TNote>() {}\n";
+
+  // Case 1: explicit rootDir: 'src' (remapped models -> tests RUNM1094 + codecImportSpecifier on symlinked consumer).
+  const remapped = createModelProject(t, {
+    prefix: 'golem-preserve-symlinks-remapped-',
+    rootDir: 'src',
+    outDir: 'build',
+    linkTypescript: true,
+    include: ['src/**/*.ts'],
+    compilerOptions: { preserveSymlinks: true },
+  });
+  writeModelSources(remapped.sourceRoot, { 'note.model.ts': noteModel });
+  fs.symlinkSync(externalDir, path.join(remapped.sourceRoot, 'shared'), 'dir');
+  fs.writeFileSync(path.join(remapped.root, 'golem.yaml'), 'version: 1\nmodel:\n  stringGuard: "./src/shared/guard.ts#assertPlainText"\n');
+
+  assert.equal((await runBuild({ watch: false, config: path.join(remapped.root, 'golem.yaml') })).exitCode, 0);
+  assert.ok(fs.existsSync(path.join(remapped.root, 'build/__golem__/models/models.validators.generated.js')), 'models remapped to build/__golem__/models');
+  const remappedConsumer = path.join(remapped.root, 'build/shared/consumer.js');
+  assert.match(fs.readFileSync(remappedConsumer, 'utf8'), /import ['"]\.\.\/__golem__\/models\//);
+  const { parseNote: parseRemapped } = await import(pathToFileURL(remappedConsumer).href) as {
+    readonly parseNote: (text: string) => { readonly title: string };
+  };
+  assert.equal(parseRemapped('{"title":"safe"}').title, 'safe');
+  assert.throws(() => parseRemapped('{"title":"<bad>"}'));
+
+  // Case 2: rootDir-less project with external symlinked dir (tests lexical resolveEffectiveRoots + RUNM1094 without root collapse).
+  const noRoot = createModelProject(t, {
+    prefix: 'golem-preserve-symlinks-no-rootdir-',
+    outDir: 'build',
+    linkTypescript: true,
+    include: ['note.model.ts', 'shared/**/*.ts'],
+    compilerOptions: { rootDir: undefined, preserveSymlinks: true },
+  });
+  writeModelSources(noRoot.root, { 'note.model.ts': noteModel });
+  fs.symlinkSync(externalDir, path.join(noRoot.root, 'shared'), 'dir');
+  fs.writeFileSync(path.join(noRoot.root, 'golem.yaml'), 'version: 1\nmodel:\n  stringGuard: "./shared/guard.ts#assertPlainText"\n');
+
+  assert.equal((await runBuild({ watch: false, config: path.join(noRoot.root, 'golem.yaml') })).exitCode, 0);
+  const inRootValidators = path.join(noRoot.root, 'build/.golem/models/models.validators.generated.js');
+  assert.ok(fs.existsSync(inRootValidators), 'in-root models emitted under build/.golem/models');
+  const noRootConsumer = path.join(noRoot.root, 'build/shared/consumer.js');
+  const { parseNote: parseNoRoot } = await import(pathToFileURL(noRootConsumer).href) as {
+    readonly parseNote: (text: string) => { readonly title: string };
+  };
+  assert.equal(parseNoRoot('{"title":"safe"}').title, 'safe');
+  assert.throws(() => parseNoRoot('{"title":"<bad>"}'));
 });

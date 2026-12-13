@@ -30,7 +30,7 @@ const JSX_EXTENSIONS = ['.tsx', '.jsx'];
 const PROJECT_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'];
 /** The extensions that a specifier may spell for a file whose output extension differs. */
 const SPELLED_EXTENSIONS = ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx'];
-const DECLARATION_EXTENSION = /\.d\.[cm]?ts$/;
+const DECLARATION_EXTENSION = /\.d\.(?:[^./\\]+\.)?[cm]?ts$/;
 // JsxEmit.Preserve: the seam does not export JsxEmit. TypeScript 6 and 7 number it the same.
 const JSX_PRESERVE = 1;
 

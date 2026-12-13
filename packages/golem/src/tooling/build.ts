@@ -195,11 +195,22 @@ function readProject(configFile: string, parsed: { readonly options: ts.Compiler
   };
 }
 
+interface EffectiveRoots {
+  readonly canonical: string;
+  readonly lexical: string;
+}
+
 /** The directory relative to which `outDir` mirrors project sources: explicit `rootDir`, else the common directory of non-declaration sources. */
-function effectiveRootDir(project: Project, sources: readonly ts.SourceFile[]): string {
-  if (project.rootDir !== undefined) return canonicalPath(path.resolve(project.root, project.rootDir));
-  const nonDecl = sources.filter((source) => !source.isDeclarationFile).map((source) => canonicalPath(source.fileName));
-  return nonDecl.length > 0 ? canonicalPath(commonDirectory(nonDecl)) : canonicalPath(project.root);
+function resolveEffectiveRoots(project: Project, sources: readonly ts.SourceFile[], preserveSymlinks: boolean): EffectiveRoots {
+  if (project.rootDir !== undefined) {
+    const lexical = path.resolve(project.root, project.rootDir);
+    return { canonical: canonicalPath(lexical), lexical };
+  }
+  const nonDecl = sources.filter((source) => !source.isDeclarationFile);
+  const lexical = nonDecl.length > 0 ? commonDirectory(nonDecl.map((source) => path.resolve(source.fileName))) : path.resolve(project.root);
+  if (preserveSymlinks) return { canonical: canonicalPath(lexical), lexical };
+  const canonical = nonDecl.length > 0 ? canonicalPath(commonDirectory(nonDecl.map((source) => canonicalPath(source.fileName)))) : canonicalPath(project.root);
+  return { canonical, lexical };
 }
 
 /** Resolve a relative `model.stringGuard` specifier from `boundaryDirectory` via the TS resolver, falling back to `.ts`/`.mts`/`.cts` path checks. */
@@ -757,14 +768,16 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
   const rootSources = modelOutput === undefined
     ? sources
     : sources.filter((source) => !isInModelOutput(source.fileName) || parsedRootSet.has(path.resolve(source.fileName)));
-  const effectiveRoot = effectiveRootDir(project, rootSources);
-  const lexicalEffectiveRoot = project.rootDir !== undefined ? path.resolve(project.root, project.rootDir) : effectiveRoot;
+  const preserveSymlinks = program.getCompilerOptions().preserveSymlinks === true;
+  const { canonical: effectiveRoot, lexical: lexicalEffectiveRoot } = resolveEffectiveRoots(project, rootSources, preserveSymlinks);
   const guardSpecifier = boundary?.stringGuardSpecifier;
   if (boundary !== undefined && guardSpecifier !== undefined && isRelativeSpecifier(guardSpecifier)) {
     const canonicalResolved = resolveRelativeStringGuard(session, boundary.directory, guardSpecifier, program.getCompilerOptions());
-    const emittedSource = canonicalResolved !== undefined
-      && isInsideDirectory(effectiveRoot, canonicalResolved)
-      && userSources.some((source) => !source.isDeclarationFile && canonicalPath(source.fileName) === canonicalResolved);
+    const emittedSource = canonicalResolved !== undefined && userSources.some(
+      (source) => !source.isDeclarationFile
+        && canonicalPath(source.fileName) === canonicalResolved
+        && relativeToEffectiveRoot(effectiveRoot, lexicalEffectiveRoot, source.fileName) !== undefined,
+    );
     if (!emittedSource) {
       throw new Error(
         `RUNM1094: relative model.stringGuard (${JSON.stringify(guardSpecifier)}) must resolve to an emitted non-declaration TypeScript source inside ${displayPath(effectiveRoot)} so compiled validators can import it at runtime.`,
@@ -772,8 +785,8 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
     }
   }
   const remapModels = modelOutput !== undefined
-    && !isInsideDirectory(effectiveRoot, modelOutput)
-    && !(lexicalModelOutput !== undefined && isInsideDirectory(effectiveRoot, lexicalModelOutput));
+    && lexicalModelOutput !== undefined
+    && relativeToEffectiveRoot(effectiveRoot, lexicalEffectiveRoot, lexicalModelOutput) === undefined;
   const rawDiagnostics = ts.getTscDiagnostics(program, declarations?.diagnostics);
   const diagnostics = remapModels
     ? rawDiagnostics.filter((diagnostic) => !(diagnostic.code === 6059 && (diagnostic.text ?? '').includes(modelOutput)))
@@ -813,35 +826,11 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
   const stopped = checkFailed && project.noEmitOnError;
   const checkCode = !checkFailed ? 0 : declarations !== undefined && !stopped && !declarations.emitSkipped ? 2 : 1;
   if (stopped) return checkCode;
-  const inRootModelDir = modelOutput !== undefined && !remapModels
-    ? (isInsideDirectory(effectiveRoot, modelOutput) ? modelOutput : lexicalModelOutput)
-    : undefined;
-  const inRootModelFiles = inRootModelDir === undefined ? [] : collectModelOutputFiles(inRootModelDir);
-  for (const file of inRootModelFiles) observe(file);
+  let emittedSources: readonly ts.SourceFile[] = remapModels ? userSources : sources;
   const baseRootNames = remapModels ? parsed.fileNames.filter((file) => !isInModelOutput(file)) : parsed.fileNames;
-  const emitRootNames = inRootModelFiles.length === 0
-    ? baseRootNames
-    : [...baseRootNames, ...inRootModelFiles.filter((file) => !parsedRootSet.has(path.resolve(file)))];
-  const hasMissingInRootModel = inRootModelFiles.some(
-    (file) => program.getSourceFile(file) === undefined && program.getSourceFile(posix(file)) === undefined,
-  );
-  using specifierProgram = hasMissingInRootModel
-    ? session.openProgram({ root, sources: emitRootNames, configFile, flags: run.tscArguments, onInput: observe })
-    : undefined;
-  const activeProgram = specifierProgram ?? program;
-  let emittedSources: readonly ts.SourceFile[] = sources;
-  if (inRootModelFiles.length > 0) {
-    const byFile = new Map<string, ts.SourceFile>();
-    for (const source of projectSources(activeProgram)) byFile.set(source.fileName, source);
-    for (const file of inRootModelFiles) {
-      const source = activeProgram.getSourceFile(file) ?? activeProgram.getSourceFile(posix(file));
-      if (source !== undefined && !source.isDeclarationFile) byFile.set(source.fileName, source);
-    }
-    emittedSources = [...byFile.values()];
-  }
   for (const source of emittedSources) observe(source.fileName);
   // Nothing is written until the emit has succeeded: a failed build leaves the outputs of the build before as they were.
-  const written = declarations === undefined ? new Map<string, string>() : rewriteDeclarations(session, project, emittedSources, emitRootNames, run.tscArguments, declarations);
+  const written = declarations === undefined ? new Map<string, string>() : rewriteDeclarations(session, project, emittedSources, baseRootNames, run.tscArguments, declarations);
   if (!project.emitsJavaScript) {
     assertContained(project, configFile, new Map(), written);
     for (const [file, text] of written) writeOutput(file, text);
@@ -855,7 +844,9 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
     ? (fromFile: string, moduleFile: string): string | undefined => {
       const canonicalModule = canonicalPath(moduleFile);
       if (!isInsideDirectory(modelOutput, canonicalModule)) return undefined;
-      const emittedFrom = path.join(project.outDir, path.relative(effectiveRoot, canonicalPath(fromFile)));
+      const relFrom = relativeToEffectiveRoot(effectiveRoot, lexicalEffectiveRoot, fromFile);
+      if (relFrom === undefined) return undefined;
+      const emittedFrom = path.join(project.outDir, relFrom);
       const emittedTarget = path.join(remappedModelsDir, path.relative(modelOutput, canonicalModule))
         .replace(/\.ts$/, '.js').replace(/\.mts$/, '.mjs').replace(/\.cts$/, '.cjs');
       return relativeSpecifierOf(posix(path.relative(path.dirname(emittedFrom), emittedTarget)));
@@ -867,6 +858,33 @@ async function buildOnce(requestSession: () => ts.ProgramSession, run: BuildRun,
   if (errors.length > 0) throw scanFailure(root, errors);
   for (const warning of scanned.diagnostics) {
     if (warning.severity === GolemDiagnosticSeverity.Warning) process.stderr.write(`${warning.code} (${warning.file === undefined ? '' : displayPath(path.resolve(root, warning.file))}:${warning.line}:${warning.column}): ${warning.message}\n`);
+  }
+  const inRootModelDir = modelOutput !== undefined && !remapModels
+    ? (lexicalModelOutput !== undefined && isInsideDirectory(lexicalEffectiveRoot, lexicalModelOutput)
+      ? lexicalModelOutput
+      : isInsideDirectory(effectiveRoot, modelOutput) ? modelOutput : lexicalModelOutput)
+    : undefined;
+  const inRootModelFiles = inRootModelDir === undefined ? [] : collectModelOutputFiles(inRootModelDir);
+  for (const file of inRootModelFiles) observe(file);
+  const emitRootNames = inRootModelFiles.length === 0
+    ? baseRootNames
+    : [...baseRootNames, ...inRootModelFiles.filter((file) => !parsedRootSet.has(path.resolve(file)))];
+  const hasMissingInRootModel = inRootModelFiles.some(
+    (file) => program.getSourceFile(file) === undefined && program.getSourceFile(posix(file)) === undefined,
+  );
+  using specifierProgram = hasMissingInRootModel
+    ? session.openProgram({ root, sources: emitRootNames, configFile, flags: run.tscArguments, onInput: observe })
+    : undefined;
+  const activeProgram = specifierProgram ?? program;
+  if (inRootModelFiles.length > 0) {
+    const byFile = new Map<string, ts.SourceFile>();
+    for (const source of projectSources(activeProgram)) byFile.set(source.fileName, source);
+    for (const file of inRootModelFiles) {
+      const source = activeProgram.getSourceFile(file) ?? activeProgram.getSourceFile(posix(file));
+      if (source !== undefined && !source.isDeclarationFile) byFile.set(source.fileName, source);
+    }
+    emittedSources = [...byFile.values()];
+    for (const source of emittedSources) observe(source.fileName);
   }
 
   // The emit program reads the original paths, with the rewritten text served over the sources that have a call to rewrite or a specifier to change.
