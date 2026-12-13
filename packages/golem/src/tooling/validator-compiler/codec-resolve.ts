@@ -370,12 +370,12 @@ function collectSynthesizedGuardRefs(
     for (const item of value) collectSynthesizedGuardRefs(item, out, seen);
     return;
   }
-  const record = value as Record<string, unknown>;
-  if (typeof record.$ref === 'string') {
-    const parsed = parseSynthesizedGuardRef(record.$ref);
+  if (!isRecord(value)) return;
+  if (typeof value.$ref === 'string') {
+    const parsed = parseSynthesizedGuardRef(value.$ref);
     if (parsed !== undefined) out.push(parsed);
   }
-  for (const child of Object.values(record)) collectSynthesizedGuardRefs(child, out, seen);
+  for (const child of Object.values(value)) collectSynthesizedGuardRefs(child, out, seen);
 }
 
 /**

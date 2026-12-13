@@ -28,13 +28,27 @@ function parseManifest(filename: string): Record<string, unknown> {
 }
 
 export function readManifest(filename: string): { readonly name?: string; readonly exports?: unknown } | undefined {
-  const key = canonicalPath(filename);
-  const stat = fs.statSync(filename, { throwIfNoEntry: false });
+  let stat: fs.Stats | undefined;
+  try {
+    stat = fs.statSync(filename, { throwIfNoEntry: false });
+  } catch (error) {
+    const code = isRecord(error) && typeof error.code === 'string' ? error.code : undefined;
+    if (code === 'ELOOP' || code === 'ENOTDIR') {
+      manifests.delete(canonicalFilename(filename));
+      return undefined;
+    }
+    throw error;
+  }
   if (stat === undefined) {
-    manifests.delete(key);
     manifests.delete(canonicalFilename(filename));
+    try {
+      manifests.delete(canonicalPath(filename));
+    } catch {
+      // Ignore symlink-loop / non-directory errors when evicting a missing manifest.
+    }
     return undefined;
   }
+  const key = canonicalPath(filename);
   const cached = manifests.get(key);
   if (cached !== undefined && cached.ino === stat.ino && cached.ctimeMs === stat.ctimeMs && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
     return cached;
