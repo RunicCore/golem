@@ -783,3 +783,86 @@ export class ServiceB {}
   const descAPos = code.indexOf('__golem_describeClass(ServiceA,');
   assert.ok(classBPos >= 0 && descAPos > classBPos, `describeClass(ServiceA) must be emitted after class ServiceB:\n${code}`);
 });
+
+test('same-named interfaces in distinct namespaces emit distinct qualified TypeId keys', (t) => {
+  const root = diProject(t, {
+    'namespaces.ts': `import { Injectable, bind } from '@hyperts/di';
+
+export namespace First {
+  export interface IService { run(): string; }
+}
+
+export namespace Second {
+  export namespace Inner {
+    export interface IService { run(): number; }
+  }
+}
+
+@Injectable()
+export class FirstImpl implements First.IService {
+  run(): string { return 'first'; }
+}
+
+@Injectable()
+export class SecondImpl implements Second.Inner.IService {
+  run(): number { return 2; }
+}
+
+export const bindFirst = bind<First.IService>(FirstImpl);
+export const bindSecond = bind<Second.Inner.IService>(SecondImpl);
+
+@Injectable()
+export class Consumer {
+  constructor(readonly a: First.IService, readonly b: Second.Inner.IService) {}
+}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'namespaces.ts');
+  assert.ok(code.includes('__golem_typeIdFor("src/namespaces.ts:First.IService")'), code);
+  assert.ok(code.includes('__golem_typeIdFor("src/namespaces.ts:Second.Inner.IService")'), code);
+  assert.ok(!code.includes('__golem_typeIdFor("src/namespaces.ts:IService")'), code);
+});
+
+test('forward-referenced sibling classes inside function blocks and namespaces emit describeClass after the referenced class and before return', (t) => {
+  const root = diProject(t, {
+    'scoped-forward.ts': `import { Injectable } from '@hyperts/di';
+
+export function buildScoped() {
+  @Injectable()
+  class ScopedA {
+    constructor(readonly b: ScopedB) {}
+  }
+
+  @Injectable()
+  class ScopedB {}
+
+  return ScopedA;
+}
+
+export namespace Ns {
+  @Injectable()
+  export class NsA {
+    constructor(readonly b: NsB) {}
+  }
+
+  @Injectable()
+  export class NsB {}
+}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'scoped-forward.ts');
+  const scopedBPos = code.indexOf('class ScopedB {}');
+  const descScopedAPos = code.indexOf('__golem_describeClass(ScopedA,');
+  const returnPos = code.indexOf('return ScopedA;');
+  assert.ok(scopedBPos >= 0 && descScopedAPos > scopedBPos && descScopedAPos < returnPos, code);
+
+  const nsBPos = code.indexOf('export class NsB {}');
+  const descNsAPos = code.indexOf('__golem_describeClass(NsA,');
+  assert.ok(nsBPos >= 0 && descNsAPos > nsBPos, code);
+});

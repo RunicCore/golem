@@ -134,15 +134,24 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
   const diagnostics: GolemDiagnostic[] = [];
   const promoter = new ImportTypePromoter(scope);
 
-  // Map top-level non-declare class declarations to their statement index so mutually referencing
-  // adjacent classes initialize before describeClass without crossing executable bootstrap statements.
-  const topLevelClassStmtIndex = new Map<string, number>();
-  file.statements.forEach((statement, index) => {
-    if (ts.isClassDeclaration(statement) && !hasDeclareModifier(ts, statement) && statement.name !== undefined) {
-      topLevelClassStmtIndex.set(statement.name.text, index);
-    }
-  });
-  const topLevelInsertionsByIndex = new Map<number, string[]>();
+  // Map non-declare class declarations per enclosing statement container (SourceFile, Block, or ModuleBlock)
+  // so forward-referenced sibling classes initialize before describeClass without crossing later executable statements.
+  type StatementContainer = ts.SourceFile | ts.Block | ts.ModuleBlock;
+  const containerClassIndices = new Map<StatementContainer, Map<string, number>>();
+  const containerInsertions = new Map<StatementContainer, Map<number, string[]>>();
+
+  const classIndicesFor = (container: StatementContainer): Map<string, number> => {
+    const existing = containerClassIndices.get(container);
+    if (existing !== undefined) return existing;
+    const map = new Map<string, number>();
+    container.statements.forEach((statement, index) => {
+      if (ts.isClassDeclaration(statement) && !hasDeclareModifier(ts, statement) && statement.name !== undefined) {
+        map.set(statement.name.text, index);
+      }
+    });
+    containerClassIndices.set(container, map);
+    return map;
+  };
 
   const visitClass = (cls: ts.ClassDeclaration): void => {
     if (hasDeclareModifier(ts, cls)) return;
@@ -260,19 +269,28 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
     core.importName(cls, 'describeClass', DI_RUNTIME_MODULE);
     const statement = `${REWRITE_IMPORT_PREFIX}describeClass(${className}, { ${fields.join(', ')} });`;
 
-    const ownIdx = cls.parent === file ? topLevelClassStmtIndex.get(className) : undefined;
-    if (ownIdx !== undefined) {
+    const parent = cls.parent;
+    const container: StatementContainer | undefined =
+      ts.isSourceFile(parent) || ts.isBlock(parent) || ts.isModuleBlock(parent) ? parent : undefined;
+    const indices = container !== undefined ? classIndicesFor(container) : undefined;
+    const ownIdx = indices?.get(className);
+    if (container !== undefined && indices !== undefined && ownIdx !== undefined) {
       let targetIdx = ownIdx;
       for (const refName of referencedLocalIds) {
-        const refIdx = topLevelClassStmtIndex.get(refName);
+        const refIdx = indices.get(refName);
         if (refIdx !== undefined && refIdx > targetIdx) {
           targetIdx = refIdx;
         }
       }
-      let bucket = topLevelInsertionsByIndex.get(targetIdx);
+      let byIndex = containerInsertions.get(container);
+      if (byIndex === undefined) {
+        byIndex = new Map<number, string[]>();
+        containerInsertions.set(container, byIndex);
+      }
+      let bucket = byIndex.get(targetIdx);
       if (bucket === undefined) {
         bucket = [];
-        topLevelInsertionsByIndex.set(targetIdx, bucket);
+        byIndex.set(targetIdx, bucket);
       }
       bucket.push(statement);
     } else {
@@ -365,8 +383,10 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
 
   visit(file);
 
-  for (const [targetIdx, statements] of [...topLevelInsertionsByIndex.entries()].sort((a, b) => a[0] - b[0])) {
-    edits.push(insertion(file.statements[targetIdx].end, `\n${statements.join('\n')}`));
+  for (const [container, byIndex] of containerInsertions) {
+    for (const [targetIdx, statements] of [...byIndex.entries()].sort((a, b) => a[0] - b[0])) {
+      edits.push(insertion(container.statements[targetIdx].end, `\n${statements.join('\n')}`));
+    }
   }
 
   edits.push(...promoter.toEdits());

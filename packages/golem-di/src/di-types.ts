@@ -177,6 +177,18 @@ function explicitTypeArguments(
   return raw.filter((arg) => (arg.flags & ts.TypeFlags.TypeParameter) === 0 || checker.typeToString(arg) !== 'this');
 }
 
+function qualifiedDeclarationName(ts: DiScope['ts'], decl: ts.Declaration, symbolName: string): string {
+  const parts: string[] = [symbolName];
+  let current: ts.Node | undefined = decl.parent;
+  while (current !== undefined) {
+    if (ts.isModuleDeclaration(current)) {
+      parts.push(current.name.text);
+    }
+    current = current.parent;
+  }
+  return parts.reverse().join('.');
+}
+
 /**
  * Formats a deterministic portable TypeId key:
  * - Intra-project files: `<portableRelPathFromRoot>:<TypeName>`
@@ -193,6 +205,7 @@ function formatTypeIdKey(
   const decl = symbol.declarations?.[0];
   let baseKey = symbol.getName();
   if (decl !== undefined) {
+    const qualifiedName = qualifiedDeclarationName(scope.ts, decl, symbol.getName());
     const declFile = canonicalPath(decl.getSourceFile().fileName);
     const canonRoot = canonicalPath(root);
     const relFromRoot = path.relative(canonRoot, declFile).replace(/\\/g, '/');
@@ -207,9 +220,9 @@ function formatTypeIdKey(
       const normalizedPkgRel = pkgRel
         .replace(/^(?:dist|src)\//, '')
         .replace(/(?:\.d\.[cm]?ts|\.[cm]?[jt]s)$/, '');
-      baseKey = `${pkgInfo.name}/${normalizedPkgRel}:${symbol.getName()}`;
+      baseKey = `${pkgInfo.name}/${normalizedPkgRel}:${qualifiedName}`;
     } else {
-      baseKey = `${portableRelativePath(declFile, root)}:${symbol.getName()}`;
+      baseKey = `${portableRelativePath(declFile, root)}:${qualifiedName}`;
     }
   }
 
