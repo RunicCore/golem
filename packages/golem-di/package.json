@@ -1,0 +1,73 @@
+{
+  "name": "@exprtlabs/golem-di",
+  "version": "1.2.0",
+  "description": "Compile-time dependency injection rewrite participant for @hyperts/di and @runic/core",
+  "keywords": [
+    "typescript",
+    "golem",
+    "di",
+    "dependency-injection",
+    "hyperts",
+    "runic"
+  ],
+  "author": "exprtlabs.ai",
+  "license": "MIT",
+  "homepage": "https://runiccore.github.io/golem/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RunicCore/golem.git",
+    "directory": "packages/golem-di"
+  },
+  "bugs": {
+    "url": "https://github.com/RunicCore/golem/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "latest"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "files": [
+    "dist",
+    "golem-schema.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "golem": {
+    "apiVersion": 2,
+    "block": "di",
+    "plan": "./plan",
+    "extensions": {
+      "hyperts": "./extension"
+    },
+    "schema": "./golem-schema.json"
+  },
+  "exports": {
+    "./plan": {
+      "types": "./dist/plan.d.ts",
+      "import": "./dist/plan.js",
+      "default": "./dist/plan.js"
+    },
+    "./extension": {
+      "types": "./dist/rewrite-participant.d.ts",
+      "import": "./dist/rewrite-participant.js",
+      "default": "./dist/rewrite-participant.js"
+    }
+  },
+  "peerDependencies": {
+    "@exprtlabs/golem": "1.2.0",
+    "typescript": ">=7.1.0-0 <8"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "clean": "node -e \"for (const target of ['dist', '../../.build/golem-di.tsbuildinfo']) require('node:fs').rmSync(target, { recursive: true, force: true })\"",
+    "prepack": "npm run clean && npm run build && tsc -p ../../tsconfig.package-check.json && node ../../.build/scripts/verify-package.js ."
+  }
+}

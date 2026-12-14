@@ -17,9 +17,15 @@
     "tsBuildInfoFile": ".build/tests.tsbuildinfo"
   },
   "include": [
-    "tests/**/*.ts"
+    "tests/**/*.ts",
+    "tests/di/**/*.ts"
   ],
   "exclude": [
     "tests/fixtures/**"
+  ],
+  "references": [
+    {
+      "path": "./packages/golem-di/tsconfig.json"
+    }
   ]
 }

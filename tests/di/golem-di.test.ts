@@ -1,0 +1,323 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+
+import { resolveProfile, type PlanContext } from '@exprtlabs/golem/generator-api';
+import { createProjectProgram } from '@exprtlabs/golem/internal/type-analysis';
+import { applyRewrites } from '#golem/rewrite';
+import type { LoadedParticipant } from '#golem/rewrite-participant';
+import { RewriteScanner, type FileScanResult } from '#golem/rewrite-scan';
+import { plan } from '#di/plan';
+import { extension } from '#di/rewrite-participant';
+import { createModelProject } from '../model-project.js';
+
+const HYPERTS_DI_INDEX_DTS = `export function Injectable(): ClassDecorator;
+export function Controller(prefix?: string): ClassDecorator;
+export function Module(metadata?: Record<string, unknown>): ClassDecorator;
+export function Inject(token: unknown): ParameterDecorator & PropertyDecorator;
+export function Optional(): ParameterDecorator;
+export function bind<T>(impl: new (...args: never[]) => T): unknown;
+export function describeClass(target: Function, meta: Record<string, unknown>): void;
+export interface OnModuleInit { onModuleInit(): void | Promise<void>; }
+export interface OnApplicationBootstrap { onApplicationBootstrap(): void | Promise<void>; }
+export interface OnModuleDestroy { onModuleDestroy(): void | Promise<void>; }
+export interface BeforeApplicationShutdown { beforeApplicationShutdown(signal?: string): void | Promise<void>; }
+export interface OnApplicationShutdown { onApplicationShutdown(signal?: string): void | Promise<void>; }
+`;
+
+const HYPERTS_DI_INTERNAL_DTS = `export function typeIdFor(key: string, baseClass?: Function): symbol;
+export function bindId(id: symbol, impl: Function): unknown;
+export function diArg(args: readonly unknown[], index: number): unknown;
+`;
+
+function diParticipant(): LoadedParticipant {
+  assert.ok(extension.rewrite !== undefined, 'extension.rewrite must be defined');
+  return {
+    extension: {
+      package: '@exprtlabs/golem-di',
+      block: 'di',
+      name: 'hyperts',
+      entry: 'packages/golem-di/dist/rewrite-participant.js',
+      options: {},
+    },
+    participant: extension.rewrite,
+  };
+}
+
+function writeFile(root: string, relativePath: string, content: string): void {
+  const target = path.join(root, relativePath);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, content);
+}
+
+/** Creates a temporary TS project with `@hyperts/di` and `@runic/core` ambient stubs installed. */
+function diProject(t: TestContext, files: Readonly<Record<string, string>>): string {
+  const { root } = createModelProject(t, {
+    prefix: 'golem-di-',
+    linkTypescript: true,
+    compilerOptions: {
+      experimentalDecorators: true,
+      verbatimModuleSyntax: true,
+    },
+  });
+
+  writeFile(root, 'node_modules/@hyperts/di/package.json', JSON.stringify({
+    name: '@hyperts/di',
+    version: '1.0.0',
+    type: 'module',
+    exports: {
+      '.': { types: './index.d.ts' },
+      './internal': { types: './internal.d.ts' },
+    },
+  }));
+  writeFile(root, 'node_modules/@hyperts/di/index.d.ts', HYPERTS_DI_INDEX_DTS);
+  writeFile(root, 'node_modules/@hyperts/di/internal.d.ts', HYPERTS_DI_INTERNAL_DTS);
+
+  writeFile(root, 'node_modules/@runic/core/package.json', JSON.stringify({
+    name: '@runic/core',
+    version: '1.0.0',
+    type: 'module',
+    exports: {
+      '.': { types: './index.d.ts' },
+      './di': { types: './di.d.ts' },
+    },
+  }));
+  writeFile(root, 'node_modules/@runic/core/index.d.ts', "export * from '@hyperts/di';\n");
+  writeFile(root, 'node_modules/@runic/core/di.d.ts', "export * from '@hyperts/di';\n");
+
+  for (const [relativePath, content] of Object.entries(files)) {
+    writeFile(root, `src/${relativePath}`, content);
+  }
+  return root;
+}
+
+type ProgramScan = ReturnType<RewriteScanner['scanProgram']>;
+
+function scanDi(root: string): ProgramScan {
+  const info = createProjectProgram(root, undefined, undefined, path.join(root, 'tsconfig.json'));
+  using program = info.program;
+  return new RewriteScanner({
+    root,
+    program,
+    checker: program.getTypeChecker(),
+    participants: [diParticipant()],
+    codecKeysFile: path.join(root, '.golem/codec-keys.json'),
+  }).scanProgram();
+}
+
+function scanned(result: ProgramScan, relativeInSrc: string): FileScanResult {
+  const entry = result.files.get(`src/${relativeInSrc}`);
+  assert.ok(entry !== undefined, `expected src/${relativeInSrc} to be rewritten`);
+  return entry;
+}
+
+function rewritten(root: string, result: ProgramScan, relativeInSrc: string): string {
+  const source = fs.readFileSync(path.join(root, 'src', relativeInSrc), 'utf8');
+  return applyRewrites(source, scanned(result, relativeInSrc)).code;
+}
+
+test('2-hop and 3-hop superclass inheritance propagates DI target, lifecycle provides, omitted params, and ancestor factory arity', (t) => {
+  const root = diProject(t, {
+    'repo.ts': 'export class Repo {}\n',
+    'base.ts': `import { Injectable, type OnModuleInit, type OnModuleDestroy } from '@hyperts/di';
+import { Repo } from './repo.js';
+
+@Injectable()
+export abstract class BaseService implements OnModuleInit, OnModuleDestroy {
+  constructor(protected readonly repo: Repo) {}
+  onModuleInit(): void {}
+  onModuleDestroy(): void {}
+}
+`,
+    'child.ts': `import { BaseService } from './base.js';
+
+export class ChildService extends BaseService {}
+`,
+    'grandchild.ts': `import { ChildService } from './child.js';
+
+export class GrandChildService extends ChildService {
+  onModuleInit(): void {}
+}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+
+  // Abstract base omits factory, keeps params, provides both lifecycle hooks, declares both hooks.
+  const baseCode = rewritten(root, result, 'base.ts');
+  assert.ok(baseCode.includes('__golem_describeClass(BaseService, { params: [Repo], provides: [__golem_OnModuleInit, __golem_OnModuleDestroy], hooks: ["onModuleInit", "onModuleDestroy"] });'), baseCode);
+  assert.ok(!baseCode.includes('factory:'), `abstract BaseService must not emit factory:\n${baseCode}`);
+
+  // 2-hop ChildService omits params (inherits from BaseService), gets provides and factory with arity 1.
+  const childCode = rewritten(root, result, 'child.ts');
+  assert.ok(childCode.includes('__golem_describeClass(ChildService, { provides: [__golem_OnModuleInit, __golem_OnModuleDestroy], hooks: [], factory: (a) => new ChildService(__golem_diArg(a, 0)) });'), childCode);
+  assert.ok(!childCode.includes('params:'), `ChildService without own ctor must omit params:\n${childCode}`);
+
+  // 3-hop GrandChildService omits params, inherits OnModuleInit (so no RUNDI1001), declares hook, gets factory with arity 1.
+  const grandCode = rewritten(root, result, 'grandchild.ts');
+  assert.ok(grandCode.includes('__golem_describeClass(GrandChildService, { provides: [__golem_OnModuleInit, __golem_OnModuleDestroy], hooks: ["onModuleInit"], factory: (a) => new GrandChildService(__golem_diArg(a, 0)) });'), grandCode);
+  assert.ok(!grandCode.includes('params:'), `GrandChildService without own ctor must omit params:\n${grandCode}`);
+
+  // Cross-file base classes are recorded as rewrite dependencies.
+  const grandDeps = scanned(result, 'grandchild.ts').dependencies;
+  assert.ok(grandDeps.includes('src/child.ts'), `expected src/child.ts in deps: ${grandDeps.join(', ')}`);
+  assert.ok(grandDeps.includes('src/base.ts'), `expected src/base.ts in deps: ${grandDeps.join(', ')}`);
+});
+
+test('constructor params resolve class tokens, promote import type, handle @Inject, @Optional, interfaces, generics, and primitives', (t) => {
+  const root = diProject(t, {
+    'repo.ts': 'export class UserRepo {}\nexport interface IUnused {}\n',
+    'helper.ts': 'export class Helper {}\n',
+    'clock.ts': 'export interface IClock { now(): number; }\n',
+    'user.ts': 'export class User {}\n',
+    'cache.ts': 'export class Cache<T> { get(): T | undefined { return undefined; } }\n',
+    'service.ts': `import { Injectable, Inject, Optional } from '@hyperts/di';
+import type { UserRepo, IUnused } from './repo.js';
+import { type Helper } from './helper.js';
+import type { IClock } from './clock.js';
+import type { User } from './user.js';
+import type { Cache } from './cache.js';
+
+export const PORT = Symbol('PORT');
+
+@Injectable()
+export class OrderService {
+  constructor(
+    private readonly repo: UserRepo,
+    private readonly helper: Helper,
+    @Inject(PORT) private readonly port: number,
+    @Optional() private readonly clock?: IClock,
+    private readonly cache: Cache<User>,
+    private readonly tag: string,
+    private readonly extra: Map<string, number>,
+  ) {}
+  touch(_unused?: IUnused): void {}
+}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+
+  const code = rewritten(root, result, 'service.ts');
+
+  // `import type { UserRepo, IUnused }` promotes UserRepo while keeping `type IUnused`.
+  assert.ok(code.includes("import { UserRepo, type IUnused } from './repo.js';"), code);
+  // `import { type Helper }` removes `type`.
+  assert.ok(code.includes("import { Helper } from './helper.js';"), code);
+  // `import type { Cache }` is promoted because Cache is passed as BaseClassExpr to typeIdFor.
+  assert.ok(code.includes("import { Cache } from './cache.js';"), code);
+
+  assert.ok(
+    code.includes(
+      '__golem_describeClass(OrderService, { params: [UserRepo, Helper, undefined, __golem_typeIdFor("src/clock.ts:IClock"), __golem_typeIdFor("src/cache.ts:Cache<src/user.ts:User>", Cache), undefined, undefined], hooks: [], factory: (a) => new OrderService(__golem_diArg(a, 0), __golem_diArg(a, 1), __golem_diArg(a, 2), __golem_diArg(a, 3), __golem_diArg(a, 4), __golem_diArg(a, 5), __golem_diArg(a, 6)) });',
+    ),
+    code,
+  );
+});
+
+test('function-local mixin class inserts describeClass inside the function block right after the class', (t) => {
+  const root = diProject(t, {
+    'verifier.ts': 'export class JwtVerifier {}\n',
+    'guard.ts': `import { Injectable } from '@runic/core/di';
+import { JwtVerifier } from './verifier.js';
+
+export function createJWTGuard(audience: string) {
+  @Injectable()
+  class DynGuard {
+    readonly audience = audience;
+    constructor(private readonly verifier: JwtVerifier) {}
+  }
+  return DynGuard;
+}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+
+  const code = rewritten(root, result, 'guard.ts');
+  const describeStmt = '__golem_describeClass(DynGuard, { params: [JwtVerifier], hooks: [], factory: (a) => new DynGuard(__golem_diArg(a, 0)) });';
+  const describeIdx = code.indexOf(describeStmt);
+  const returnIdx = code.indexOf('return DynGuard;');
+  assert.ok(describeIdx !== -1, `missing describeClass for DynGuard:\n${code}`);
+  assert.ok(returnIdx !== -1, `missing return statement:\n${code}`);
+  assert.ok(describeIdx < returnIdx, `describeClass must appear before return DynGuard:\n${code}`);
+});
+
+test('bind<IClock>(FixedClock) rewrites to __golem_bindId(__golem_typeIdFor(...), FixedClock)', (t) => {
+  const root = diProject(t, {
+    'clock.ts': 'export interface IClock { now(): number; }\nexport class FixedClock implements IClock { now(): number { return 0; } }\n',
+    'providers.ts': `import { bind } from '@hyperts/di';
+import { FixedClock, type IClock } from './clock.js';
+
+export const clockProvider = bind<IClock>(FixedClock);
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+
+  const code = rewritten(root, result, 'providers.ts');
+  assert.ok(code.includes("import { bindId as __golem_bindId, typeIdFor as __golem_typeIdFor } from '@hyperts/di/internal';"), code);
+  assert.ok(code.includes('export const clockProvider = __golem_bindId(__golem_typeIdFor("src/clock.ts:IClock"), FixedClock);'), code);
+});
+
+test('diagnostics RUNDI1001 through RUNDI1004 report compile-time errors', (t) => {
+  const root = diProject(t, {
+    'diags.ts': `import { Injectable, Inject, Module, bind } from '@hyperts/di';
+
+const TOKEN = Symbol('TOKEN');
+
+@Injectable()
+export class MissingImplements {
+  onModuleInit(): void {}
+}
+
+@Injectable()
+export class PropertyInject {
+  @Inject(TOKEN)
+  dep!: unknown;
+}
+
+@Module({})
+export class BadModule {
+  constructor(readonly x: string) {}
+}
+
+class Impl { a = 1; }
+export const badBindLiteral = bind<{ a: number }>(Impl);
+export const badBindPrimitive = bind<string>(Impl as unknown as new () => string);
+`,
+  });
+
+  const result = scanDi(root);
+  const codes = result.diagnostics.map((diag) => diag.code);
+  assert.deepEqual(codes, ['RUNDI1001', 'RUNDI1002', 'RUNDI1003', 'RUNDI1004', 'RUNDI1004']);
+  for (const diag of result.diagnostics) {
+    assert.equal(diag.severity, 'error');
+    assert.equal(diag.file, 'src/diags.ts');
+  }
+});
+
+test('plan.declare accepts valid di block configs and rejects unknown keys', () => {
+  const baseContext = (block: unknown): PlanContext => ({
+    configFile: '/tmp/golem.yaml',
+    directory: '/tmp',
+    tsconfig: '/tmp/tsconfig.json',
+    profile: resolveProfile({ validation: false }),
+    block,
+  });
+
+  assert.deepEqual(plan.declare(baseContext({})), []);
+  assert.deepEqual(plan.declare(baseContext({ extensions: {} })), []);
+  assert.deepEqual(plan.declare(baseContext({ extensions: { hyperts: {} } })), []);
+  assert.deepEqual(plan.declare(baseContext({ extensions: { hyperts: null } })), []);
+
+  assert.throws(() => plan.declare(baseContext('invalid')), /di must be an object/);
+  assert.throws(() => plan.declare(baseContext({ unknownKey: true })), /Unknown di key: unknownKey/);
+  assert.throws(() => plan.declare(baseContext({ extensions: { other: {} } })), /Unknown di\.extensions key: other/);
+  assert.throws(() => plan.declare(baseContext({ extensions: { hyperts: { strict: true } } })), /Unknown di\.extensions\.hyperts key: strict/);
+});
