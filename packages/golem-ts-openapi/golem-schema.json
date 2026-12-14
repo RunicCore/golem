@@ -18,6 +18,18 @@
             }
           },
           "additionalProperties": false
+        },
+        "runic": {
+          "description": "The Runic checks of the rewrite: the WeakMap codec registration of each @Body(), @Query(), @Headers() parameter and return, and the report of an input that CoreValidationInterceptor rejects.",
+          "type": ["object", "null"],
+          "properties": {
+            "nonModelInputs": {
+              "description": "The action for a @Body() or @Query() parameter that CoreValidationInterceptor rejects: error stops, warn reports and continues.",
+              "enum": ["error", "warn"],
+              "default": "error"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

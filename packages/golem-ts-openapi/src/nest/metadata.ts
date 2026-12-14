@@ -18,30 +18,31 @@ import {
 } from '@exprtlabs/golem/internal/static-value';
 import { hasAnyDecorator, hasDecorator } from './analysis-utils.js';
 import { decoratorPackageOf } from '@exprtlabs/golem/internal/type-analysis';
-import { NEST_SWAGGER } from './packages.js';
+import type { DecoratorCatalog } from './packages.js';
 import { callArguments, decoratorsOf } from './symbols.js';
 import type { DecoratorInfo, TypeReference } from './types.js';
 
-/** What decorator metadata reading needs: the checker plus optional component and warning sinks. */
+/** What decorator metadata reading needs: the checker, catalog, plus optional component and warning sinks. */
 export interface MetadataReader {
   readonly checker: ts.TypeChecker;
+  readonly catalog: DecoratorCatalog;
   readonly registerSchemaComponent?: (name: string, reference: TypeReference) => void;
   readonly onWarning?: (warning: TsToOpenApiDiagnostic) => void;
 }
 
 const SCHEMA_PREFIX = '#/components/schemas/';
 
-/** The name a class declares with `@ApiSchema({ name })`, as Nest Swagger reads it; undefined when it declares none. */
-export function apiSchemaName(checker: ts.TypeChecker, declaration: ts.ClassDeclaration): string | undefined {
-  const apiSchema = hasDecorator(decoratorsOf(checker, declaration), 'ApiSchema', NEST_SWAGGER);
-  return (apiSchema && decoratorOptions({ checker }, apiSchema).string('name')) || undefined;
+/** The name a class declares with `@ApiSchema({ name })`, as Swagger/Runic metadata reads it; undefined when it declares none. */
+export function apiSchemaName(checker: ts.TypeChecker, declaration: ts.ClassDeclaration, catalog: DecoratorCatalog): string | undefined {
+  const apiSchema = hasDecorator(decoratorsOf(checker, declaration, catalog), 'ApiSchema', catalog.openApiPackages);
+  return (apiSchema && decoratorOptions({ checker, catalog }, apiSchema).string('name')) || undefined;
 }
 
-/** The component name Nest Swagger gives a class: its `@ApiSchema({ name })`, else the class name. */
+/** The component name Swagger/Runic metadata gives a class: its `@ApiSchema({ name })`, else the class name. */
 function schemaComponentName(reader: MetadataReader, symbol: ts.Symbol): string {
   for (const declaration of symbol.declarations ?? []) {
     if (!ts.isClassDeclaration(declaration)) continue;
-    const name = apiSchemaName(reader.checker, declaration);
+    const name = apiSchemaName(reader.checker, declaration, reader.catalog);
     if (name) return name;
   }
   return symbol.getName();
@@ -72,7 +73,8 @@ function swaggerIntrinsics(reader: MetadataReader): StaticIntrinsic {
     return { ok: true, value: `${SCHEMA_PREFIX}${name}` };
   };
   return call => {
-    if (decoratorPackageOf(checker, call.expression, [NEST_SWAGGER]) !== NEST_SWAGGER) return undefined;
+    const pkg = decoratorPackageOf(checker, call.expression, reader.catalog.openApiPackages);
+    if (pkg === undefined || !reader.catalog.openApiPackages.includes(pkg)) return undefined;
     const name = resolveValueSymbol(checker, call.expression)?.getName();
     if (name === 'getSchemaPath') return schemaPath(call.arguments[0], call);
     if (name !== 'refs') return undefined;
@@ -349,7 +351,7 @@ export function parseTags(
   decorators: readonly DecoratorInfo[],
 ): readonly string[] {
   const tags: string[] = [];
-  for (const decorator of hasAnyDecorator(inApplicationOrder(decorators), ['ApiTags'], NEST_SWAGGER)) {
+  for (const decorator of hasAnyDecorator(inApplicationOrder(decorators), ['ApiTags'], reader.catalog.openApiPackages)) {
     for (const argument of callArguments(decorator)) {
       tags.push(...readStringList(reader, argument, '@ApiTags()') ?? []);
     }
@@ -374,7 +376,7 @@ export function parseSecurity(
 ): readonly Record<string, string[]>[] | undefined {
   const values: Record<string, string[]>[] = [];
   for (const decorator of inApplicationOrder(decorators)) {
-    if (decorator.packageName !== NEST_SWAGGER || decorator.name === undefined) continue;
+    if (decorator.packageName === undefined || !reader.catalog.openApiPackages.includes(decorator.packageName) || decorator.name === undefined) continue;
     const label = `@${decorator.name}()`;
     const arguments_ = callArguments(decorator);
     const defaultName = SECURITY_DEFAULT_NAMES[decorator.name];

@@ -36,9 +36,11 @@ import {
 import { createContractAnalysis, type ContractAnalysis } from './contracts.js';
 import { buildDocument, serializeForOutput } from './document.js';
 import { swaggerDtoRule } from './nest/dto-rule.js';
+import { catalogFor, type ControllerFramework, type DecoratorCatalog } from './nest/packages.js';
 import { DEFAULT_CONTROLLER_SUFFIXES, type ControllerContext } from './plan.js';
 
 export type { ControllerContext, ControllerModels, ControllerTag, ControllerUriVersioning, ControllerUriVersioningType } from './plan.js';
+export type { ControllerFramework } from './nest/packages.js';
 import { validateRouteEvaluationOptions } from './evaluation/dependencies.js';
 import { apiSchemaName } from './nest/metadata.js';
 import { analyzeControllers, discoverControllerSources } from './nest/routes.js';
@@ -63,6 +65,7 @@ function validateContext(context: TsToOpenApiContext): {
   readonly suffixes: readonly string[];
   readonly tsconfig?: string;
   readonly openapiVersion: OpenApiVersion;
+  readonly catalog: DecoratorCatalog;
   readonly maxResultBytes: number;
   readonly profile: ResolvedGolemProfile;
   readonly exact?: boolean;
@@ -79,6 +82,11 @@ function validateContext(context: TsToOpenApiContext): {
     throw new TypeError('context.output must be a file.');
   }
   const openapiVersion = openApiVersionOf(context.openapiVersion, 'context.openapiVersion');
+  const framework: ControllerFramework = context.framework ?? 'nest';
+  if (framework !== 'nest' && framework !== 'runic') {
+    throw new TypeError(`context.framework must be "nest" or "runic"; received ${String(framework)}.`);
+  }
+  const catalog = catalogFor(framework);
   const profile = resolveProfile(context.profile);
   const { maxResultBytes } = validateRouteEvaluationOptions(context);
   const sources = context.sources === undefined
@@ -98,7 +106,7 @@ function validateContext(context: TsToOpenApiContext): {
     { directory: assertAbsolute(models.directory, 'context.models.directory'), output: assertAbsolute(models.output, 'context.models.output') },
   );
   const laterOutputs = (context.programView?.laterOutputs ?? []).map((later) => assertAbsolute(later, 'context.programView.laterOutputs entry'));
-  return { root, output, ...(sources ? { sources } : {}), suffixes: context.suffixes ?? DEFAULT_CONTROLLER_SUFFIXES, ...(context.tsconfig === undefined ? {} : { tsconfig: assertAbsolute(context.tsconfig, 'context.tsconfig') }), openapiVersion, maxResultBytes, profile, exact: context.exact, ...(boundary ? { boundary } : {}), laterOutputs, onInput: context.onInput };
+  return { root, output, ...(sources ? { sources } : {}), suffixes: context.suffixes ?? DEFAULT_CONTROLLER_SUFFIXES, ...(context.tsconfig === undefined ? {} : { tsconfig: assertAbsolute(context.tsconfig, 'context.tsconfig') }), openapiVersion, catalog, maxResultBytes, profile, exact: context.exact, ...(boundary ? { boundary } : {}), laterOutputs, onInput: context.onInput };
 }
 
 function asGolemDiagnostic(value: TsToOpenApiDiagnostic): GolemDiagnostic {
@@ -199,6 +207,7 @@ class ComponentSchemas {
     private readonly checker: ts.TypeChecker,
     private readonly contractAnalysis: ContractAnalysis,
     private readonly openapiVersion: NormalizedContext['openapiVersion'],
+    private readonly catalog: DecoratorCatalog,
   ) {}
 
   get reported(): readonly TsToOpenApiDiagnostic[] {
@@ -323,6 +332,7 @@ class ComponentSchemas {
       schema,
       reference.sourceNode ?? reference.declaration ?? reference.sourceFile,
       {
+        catalog: this.catalog,
         authoritative: reference.modelContractName !== undefined,
         resolveReference: this.resolveReference,
         isAuthoritativeType: (type, node) => this.contractAnalysis.isModel(type, node ?? reference.sourceNode ?? reference.sourceFile),
@@ -464,8 +474,8 @@ function analyzeContracts(
     allowAny: normalized.profile.allowAny,
     exact: normalized.exact,
     laterOutputs: normalized.laterOutputs,
-    classComponentName: declaration => apiSchemaName(programInfo.program.getTypeChecker(), declaration),
-    dtoRule: swaggerDtoRule,
+    classComponentName: declaration => apiSchemaName(programInfo.program.getTypeChecker(), declaration, normalized.catalog),
+    dtoRule: swaggerDtoRule(normalized.catalog),
     // With the models job known, the manifests the program advertises decide which model files are SDK files, as they do for that job.
     // A manifest that a later job writes is not read, as no file under a later output is.
     ...(normalized.boundary ? { boundary: normalized.boundary, manifests: loadModelManifests(normalized.root, programInfo, [], normalized.profile, observe, normalized.laterOutputs) } : {}),
@@ -473,7 +483,7 @@ function analyzeContracts(
 }
 
 /**
- * Analyse exported Nest controllers and return the exact OpenAPI artifact.
+ * Analyse exported Nest or Runic controllers and return the exact OpenAPI artifact.
  * This provider never writes files; the shared CLI owns output ownership and
  * the check/watch lifecycle.
  */
@@ -486,13 +496,14 @@ export async function generate(context: TsToOpenApiContext): Promise<TsToOpenApi
   using program = programInfo.program;
   const checker = program.getTypeChecker();
   const contractAnalysis = analyzeContracts(programInfo, sources, normalized, observe);
-  const schemas = new ComponentSchemas(checker, contractAnalysis, normalized.openapiVersion);
+  const schemas = new ComponentSchemas(checker, contractAnalysis, normalized.openapiVersion, normalized.catalog);
   const analysis = await analyzeControllers({
     root: normalized.root,
     sources,
     suffixes: normalized.suffixes,
     program,
     checker,
+    catalog: normalized.catalog,
     openapiVersion: normalized.openapiVersion,
     maxResultBytes: normalized.maxResultBytes,
     onInput: observe,

@@ -41,7 +41,8 @@
     "plan": "./plan",
     "generator": "./generator",
     "extensions": {
-      "nest": "./nest-extension"
+      "nest": "./nest-extension",
+      "runic": "./runic-extension"
     },
     "schema": "./golem-schema.json"
   },
@@ -70,6 +71,21 @@
       "types": "./dist/runtime/runtime-nest.d.ts",
       "import": "./dist/runtime/runtime-nest.js",
       "default": "./dist/runtime/runtime-nest.js"
+    },
+    "./runic-extension": {
+      "types": "./dist/runic/rewrite-participant.d.ts",
+      "import": "./dist/runic/rewrite-participant.js",
+      "default": "./dist/runic/rewrite-participant.js"
+    },
+    "./runic": {
+      "types": "./dist/runtime/runic.d.ts",
+      "import": "./dist/runtime/runic.js",
+      "default": "./dist/runtime/runic.js"
+    },
+    "./internal/runic-runtime": {
+      "types": "./dist/runtime/runic-binding.d.ts",
+      "import": "./dist/runtime/runic-binding.js",
+      "default": "./dist/runtime/runic-binding.js"
     }
   },
   "dependencies": {

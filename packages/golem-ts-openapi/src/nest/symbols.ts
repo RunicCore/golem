@@ -1,24 +1,29 @@
 import * as ts from '@exprtlabs/golem/internal/ts';
 import { decoratorCallee, decoratorIdentity } from '@exprtlabs/golem/internal/type-analysis';
 import { unwrapExpression } from '@exprtlabs/golem/internal/static-value';
-import { DECORATOR_PACKAGES } from './packages.js';
+import type { DecoratorCatalog } from './packages.js';
 import type { DecoratorInfo } from './types.js';
 
 function decoratorInfo(
   checker: ts.TypeChecker,
   decorator: ts.Decorator,
+  catalog: DecoratorCatalog,
 ): DecoratorInfo {
   return {
     decorator,
     expression: decoratorCallee(decorator),
     ...(ts.isCallExpression(decorator.expression) ? { call: decorator.expression } : {}),
-    ...decoratorIdentity(checker, decorator, DECORATOR_PACKAGES),
+    ...decoratorIdentity(checker, decorator, catalog.allPackages),
   };
 }
 
-export function decoratorsOf(checker: ts.TypeChecker, node: ts.Node): readonly DecoratorInfo[] {
+export function decoratorsOf(
+  checker: ts.TypeChecker,
+  node: ts.Node,
+  catalog: DecoratorCatalog,
+): readonly DecoratorInfo[] {
   if (!ts.canHaveDecorators(node)) return [];
-  return (ts.getDecorators(node) ?? []).map((decorator) => decoratorInfo(checker, decorator));
+  return (ts.getDecorators(node) ?? []).map((decorator) => decoratorInfo(checker, decorator, catalog));
 }
 
 export function callArguments(info: DecoratorInfo): readonly ts.Expression[] {

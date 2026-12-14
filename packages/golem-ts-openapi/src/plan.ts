@@ -1,5 +1,6 @@
 // The plan entry of the ts-openapi block (`golem.plan`). Core loads it when it reads golem.yaml, so it imports no TypeScript, no yaml and no generator code.
 import path from 'node:path';
+import type { ControllerFramework } from './nest/packages.js';
 import { openApiVersionOf, type OpenApiVersion } from './openapi-version.js';
 import { isUriVersioningType, URI_VERSIONING_TYPES_PHRASE, type UriVersioningType } from './uri-versioning.js';
 import { canonicalPath, checkedSuffixes, isRecord, MODEL_BOUNDARY, nonempty } from '@exprtlabs/golem/internal/plan-support';
@@ -48,6 +49,8 @@ export interface ControllerContext {
   readonly uriVersioning?: ControllerUriVersioning;
   /** The most bytes of JSON that a route path or version can fold to, a positive safe integer; omitted means 1 MiB (1048576). A larger result stops with RUNT2106. */
   readonly maxResultBytes?: number;
+  /** Controller framework whose decorators are scanned; omitted defaults to `'nest'`. */
+  readonly framework?: ControllerFramework;
   /** The tsconfig the job's program opens from, absolute: the one the golem.yaml names. Omitted means the nearest `tsconfig.json` from `root` upward. */
   readonly tsconfig?: string;
   readonly profile: GolemProfile;
@@ -155,7 +158,7 @@ function inputPath(directory: string, onInput: InputObserver | undefined, value:
 }
 
 /** One docs job of the block: the document it writes, the sources it reads and the options its generator receives. */
-function docsJob(context: PlanContext, entry: unknown, label: string): PlannedJob<ControllerContext> {
+function docsJob(context: PlanContext, entry: unknown, label: string, framework?: ControllerFramework): PlannedJob<ControllerContext> {
   const { directory, onInput } = context;
   keys(entry, DOCS_KEYS, label);
   const root = inputPath(directory, onInput, '.', `${label}.directory`);
@@ -209,29 +212,44 @@ function docsJob(context: PlanContext, entry: unknown, label: string): PlannedJo
       ...(globalPrefix === undefined ? {} : { globalPrefix }),
       ...(uriVersioning === undefined ? {} : { uriVersioning }),
       ...(maxResultBytes === undefined ? {} : { maxResultBytes }),
+      ...(framework === 'runic' ? { framework } : {}),
     },
   };
 }
 
+function checkExtensionOptions(value: unknown, label: string): void {
+  if (value === undefined || value === null) return;
+  keys(value, ['nonModelInputs'], label);
+  if (value.nonModelInputs !== undefined && value.nonModelInputs !== 'warn' && value.nonModelInputs !== 'error') {
+    throw new Error(`${label}.nonModelInputs must be "warn" or "error".`);
+  }
+}
+
 /** The settings of the extensions the block turns on. Core has checked that each name is registered; the package checks what each holds. */
-function checkExtensions(value: unknown): void {
-  if (value === undefined) return;
+function checkExtensions(value: unknown): ControllerFramework | undefined {
+  if (value === undefined) return undefined;
   const label = `${BLOCK}.extensions`;
-  const nest = record(value, label).nest;
-  if (nest === undefined || nest === null) return;
-  keys(nest, ['nonModelInputs'], `${label}.nest`);
-  if (nest.nonModelInputs !== undefined && nest.nonModelInputs !== 'warn' && nest.nonModelInputs !== 'error') throw new Error(`${label}.nest.nonModelInputs must be "warn" or "error".`);
+  const extensions = record(value, label);
+  keys(extensions, ['nest', 'runic'], label);
+  const hasNest = Object.hasOwn(extensions, 'nest') && extensions.nest !== undefined;
+  const hasRunic = Object.hasOwn(extensions, 'runic') && extensions.runic !== undefined;
+  if (hasNest && hasRunic) {
+    throw new Error(`${label} cannot enable both "nest" and "runic" in the same ${BLOCK} block.`);
+  }
+  checkExtensionOptions(extensions.nest, `${label}.nest`);
+  checkExtensionOptions(extensions.runic, `${label}.runic`);
+  return hasRunic ? 'runic' : hasNest ? 'nest' : undefined;
 }
 
 export const plan: GolemPlanEntry<ControllerContext> = {
   declare(context) {
     keys(context.block, ['docs', 'extensions'], BLOCK);
     const { docs, extensions } = context.block;
-    checkExtensions(extensions);
+    const framework = checkExtensions(extensions);
     // A block that turns on an extension and lists no docs job declares no job: the extension alone is the block.
     if (docs === undefined && extensions !== undefined) return [];
     if (!Array.isArray(docs) || !docs.length) throw new Error(`${BLOCK}.docs must be a nonempty array of jobs.`);
-    return docs.map((entry: unknown, index) => docsJob(context, entry, `${BLOCK}.docs[${index}]`));
+    return docs.map((entry: unknown, index) => docsJob(context, entry, `${BLOCK}.docs[${index}]`, framework));
   },
   // The second pass, when a job provides ModelBoundary: a controller type that is a shared model of the app is matched to its model through the boundary of the ModelBoundary provider.
   link(job, { needed }) {
