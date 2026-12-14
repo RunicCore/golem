@@ -384,6 +384,20 @@ function arrayFieldPath(checker: ts.TypeChecker, type: ts.Type, node: ts.Node, s
   return undefined;
 }
 
+/** True when a `@runic/core` decorator originates from the `@runic/core/http` kernel rather than a custom-param subpath (e.g. `@JWTContent`, `@RequestTraceContext`). */
+function isRunicHttpParameterDecorator(checker: ts.TypeChecker, item: DecoratorInfo): boolean {
+  let sym = checker.getSymbolAtLocation(item.expression);
+  if (sym && (sym.flags & ts.SymbolFlags.Alias) !== 0) {
+    sym = checker.getAliasedSymbol(sym);
+  }
+  const declarations = sym?.declarations;
+  if (!declarations || declarations.length === 0) return false;
+  return declarations.some((decl: ts.Declaration) => {
+    const file = decl.getSourceFile().fileName.replace(/\\/g, '/');
+    return /(?:^|\/)http(?:\/|\.(?:[cm]?[jt]s|d\.[cm]?ts)$)/.test(file);
+  });
+}
+
 export function parseParameters(
   context: NestAnalysisContext,
   method: ts.MethodDeclaration,
@@ -419,7 +433,14 @@ export function parseParameters(
       }
     }
     if (!location.location) {
-      if (decorators.some(item => item.packageName !== undefined && context.catalog.httpPackages.includes(item.packageName))) {
+      if (
+        decorators.some(
+          (item) =>
+            item.packageName !== undefined &&
+            context.catalog.httpPackages.includes(item.packageName) &&
+            (context.catalog.kind !== 'runic' || isRunicHttpParameterDecorator(context.checker, item)),
+        )
+      ) {
         const frameworkName = context.catalog.kind === 'runic' ? 'Runic' : 'Nest';
         throw new TsToOpenApiError(diagnostic(parameter.getSourceFile(), parameter, TsToOpenApiDiagnosticCode.UnrepresentableNestParameter, `A ${frameworkName} parameter decorator is not representable as an OpenAPI parameter.`));
       }
