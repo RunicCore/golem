@@ -7,7 +7,7 @@ import type { GolemDiagnostic, GolemExtension, RewriteParticipantInput, RewriteP
 import { assertNever } from '@exprtlabs/golem/internal/generator-support';
 import { REWRITE_IMPORT_PREFIX, type RewriteEdit } from '@exprtlabs/golem/rewrite';
 import { literalPropertyName } from '@exprtlabs/golem/internal/static-value';
-import { decoratorIdentity, staticDecoratorKey } from '@exprtlabs/golem/internal/type-analysis';
+import { decoratorIdentity, resolvedSymbolAt, staticDecoratorKey } from '@exprtlabs/golem/internal/type-analysis';
 import {
   analyzeHeadersParameter,
   CODE_ANONYMOUS_CONTROLLER,
@@ -32,9 +32,6 @@ import type { RunicInputSpec, RunicReturnSpec, RunicRouteCodecSpec } from '../ru
 const RUNIC_RUNTIME_MODULE = '@exprtlabs/golem-ts-openapi/internal/runic-runtime';
 const REGISTER_ROUTE_CODEC = 'registerRunicRouteCodec';
 const RUNIC_PARAMETER_DECORATORS: readonly string[] = ['Body', 'Query'];
-const RUNIC_ROUTE_DECORATORS: ReadonlySet<string> = new Set([
-  'Get', 'Post', 'Put', 'Patch', 'Delete', 'Head', 'Options', 'All',
-]);
 const INTERCEPTOR_NAME = 'CoreValidationInterceptor';
 
 function hasRunicDecorator({ ts, checker }: RewriteScope, node: ts.Node, predicate: (name: string) => boolean): boolean {
@@ -42,6 +39,38 @@ function hasRunicDecorator({ ts, checker }: RewriteScope, node: ts.Node, predica
     const { name, packageName } = decoratorIdentity(checker, decorator, RUNIC_CATALOG.httpPackages);
     return packageName !== undefined && RUNIC_CATALOG.httpPackages.includes(packageName) && name !== undefined && predicate(name);
   });
+}
+
+function replaceOrPushSlot(list: RunicInputSpec[], spec: RunicInputSpec): void {
+  const existingIndex = list.findIndex((item) => item.paramIndex === spec.paramIndex);
+  if (existingIndex >= 0) list[existingIndex] = spec;
+  else list.push(spec);
+}
+
+/** Whether `container` already registers `registerRunicRouteCodec(className, ...)` (plain or rewritten), ensuring idempotency on double scans. */
+function hasExistingRunicRegistration({ ts, checker }: RewriteScope, container: ts.Node, className: string): boolean {
+  const statements = ts.isSourceFile(container)
+    ? container.statements
+    : ts.isBlock(container) || ts.isModuleBlock(container)
+      ? container.statements
+      : undefined;
+  if (statements === undefined) return false;
+
+  for (const statement of statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) continue;
+    const call = statement.expression;
+    if (call.arguments.length < 1) continue;
+    const firstArg = call.arguments[0];
+    if (!ts.isIdentifier(firstArg) || firstArg.text !== className) continue;
+    let callee: ts.Expression = call.expression;
+    while (ts.isParenthesizedExpression(callee)) callee = callee.expression;
+    if (ts.isIdentifier(callee) && (callee.text === `${REWRITE_IMPORT_PREFIX}${REGISTER_ROUTE_CODEC}` || callee.text === REGISTER_ROUTE_CODEC)) {
+      return true;
+    }
+    const sym = resolvedSymbolAt(checker, callee);
+    if (sym?.getName() === REGISTER_ROUTE_CODEC) return true;
+  }
+  return false;
 }
 
 function rewriteRunicFile(input: RewriteParticipantInput): RewriteParticipantResult {
@@ -59,6 +88,7 @@ function rewriteRunicFile(input: RewriteParticipantInput): RewriteParticipantRes
 
   const visitClass = (cls: ts.ClassDeclaration): void => {
     const isController = hasRunicDecorator(scope, cls, (name) => name === 'Controller');
+    if (cls.name !== undefined && hasExistingRunicRegistration(scope, cls.parent, cls.name.text)) return;
     const pending: { readonly methodName: string; readonly spec: RunicRouteCodecSpec }[] = [];
 
     for (const member of cls.members) {
@@ -73,9 +103,9 @@ function rewriteRunicFile(input: RewriteParticipantInput): RewriteParticipantRes
       let returnsSpec: RunicReturnSpec | undefined;
       const inputs: HandlerInput[] = [];
 
-      const pushSlot = (decorator: string, spec: RunicInputSpec): void => {
-        if (decorator === 'Body') bodySpecs.push(spec);
-        else if (decorator === 'Query') querySpecs.push(spec);
+      const putSlot = (decorator: string, spec: RunicInputSpec): void => {
+        if (decorator === 'Body') replaceOrPushSlot(bodySpecs, spec);
+        else if (decorator === 'Query') replaceOrPushSlot(querySpecs, spec);
       };
 
       member.parameters.forEach((parameter, paramIndex) => {
@@ -112,14 +142,14 @@ function rewriteRunicFile(input: RewriteParticipantInput): RewriteParticipantRes
           );
           diagnostics.push(diagnostic);
           if (warn && faultReason !== undefined) {
-            pushSlot(decorator, { kind: 'fault', paramIndex, ...fieldProp, reason: faultReason });
+            putSlot(decorator, { kind: 'fault', paramIndex, ...fieldProp, reason: faultReason });
           }
           return;
         }
 
         inputs.push({ parameter, paramIndex, decorator, node: decoratorNode, field, array, model: handlerInputModel(binding) });
         if (union) {
-          pushSlot(decorator, {
+          putSlot(decorator, {
             kind: 'union',
             paramIndex,
             ...fieldProp,
@@ -130,7 +160,7 @@ function rewriteRunicFile(input: RewriteParticipantInput): RewriteParticipantRes
             for (const variant of union.variants) core.loadCodecModule(variant.id, variant.name);
           }
         } else {
-          pushSlot(decorator, { kind: 'codec', paramIndex, ...fieldProp, id, array });
+          putSlot(decorator, { kind: 'codec', paramIndex, ...fieldProp, id, array });
           if (cls.name !== undefined) core.loadCodecModule(id, name);
         }
       });
@@ -138,7 +168,7 @@ function rewriteRunicFile(input: RewriteParticipantInput): RewriteParticipantRes
       for (const { parameter, paramIndex, decorator, field, message } of handlerInputFaults(file, inputs, INTERCEPTOR_NAME, 'Runic')) {
         diagnostics.push(core.locate(parameter, CODE_NOT_A_MODEL, `${message} ${nonModelAdvice}`, nonModelSeverity));
         if (warn) {
-          pushSlot(decorator, {
+          putSlot(decorator, {
             kind: 'fault',
             paramIndex,
             ...(field === undefined ? {} : { field }),
@@ -147,9 +177,7 @@ function rewriteRunicFile(input: RewriteParticipantInput): RewriteParticipantRes
         }
       }
 
-      const isRouteMethod = hasRunicDecorator(scope, member, (name) => RUNIC_ROUTE_DECORATORS.has(name))
-        || (isController && (ts.getDecorators(member) ?? []).length > 0);
-      if (isRouteMethod && member.type) {
+      if ((ts.getDecorators(member) ?? []).length > 0 && member.type !== undefined) {
         const returned = modelTypeNode(ts, member.type, true);
         if (returned) {
           const { id, primitive, name } = resolveModelBinding(scope, returned.model, { kind: 'return' }, INTERCEPTOR_NAME);

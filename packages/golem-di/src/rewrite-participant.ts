@@ -1,8 +1,8 @@
 // The rewrite participant of the hyperts DI extension (the extension entry `./extension`).
 // Core runs it for each source file when `di: { extensions: { hyperts: {} } }` is enabled in golem.yaml.
 // It emits `describeClass(...)` metadata for DI target classes, promotes `import type` class bindings
-// used as constructor tokens, rewrites `bind<T>(Impl)` to `bindId(typeIdFor(...), Impl)`, and reports
-// compile-time diagnostics RUNDI1001–RUNDI1005.
+// used as constructor tokens, rewrites `bind<T>(Impl)` to `bindId(typeIdFor(...), Impl)` (or
+// `{ provide: Class, useClass: Impl }` for non-generic classes), and reports compile-time diagnostics RUNDI1001–RUNDI1005.
 import type * as ts from '@exprtlabs/golem/internal/ts';
 import { GolemDiagnosticSeverity } from '@exprtlabs/golem/generator-api';
 import type {
@@ -11,9 +11,9 @@ import type {
   RewriteParticipantInput,
   RewriteParticipantResult,
 } from '@exprtlabs/golem/generator-api';
+import { assertNever } from '@exprtlabs/golem/internal/generator-support';
 import { REWRITE_IMPORT_PREFIX, type RewriteEdit } from '@exprtlabs/golem/rewrite';
 import {
-  assertNever,
   CODE_ANONYMOUS_CLASS,
   CODE_INVALID_BIND_TYPE,
   CODE_LIFECYCLE_WITHOUT_IMPLEMENTS,
@@ -28,6 +28,7 @@ import {
   hasDeclareModifier,
   hasStaticModifier,
   isDiBindCall,
+  isDiBindCallee,
   isDiDescribeClassCall,
   matchLifecycleMethod,
   staticMethodName,
@@ -45,6 +46,22 @@ import {
 
 function insertion(at: number, text: string): RewriteEdit {
   return { start: at, end: at, expect: '', text };
+}
+
+function isPassiveDeclaration(ts: DiScope['ts'], stmt: ts.Node): boolean {
+  return (
+    ts.isClassDeclaration(stmt)
+    || ts.isInterfaceDeclaration(stmt)
+    || ts.isTypeAliasDeclaration(stmt)
+    || ts.isImportDeclaration(stmt)
+    || ts.isEmptyStatement(stmt)
+  );
+}
+
+function isInHeritageClause(ts: DiScope['ts'], node: ts.ExpressionWithTypeArguments): boolean {
+  const owner: ts.Node | undefined = (node.parent as ts.Node | undefined)?.parent;
+  if (owner === undefined || (!ts.isClassLike(owner) && !ts.isInterfaceDeclaration(owner))) return false;
+  return (owner.heritageClauses ?? []).some((clause) => clause === node.parent);
 }
 
 /** Whether `container` (a SourceFile or Block) already has a manual `describeClass(className, ...)` call from a DI package. */
@@ -114,6 +131,12 @@ function emitFactory(scope: DiScope, cls: ts.ClassDeclaration, className: string
   return `(a) => new ${className}(${args.join(', ')})`;
 }
 
+/** Extracts the leading root identifier from an emitted class expression (e.g. `ns.Foo` -> `ns`, `Foo` -> `Foo`). */
+function rootIdentifierOf(expression: string): string {
+  const dot = expression.indexOf('.');
+  return dot >= 0 ? expression.slice(0, dot) : expression;
+}
+
 function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
   const { ts, checker, file, root, core } = input;
   const scope: DiScope = { ts, checker, core, root, file };
@@ -121,29 +144,36 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
   const diagnostics: GolemDiagnostic[] = [];
   const promoter = new ImportTypePromoter(scope);
 
-  // Top-level describeClass statements are batched right after the last top-level class declaration
-  // so mutually-referencing classes in the same file are initialized before any describeClass runs.
-  let lastTopLevelClassEnd: number | undefined;
-  for (const statement of file.statements) {
-    if (ts.isClassDeclaration(statement)) {
-      lastTopLevelClassEnd = statement.end;
+  // Map top-level non-declare class declarations to their statement index so mutually referencing
+  // adjacent classes initialize before describeClass without crossing executable bootstrap statements.
+  const topLevelClassStmtIndex = new Map<string, number>();
+  file.statements.forEach((statement, index) => {
+    if (ts.isClassDeclaration(statement) && !hasDeclareModifier(ts, statement) && statement.name !== undefined) {
+      topLevelClassStmtIndex.set(statement.name.text, index);
     }
-  }
-  const topLevelDescriptions: string[] = [];
+  });
+  const topLevelInsertionsByIndex = new Map<number, string[]>();
 
   const visitClass = (cls: ts.ClassDeclaration): void => {
     if (hasDeclareModifier(ts, cls)) return;
 
-    // RUNDI1002: property `@Inject(...)` is refused by `@hyperts/di`.
+    // RUNDI1002: member `@Inject(...)` (property, getter, setter, method) is refused by `@hyperts/di`.
     for (const member of cls.members) {
-      if (!ts.isPropertyDeclaration(member)) continue;
+      if (
+        !ts.isPropertyDeclaration(member)
+        && !ts.isGetAccessorDeclaration(member)
+        && !ts.isSetAccessorDeclaration(member)
+        && !ts.isMethodDeclaration(member)
+      ) {
+        continue;
+      }
       const injectDecorator = findDiDecorator(scope, member, 'Inject');
       if (injectDecorator !== undefined) {
         diagnostics.push(
           core.locate(
             injectDecorator,
             CODE_PROPERTY_INJECT,
-            `Property injection via @Inject() on "${member.name.getText(file)}" is not supported by @hyperts/di. Inject dependencies through the constructor instead.`,
+            `Member injection via @Inject() on "${member.name.getText(file)}" is not supported by @hyperts/di. Inject dependencies through the constructor instead.`,
             GolemDiagnosticSeverity.Error,
           ),
         );
@@ -153,12 +183,13 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
     const className = cls.name?.text;
     const displayName = className ?? '<anonymous>';
     const ownCtor = findExplicitConstructor(ts, cls);
+    const hierarchy = collectClassHierarchy(scope, cls);
 
-    // RUNDI1003: `@Module` class cannot declare constructor parameters.
-    if (findDiDecorator(scope, cls, 'Module') !== undefined && ownCtor !== undefined && ownCtor.parameters.length > 0) {
+    // RUNDI1003: `@Module` class cannot have own or inherited constructor parameters.
+    if (findDiDecorator(scope, cls, 'Module') !== undefined && hierarchy.effectiveConstructorParamCount > 0) {
       diagnostics.push(
         core.locate(
-          ownCtor,
+          ownCtor ?? cls,
           CODE_MODULE_CTOR_PARAMS,
           `@Module() class "${displayName}" cannot declare constructor parameters.`,
           GolemDiagnosticSeverity.Error,
@@ -167,8 +198,6 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
     }
 
     if (className !== undefined && hasManualDescribeClassCall(scope, cls.parent, className)) return;
-
-    const hierarchy = collectClassHierarchy(scope, cls);
     if (!hierarchy.isDiTarget) return;
 
     // Collect lifecycle hook methods declared directly on `cls` and validate RUNDI1001.
@@ -211,12 +240,19 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
     }
 
     const fields: string[] = [];
+    const referencedLocalIds = new Set<string>();
 
     // Omit `params` when `cls` declares no constructor of its own so `@hyperts/di` inherits base class params.
     if (ownCtor !== undefined) {
-      const renderedParams = ownCtor.parameters.map((param) =>
-        emitParamToken(scope, param, resolveParameterToken(scope, param, promoter)),
-      );
+      const renderedParams = ownCtor.parameters.map((param) => {
+        const token = resolveParameterToken(scope, param, promoter);
+        if (token.kind === 'class-value') {
+          referencedLocalIds.add(rootIdentifierOf(token.expression));
+        } else if (token.kind === 'type-id' && token.baseClassExpression !== undefined) {
+          referencedLocalIds.add(rootIdentifierOf(token.baseClassExpression));
+        }
+        return emitParamToken(scope, param, token);
+      });
       fields.push(`params: [${renderedParams.join(', ')}]`);
     }
 
@@ -234,8 +270,27 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
     core.importName(cls, 'describeClass', DI_RUNTIME_MODULE);
     const statement = `${REWRITE_IMPORT_PREFIX}describeClass(${className}, { ${fields.join(', ')} });`;
 
-    if (cls.parent === file && lastTopLevelClassEnd !== undefined) {
-      topLevelDescriptions.push(statement);
+    const ownIdx = cls.parent === file ? topLevelClassStmtIndex.get(className) : undefined;
+    if (ownIdx !== undefined) {
+      let targetIdx = ownIdx;
+      for (const refName of referencedLocalIds) {
+        const refIdx = topLevelClassStmtIndex.get(refName);
+        if (refIdx === undefined || refIdx <= targetIdx) continue;
+        let allPassive = true;
+        for (let k = ownIdx + 1; k < refIdx; k += 1) {
+          if (!isPassiveDeclaration(ts, file.statements[k])) {
+            allPassive = false;
+            break;
+          }
+        }
+        if (allPassive) targetIdx = refIdx;
+      }
+      let bucket = topLevelInsertionsByIndex.get(targetIdx);
+      if (bucket === undefined) {
+        bucket = [];
+        topLevelInsertionsByIndex.set(targetIdx, bucket);
+      }
+      bucket.push(statement);
     } else {
       edits.push(insertion(cls.end, `\n${statement}`));
     }
@@ -244,23 +299,52 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
   const visitBindCall = (call: ts.CallExpression): void => {
     if (!isDiBindCall(scope, call)) return;
 
-    const resolved = resolveBindTypeArgument(scope, call);
+    if (call.questionDotToken !== undefined || call.arguments.length !== 1 || ts.isSpreadElement(call.arguments[0])) {
+      diagnostics.push(
+        core.locate(
+          call,
+          CODE_INVALID_BIND_TYPE,
+          'bind<T>(Impl) must be called directly with a single non-spread implementation class argument.',
+          GolemDiagnosticSeverity.Error,
+        ),
+      );
+      return;
+    }
+
+    const implArg = call.arguments[0];
+    const resolved = resolveBindTypeArgument(scope, call, promoter);
     switch (resolved.kind) {
       case 'invalid':
         diagnostics.push(core.locate(call, CODE_INVALID_BIND_TYPE, resolved.reason, GolemDiagnosticSeverity.Error));
         return;
-      case 'valid': {
-        if (call.arguments.length !== 1) return;
-        const implArg = call.arguments[0];
-        core.importName(call, 'bindId', DI_INTERNAL_MODULE);
-        core.importName(call, 'typeIdFor', DI_INTERNAL_MODULE);
+      case 'class-value': {
         const start = call.getStart(file);
         const argStart = implArg.getStart(file);
         edits.push({
           start,
           end: argStart,
           expect: file.text.slice(start, argStart),
-          text: `${REWRITE_IMPORT_PREFIX}bindId(${REWRITE_IMPORT_PREFIX}typeIdFor(${JSON.stringify(resolved.key)}), `,
+          text: `({ provide: ${resolved.expression}, useClass: `,
+        });
+        edits.push({
+          start: implArg.end,
+          end: call.end,
+          expect: file.text.slice(implArg.end, call.end),
+          text: ' })',
+        });
+        return;
+      }
+      case 'valid': {
+        core.importName(call, 'bindId', DI_INTERNAL_MODULE);
+        core.importName(call, 'typeIdFor', DI_INTERNAL_MODULE);
+        const start = call.getStart(file);
+        const argStart = implArg.getStart(file);
+        const baseArg = resolved.baseClassExpression !== undefined ? `, ${resolved.baseClassExpression}` : '';
+        edits.push({
+          start,
+          end: argStart,
+          expect: file.text.slice(start, argStart),
+          text: `${REWRITE_IMPORT_PREFIX}bindId(${REWRITE_IMPORT_PREFIX}typeIdFor(${JSON.stringify(resolved.key)}${baseArg}), `,
         });
         return;
       }
@@ -274,6 +358,20 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
       visitClass(node);
     } else if (ts.isCallExpression(node)) {
       visitBindCall(node);
+    } else if (
+      ts.isExpressionWithTypeArguments(node)
+      && !isInHeritageClause(ts, node)
+      && !(ts.isCallExpression(node.parent) && node.parent.expression === node)
+      && isDiBindCallee(scope, node.expression)
+    ) {
+      diagnostics.push(
+        core.locate(
+          node,
+          CODE_INVALID_BIND_TYPE,
+          'bind<T>(Impl) must be called directly and cannot be used as a standalone instantiation expression.',
+          GolemDiagnosticSeverity.Error,
+        ),
+      );
     }
     ts.forEachChild(node, (child) => {
       visit(child);
@@ -283,8 +381,8 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
 
   visit(file);
 
-  if (topLevelDescriptions.length > 0 && lastTopLevelClassEnd !== undefined) {
-    edits.push(insertion(lastTopLevelClassEnd, `\n${topLevelDescriptions.join('\n')}`));
+  for (const [targetIdx, statements] of [...topLevelInsertionsByIndex.entries()].sort((a, b) => a[0] - b[0])) {
+    edits.push(insertion(file.statements[targetIdx].end, `\n${statements.join('\n')}`));
   }
 
   edits.push(...promoter.toEdits());

@@ -477,3 +477,225 @@ export default class {
   assert.deepEqual(codes, ['RUNDI1001', 'RUNDI1005']);
   assert.equal(result.files.get('src/anon.ts'), undefined, 'anonymous class must not emit broken describeClass');
 });
+
+test('inherited constructor arity from .d.ts base class emits matching factory arity', (t) => {
+  const root = diProject(t, {
+    'ambient-base.d.ts': `export declare class AmbientBase {
+  constructor(a: string, b: number);
+}
+`,
+    'sub.ts': `import { Injectable } from '@hyperts/di';
+import { AmbientBase } from './ambient-base.js';
+
+@Injectable()
+export class SubFromAmbient extends AmbientBase {}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'sub.ts');
+  assert.ok(
+    code.includes('__golem_describeClass(SubFromAmbient, { hooks: [], factory: (a) => new SubFromAmbient(__golem_diArg(a, 0), __golem_diArg(a, 1)) });'),
+    code,
+  );
+});
+
+test('top-level describeClass emits before bootstrap statements while preserving mutual class ordering', (t) => {
+  const root = diProject(t, {
+    'bootstrap.ts': `import { Injectable, Module } from '@hyperts/di';
+
+function createContainer(mod: unknown): unknown { return mod; }
+
+@Injectable()
+export class ServiceA {
+  constructor(readonly b: ServiceB) {}
+}
+
+@Injectable()
+export class ServiceB {}
+
+@Module({})
+export class AppModule {}
+
+export const container = createContainer(AppModule);
+
+export class HelperError extends Error {}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'bootstrap.ts');
+
+  const classBIdx = code.indexOf('export class ServiceB {}');
+  const descAIdx = code.indexOf('__golem_describeClass(ServiceA,');
+  const descModIdx = code.indexOf('__golem_describeClass(AppModule,');
+  const containerIdx = code.indexOf('export const container = createContainer(AppModule);');
+  const helperIdx = code.indexOf('export class HelperError extends Error {}');
+
+  assert.ok(classBIdx !== -1 && descAIdx !== -1 && descModIdx !== -1 && containerIdx !== -1 && helperIdx !== -1, code);
+  assert.ok(classBIdx < descAIdx, `ServiceA describeClass must follow ServiceB:\n${code}`);
+  assert.ok(descModIdx < containerIdx, `AppModule describeClass must precede createContainer(AppModule):\n${code}`);
+  assert.ok(containerIdx < helperIdx, `HelperError remains after bootstrap:\n${code}`);
+});
+
+test('import type without space, export type barrel, and concrete class alias resolve to runtime class values', (t) => {
+  const root = diProject(t, {
+    'repo.ts': 'export class UserRepo {}\nexport interface IUnused {}\nexport class BarrelRepo {}\nexport type RepoAlias = UserRepo;\n',
+    'barrel.ts': "export type { BarrelRepo } from './repo.js';\n",
+    'consumer.ts': `import { Injectable } from '@hyperts/di';
+import type{ UserRepo, IUnused } from './repo.js';
+import type { BarrelRepo } from './barrel.js';
+import type { RepoAlias } from './repo.js';
+
+@Injectable()
+export class Consumer {
+  constructor(
+    readonly direct: UserRepo,
+    readonly viaBarrel: BarrelRepo,
+    readonly viaAlias: RepoAlias,
+  ) {}
+  touch(_u?: IUnused): void {}
+}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'consumer.ts');
+
+  assert.ok(code.includes("import { UserRepo, type IUnused } from './repo.js';"), code);
+  assert.ok(code.includes("import type { BarrelRepo } from './barrel.js';"), `export type barrel must not be promoted:\n${code}`);
+  assert.ok(code.includes('params: [UserRepo, __golem_BarrelRepo, __golem_UserRepo]'), code);
+});
+
+test('generic interface alias type UserRepo = IRepo<User> matches across bind, implements, and constructor', (t) => {
+  const root = diProject(t, {
+    'repo.ts': `export class User {}
+export interface IRepo<T> { find(): T; }
+export type UserRepo = IRepo<User>;
+`,
+    'impl.ts': `import { Injectable, bind } from '@hyperts/di';
+import { User, type IRepo, type UserRepo } from './repo.js';
+
+@Injectable()
+export class PgUserRepo implements UserRepo {
+  find(): User { return new User(); }
+}
+
+export const p1 = bind<UserRepo>(PgUserRepo);
+export const p2 = bind<IRepo<User>>(PgUserRepo);
+
+@Injectable()
+export class UserService {
+  constructor(readonly repo: UserRepo) {}
+}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'impl.ts');
+  const key = 'src/repo.ts:IRepo<src/repo.ts:User>';
+  assert.ok(code.includes(`provides: [__golem_typeIdFor("${key}")]`), code);
+  assert.ok(code.includes(`export const p1 = __golem_bindId(__golem_typeIdFor("${key}"), PgUserRepo);`), code);
+  assert.ok(code.includes(`export const p2 = __golem_bindId(__golem_typeIdFor("${key}"), PgUserRepo);`), code);
+  assert.ok(code.includes(`params: [__golem_typeIdFor("${key}")]`), code);
+});
+
+test('bind<AbstractLogger>(ConsoleLogger) emits { provide: AbstractLogger, useClass: ConsoleLogger }', (t) => {
+  const root = diProject(t, {
+    'logger.ts': `export abstract class AbstractLogger { abstract log(msg: string): void; }
+export class ConsoleLogger extends AbstractLogger { log(_msg: string): void {} }
+`,
+    'providers.ts': `import { bind } from '@hyperts/di';
+import type { AbstractLogger } from './logger.js';
+import { ConsoleLogger } from './logger.js';
+
+export const loggerProvider = bind<AbstractLogger>(ConsoleLogger);
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'providers.ts');
+  assert.ok(code.includes("import { AbstractLogger } from './logger.js';"), code);
+  assert.ok(code.includes('export const loggerProvider = ({ provide: AbstractLogger, useClass: ConsoleLogger });'), code);
+});
+
+test('cross-package TypeId uses package-qualified normalized key and does not leak uninstantiated generic base interfaces', (t) => {
+  const root = diProject(t, {
+    'user.ts': 'export class User {}\n',
+    'hierarchy.ts': `import { Injectable } from '@hyperts/di';
+import type { IExternalClock } from '@acme/contracts';
+import { User } from './user.js';
+
+export interface IBase<T> { get(): T; }
+export interface IDerived extends IBase<User> { tag(): string; }
+export class BaseRepo<T> { get(): T | undefined { return undefined; } }
+
+@Injectable()
+export class ServiceImpl extends BaseRepo<User> implements IDerived, IExternalClock {
+  tag(): string { return 'ok'; }
+  now(): number { return 0; }
+}
+`,
+  });
+
+  writeFile(root, 'node_modules/@acme/contracts/package.json', JSON.stringify({
+    name: '@acme/contracts',
+    version: '1.0.0',
+    type: 'module',
+    exports: { '.': { types: './dist/clock.d.ts' } },
+  }));
+  writeFile(root, 'node_modules/@acme/contracts/dist/clock.d.ts', 'export interface IExternalClock { now(): number; }\n');
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'hierarchy.ts');
+  assert.ok(code.includes('__golem_typeIdFor("@acme/contracts/clock:IExternalClock")'), code);
+  assert.ok(code.includes('__golem_typeIdFor("src/hierarchy.ts:BaseRepo<src/user.ts:User>")'), code);
+  assert.ok(code.includes('__golem_typeIdFor("src/hierarchy.ts:IDerived")'), code);
+  assert.ok(code.includes('__golem_typeIdFor("src/hierarchy.ts:IBase<src/user.ts:User>")'), code);
+  assert.ok(!code.includes('__golem_typeIdFor("src/hierarchy.ts:IBase")'), `uninstantiated IBase must not leak:\n${code}`);
+});
+
+test('malformed bind calls/instantiations (RUNDI1004), inherited @Module ctor (RUNDI1003), and accessor/method @Inject (RUNDI1002) report errors', (t) => {
+  const root = diProject(t, {
+    'edge-diags.ts': `import { Injectable, Inject, Module, bind } from '@hyperts/di';
+
+const TOKEN = Symbol('TOKEN');
+interface IClock { now(): number; }
+class FixedClock implements IClock { now(): number { return 0; } }
+
+class BaseWithCtor {
+  constructor(readonly dep: string) {}
+}
+
+@Module({})
+export class InheritedBadModule extends BaseWithCtor {}
+
+@Injectable()
+export class BadMembers {
+  @Inject(TOKEN)
+  get value(): unknown { return undefined; }
+
+  @Inject(TOKEN)
+  set value(_v: unknown) {}
+
+  @Inject(TOKEN)
+  init(): void {}
+}
+
+const args: [typeof FixedClock] = [FixedClock];
+export const spreadBind = bind<IClock>(...args);
+export const optBind = bind?.<IClock>(FixedClock);
+export const refBind = bind<IClock>;
+`,
+  });
+
+  const result = scanDi(root);
+  const codes = result.diagnostics.map((diag) => diag.code);
+  assert.deepEqual(codes, ['RUNDI1003', 'RUNDI1002', 'RUNDI1002', 'RUNDI1002', 'RUNDI1004', 'RUNDI1004', 'RUNDI1004']);
+});

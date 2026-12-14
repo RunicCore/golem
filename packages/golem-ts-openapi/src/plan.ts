@@ -80,7 +80,7 @@ export const DEFAULT_CONTROLLER_SUFFIXES: readonly string[] = ['.controller.ts']
 const BLOCK = 'ts-openapi';
 const DOCS_KEYS: readonly string[] = [
   'sources', 'suffixes', 'output', 'openapiVersion', 'info', 'servers',
-  'securitySchemes', 'tags', 'globalPrefix', 'uriVersioning', 'maxResultBytes',
+  'securitySchemes', 'tags', 'globalPrefix', 'uriVersioning', 'maxResultBytes', 'framework',
 ];
 
 function keys(value: unknown, allowed: readonly string[], label: string): asserts value is Record<string, unknown> {
@@ -158,7 +158,7 @@ function inputPath(directory: string, onInput: InputObserver | undefined, value:
 }
 
 /** One docs job of the block: the document it writes, the sources it reads and the options its generator receives. */
-function docsJob(context: PlanContext, entry: unknown, label: string, framework?: ControllerFramework): PlannedJob<ControllerContext> {
+function docsJob(context: PlanContext, entry: unknown, label: string, extensionFramework?: ControllerFramework): PlannedJob<ControllerContext> {
   const { directory, onInput } = context;
   keys(entry, DOCS_KEYS, label);
   const root = inputPath(directory, onInput, '.', `${label}.directory`);
@@ -179,6 +179,17 @@ function docsJob(context: PlanContext, entry: unknown, label: string, framework?
   const globalPrefix = optionalString(entry.globalPrefix, `${label}.globalPrefix`);
   const uriVersioning = controllerUriVersioning(entry.uriVersioning, `${label}.uriVersioning`);
   const maxResultBytes = entry.maxResultBytes === undefined ? undefined : positive(entry.maxResultBytes, `${label}.maxResultBytes`);
+  let entryFramework: ControllerFramework | undefined;
+  if (entry.framework !== undefined) {
+    if (entry.framework !== 'nest' && entry.framework !== 'runic') {
+      throw new Error(`${label}.framework must be "nest" or "runic".`);
+    }
+    entryFramework = entry.framework;
+  }
+  if (extensionFramework !== undefined && entryFramework !== undefined && extensionFramework !== entryFramework) {
+    throw new Error(`${label}.framework is "${entryFramework}", which conflicts with ${BLOCK}.extensions.${extensionFramework}.`);
+  }
+  const effectiveFramework = entryFramework ?? extensionFramework;
   const id = `docs:${path.relative(directory, output)}`;
   return {
     facts: {
@@ -212,7 +223,7 @@ function docsJob(context: PlanContext, entry: unknown, label: string, framework?
       ...(globalPrefix === undefined ? {} : { globalPrefix }),
       ...(uriVersioning === undefined ? {} : { uriVersioning }),
       ...(maxResultBytes === undefined ? {} : { maxResultBytes }),
-      ...(framework === 'runic' ? { framework } : {}),
+      ...(effectiveFramework === 'runic' ? { framework: 'runic' as const } : {}),
     },
   };
 }

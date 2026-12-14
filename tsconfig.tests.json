@@ -17,8 +17,7 @@
     "tsBuildInfoFile": ".build/tests.tsbuildinfo"
   },
   "include": [
-    "tests/**/*.ts",
-    "tests/di/**/*.ts"
+    "tests/**/*.ts"
   ],
   "exclude": [
     "tests/fixtures/**"

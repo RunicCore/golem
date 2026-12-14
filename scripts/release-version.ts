@@ -8,6 +8,7 @@ const PUBLIC_PACKAGE_NAMES = [
   '@exprtlabs/golem-model',
   '@exprtlabs/golem-openapi-ts',
   '@exprtlabs/golem-ts-openapi',
+  '@exprtlabs/golem-di',
 ] as const;
 
 type PublicPackageName = (typeof PUBLIC_PACKAGE_NAMES)[number];

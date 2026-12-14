@@ -163,6 +163,7 @@
       "packages/golem-model/src",
       "packages/golem-openapi-ts/src",
       "packages/golem-ts-openapi/src",
+      "packages/golem-di/src",
       "scripts",
       "tests",
       "examples"

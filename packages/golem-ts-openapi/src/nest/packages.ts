@@ -4,13 +4,11 @@ import { assertNever } from '@exprtlabs/golem/internal/generator-support';
 /** The package of the Nest framework decorators (`@Controller`, `@Body`, `@Version`). */
 export const NEST_COMMON = '@nestjs/common' as const;
 /** The package of the Swagger decorators (`@ApiProperty`, `@ApiOperation`). */
-export const NEST_SWAGGER = '@nestjs/swagger' as const;
+const NEST_SWAGGER = '@nestjs/swagger' as const;
 /** The package of the Runic framework and OpenAPI decorators (`@Controller`, `@Body`, `@ApiOperation`). */
-export const RUNIC_CORE = '@runic/core' as const;
+const RUNIC_CORE = '@runic/core' as const;
 /** The package of the stamp decorators that the rewrite writes. */
 export const OWN_PACKAGE = '@exprtlabs/golem-ts-openapi' as const;
-/** The packages that `decoratorIdentity` and `decoratorPackageOf` name a Nest decorator by. */
-export const DECORATOR_PACKAGES: readonly string[] = [NEST_COMMON, NEST_SWAGGER];
 
 export type ControllerFramework = 'nest' | 'runic';
 

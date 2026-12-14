@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import * as ts from '@exprtlabs/golem/internal/ts';
 import { parameterIdentity } from '@exprtlabs/golem/internal/generator-support';
 import {
@@ -24,7 +26,7 @@ import {
   unionModelIds,
 } from './analysis-utils.js';
 import { isStaticArray } from '@exprtlabs/golem/internal/static-value';
-import { arrayItemNode, staticDecoratorKey } from '@exprtlabs/golem/internal/type-analysis';
+import { arrayItemNode, resolveSymbol, staticDecoratorKey } from '@exprtlabs/golem/internal/type-analysis';
 import type { DecoratorCatalog } from './packages.js';
 import { decoratorOptions, headerOptionsList, inApplicationOrder, readString, type DecoratorOptions, type MetadataReader } from './metadata.js';
 import { callArguments, decoratorsOf, staticObject } from './symbols.js';
@@ -384,17 +386,52 @@ function arrayFieldPath(checker: ts.TypeChecker, type: ts.Type, node: ts.Node, s
   return undefined;
 }
 
+const runicCorePackageRootCache = new Map<string, string | undefined>();
+
+/** Finds the enclosing `@runic/core` package root for `fileName`, cached by directory. */
+function findRunicCorePackageRoot(fileName: string): string | undefined {
+  const startDir = path.dirname(fileName);
+  if (runicCorePackageRootCache.has(startDir)) return runicCorePackageRootCache.get(startDir);
+  const visited: string[] = [];
+  let dir = startDir;
+  let found: string | undefined;
+  for (;;) {
+    if (runicCorePackageRootCache.has(dir)) {
+      found = runicCorePackageRootCache.get(dir);
+      break;
+    }
+    visited.push(dir);
+    const manifestPath = path.join(dir, 'package.json');
+    if (fs.existsSync(manifestPath)) {
+      try {
+        const parsed: unknown = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        if (parsed !== null && typeof parsed === 'object' && 'name' in parsed && typeof parsed.name === 'string') {
+          found = parsed.name === '@runic/core' ? dir : undefined;
+          break;
+        }
+      } catch {
+        // Ignore unreadable package.json and continue walking up.
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  for (const d of visited) runicCorePackageRootCache.set(d, found);
+  return found;
+}
+
 /** True when a `@runic/core` decorator originates from the `@runic/core/http` kernel rather than a custom-param subpath (e.g. `@JWTContent`, `@RequestTraceContext`). */
 function isRunicHttpParameterDecorator(checker: ts.TypeChecker, item: DecoratorInfo): boolean {
-  let sym = checker.getSymbolAtLocation(item.expression);
-  if (sym && (sym.flags & ts.SymbolFlags.Alias) !== 0) {
-    sym = checker.getAliasedSymbol(sym);
-  }
+  const sym = resolveSymbol(checker, checker.getSymbolAtLocation(item.expression));
   const declarations = sym?.declarations;
   if (!declarations || declarations.length === 0) return false;
   return declarations.some((decl: ts.Declaration) => {
-    const file = decl.getSourceFile().fileName.replace(/\\/g, '/');
-    return /(?:^|\/)http(?:\/|\.(?:[cm]?[jt]s|d\.[cm]?ts)$)/.test(file);
+    const file = decl.getSourceFile().fileName;
+    const pkgRoot = findRunicCorePackageRoot(file);
+    if (pkgRoot === undefined) return false;
+    const rel = path.relative(pkgRoot, file).replace(/\\/g, '/');
+    return rel.startsWith('http/') || rel.startsWith('dist/http/') || /^(?:dist\/)?http\.(?:[cm]?[jt]s|d\.[cm]?ts)$/.test(rel);
   });
 }
 
@@ -424,8 +461,10 @@ export function parseParameters(
           return;
         }
         case 'skip': return;
-        case 'reject':
-          throw new TsToOpenApiError(diagnostic(parameter.getSourceFile(), parameter, TsToOpenApiDiagnosticCode.UnsupportedNestParameter, `Nest parameter decorator @${injected} injects runtime request state and has no OpenAPI parameter mapping.`));
+        case 'reject': {
+          const frameworkName = context.catalog.kind === 'runic' ? 'Runic' : 'Nest';
+          throw new TsToOpenApiError(diagnostic(parameter.getSourceFile(), parameter, TsToOpenApiDiagnosticCode.UnsupportedNestParameter, `${frameworkName} parameter decorator @${injected} injects runtime request state and has no OpenAPI parameter mapping.`));
+        }
         default: {
           const unhandled: never = handling;
           return unhandled;

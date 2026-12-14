@@ -19,13 +19,13 @@ import {
   serdeTypeName,
 } from '@exprtlabs/golem/internal/type-analysis';
 
-export type TypeScript = typeof ts;
+type TypeScript = typeof ts;
 
-export const CODE_NO_CODEC = 'RUNM1071';
+const CODE_NO_CODEC = 'RUNM1071';
 /** A `@Body()` or `@Query()` parameter, whole or one field, whose type is no golem model. An error unless `nonModelInputs: warn` is set. */
 export const CODE_NOT_A_MODEL = 'RUNM1081';
 /** A field of a `@Headers()` model whose name has an uppercase letter: Node lowercases header names and golem matches field names exactly, so no request carries it. */
-export const CODE_HEADER_FIELD_CASE = 'RUNM1092';
+const CODE_HEADER_FIELD_CASE = 'RUNM1092';
 /** An anonymous `export default class` controller cannot be registered by name with `registerRunicRouteCodec`. */
 export const CODE_ANONYMOUS_CONTROLLER = 'RUNM1094';
 
@@ -105,7 +105,7 @@ export function wholeHeadersDecoratorOf(
 }
 
 /** The fields of a model type that a header can carry: its data properties, without the type-only brands and tags of golem and the methods of a class. */
-export function headerFields({ ts, checker }: RewriteScope, type: ts.Type): readonly string[] {
+function headerFields({ ts, checker }: RewriteScope, type: ts.Type): readonly string[] {
   return checker.getPropertiesOfType(type)
     .filter((property) => (property.flags & ts.SymbolFlags.Method) === 0
       && !isGeneratedBrandKey(checker, property) && !isGolemTagKey(checker, property) && !isSymbolKeyedProperty(checker, property))
@@ -113,7 +113,7 @@ export function headerFields({ ts, checker }: RewriteScope, type: ts.Type): read
 }
 
 /** A union of golem models and the property whose literal value picks the member. */
-export interface ModelUnion {
+interface ModelUnion {
   readonly property: string;
   readonly variants: readonly { readonly values: readonly DiscriminatorValue[]; readonly id: string; readonly name: ts.EntityName }[];
 }
@@ -262,14 +262,14 @@ function tagThroughAliasFault({ ts, checker }: RewriteScope, model: ts.TypeNode)
 }
 
 /** Where a type stands. Only an input parameter can be a union of models; `text` is true for a query, whose tag is text. */
-export type BindingTypeSite = { readonly kind: 'input'; readonly text: boolean } | { readonly kind: 'return' } | { readonly kind: 'headers' };
+type BindingTypeSite = { readonly kind: 'input'; readonly text: boolean } | { readonly kind: 'return' } | { readonly kind: 'headers' };
 
 /** What a parameter or return type binds to. */
 export function resolveModelBinding(
   scope: RewriteScope,
   typeNode: ts.TypeNode,
   site: BindingTypeSite,
-  interceptorName = 'NestModelInterceptor',
+  interceptorName: string,
 ): ModelBinding {
   const { ts, checker, core, file } = scope;
   const walked = modelTypeNode(ts, typeNode, false);
@@ -294,7 +294,7 @@ export function resolveModelBinding(
 }
 
 /** Result of analyzing a whole `@Headers()` parameter's model binding and header field casing. */
-export type HeadersAnalysisResult =
+type HeadersAnalysisResult =
   | { readonly kind: 'skip' }
   | { readonly kind: 'diagnostic'; readonly diagnostics: readonly GolemDiagnostic[] }
   | { readonly kind: 'bound'; readonly id: string; readonly name?: ts.EntityName; readonly diagnostics: readonly GolemDiagnostic[] };
@@ -303,7 +303,7 @@ export type HeadersAnalysisResult =
 export function analyzeHeadersParameter(
   scope: RewriteScope,
   typeNode: ts.TypeNode,
-  interceptorName = 'NestModelInterceptor',
+  interceptorName: string,
 ): HeadersAnalysisResult {
   const { checker, core } = scope;
   const { id, golemModel, label, array, name, defaultExport } = resolveModelBinding(scope, typeNode, { kind: 'headers' }, interceptorName);
@@ -386,7 +386,7 @@ export function handlerInputModel(binding: ModelBinding): string {
   return `${binding.id}${binding.array ? '[]' : ''}`;
 }
 
-export interface HandlerInputFault {
+interface HandlerInputFault {
   readonly parameter: ts.ParameterDeclaration;
   readonly paramIndex: number;
   readonly decorator: string;
@@ -401,8 +401,8 @@ export interface HandlerInputFault {
 export function handlerInputFaults(
   file: ts.SourceFile,
   inputs: readonly HandlerInput[],
-  interceptorName = 'NestModelInterceptor',
-  frameworkLabel = 'Nest',
+  interceptorName: string,
+  frameworkLabel: string,
 ): readonly HandlerInputFault[] {
   const faults: HandlerInputFault[] = [];
   const expression = ({ node }: HandlerInput): string => `@${node.expression.getText(file)}`;

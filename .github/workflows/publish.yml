@@ -1,4 +1,4 @@
-# Stages the four golem packages on npm when a release tag (v*) is pushed; a maintainer approves each one on
+# Stages the five golem packages on npm when a release tag (v*) is pushed; a maintainer approves each one on
 # npmjs.com or with `npm stage approve` before it is public.
 # npm trusts this workflow by OIDC (trusted publishing), so it needs no token and adds provenance.
 name: Publish
@@ -27,7 +27,7 @@ jobs:
           cache: npm
       - name: Check that the tag names the package version
         run: |
-          for package in golem golem-model golem-openapi-ts golem-ts-openapi; do
+          for package in golem golem-model golem-openapi-ts golem-ts-openapi golem-di; do
             version=$(node -p "require('./packages/$package/package.json').version")
             if [ "$GITHUB_REF_NAME" != "v$version" ]; then
               echo "::error::Tag $GITHUB_REF_NAME does not match $package $version; tag v$version, or set that version in the package files."

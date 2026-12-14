@@ -6,7 +6,7 @@ import type { RewriteCore } from '@exprtlabs/golem/generator-api';
 import { REWRITE_IMPORT_PREFIX } from '@exprtlabs/golem/rewrite';
 import { decoratorIdentity, decoratorPackageOf, resolveSymbol, resolvedSymbolAt } from '@exprtlabs/golem/internal/type-analysis';
 
-export type TypeScript = typeof ts;
+type TypeScript = typeof ts;
 
 /** Shared per-file analysis context passed through all helpers. */
 export interface DiScope {
@@ -17,7 +17,7 @@ export interface DiScope {
   readonly file: ts.SourceFile;
 }
 
-export const DI_PACKAGES: readonly string[] = ['@hyperts/di', '@runic/core'];
+const DI_PACKAGES: readonly string[] = ['@hyperts/di', '@runic/core'];
 export const DI_RUNTIME_MODULE = '@hyperts/di';
 export const DI_INTERNAL_MODULE = '@hyperts/di/internal';
 
@@ -43,7 +43,7 @@ export type LifecycleMethodName =
   | 'beforeApplicationShutdown'
   | 'onApplicationShutdown';
 
-export interface LifecycleHookEntry {
+interface LifecycleHookEntry {
   readonly interfaceName: LifecycleInterfaceName;
   readonly methodName: LifecycleMethodName;
 }
@@ -71,9 +71,12 @@ export const CODE_MODULE_CTOR_PARAMS = 'RUNDI1003';
 export const CODE_INVALID_BIND_TYPE = 'RUNDI1004';
 export const CODE_ANONYMOUS_CLASS = 'RUNDI1005';
 
-export function assertNever(value: never): never {
-  throw new Error(`Unexpected value in exhaustive switch: ${String(value)}`);
+interface OwningPackageInfo {
+  readonly name: string;
+  readonly root: string;
 }
+
+const owningPackageCache = new Map<string, OwningPackageInfo | undefined>();
 
 function matchesDiPackage(source: string | undefined): boolean {
   if (source === undefined) return false;
@@ -91,24 +94,37 @@ function importedModuleSpecifierOf(ts: TypeScript, declaration: ts.Declaration):
   return undefined;
 }
 
-function owningPackageNameOfFile(fileName: string): string | undefined {
-  let dir = path.dirname(fileName);
+/** Walks upward from `fileName`'s directory to the nearest `package.json` with a string `name`, cached by directory. */
+export function owningPackageInfo(fileName: string): OwningPackageInfo | undefined {
+  const startDir = path.dirname(fileName);
+  if (owningPackageCache.has(startDir)) return owningPackageCache.get(startDir);
+  const visited: string[] = [];
+  let dir = startDir;
+  let found: OwningPackageInfo | undefined;
   for (;;) {
+    if (owningPackageCache.has(dir)) {
+      found = owningPackageCache.get(dir);
+      break;
+    }
+    visited.push(dir);
     const manifestPath = path.join(dir, 'package.json');
     if (fs.existsSync(manifestPath)) {
       try {
         const parsed: unknown = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
         if (parsed !== null && typeof parsed === 'object' && 'name' in parsed && typeof parsed.name === 'string') {
-          return parsed.name;
+          found = { name: parsed.name, root: dir };
+          break;
         }
       } catch {
         // Ignore unreadable package.json and continue walking up.
       }
     }
     const parent = path.dirname(dir);
-    if (parent === dir) return undefined;
+    if (parent === dir) break;
     dir = parent;
   }
+  for (const d of visited) owningPackageCache.set(d, found);
+  return found;
 }
 
 /** Whether `symbol` (or its resolved alias target) belongs to a package in `DI_PACKAGES`. */
@@ -120,7 +136,7 @@ function isSymbolFromDiPackage(scope: DiScope, symbol: ts.Symbol): boolean {
   ];
   for (const declaration of declarations) {
     if (matchesDiPackage(importedModuleSpecifierOf(scope.ts, declaration))) return true;
-    if (matchesDiPackage(owningPackageNameOfFile(declaration.getSourceFile().fileName))) return true;
+    if (matchesDiPackage(owningPackageInfo(declaration.getSourceFile().fileName)?.name)) return true;
   }
   return false;
 }
@@ -145,13 +161,29 @@ export function hasTargetClassDecorator(scope: DiScope, node: ts.Node): boolean 
   return false;
 }
 
+/** Whether `expression` is a direct `bind` identifier or `ns.bind` namespace import access from a recognized DI package. */
+export function isDiBindCallee(scope: DiScope, expression: ts.Expression): boolean {
+  const { ts, checker } = scope;
+  let callee: ts.Expression = expression;
+  while (ts.isParenthesizedExpression(callee)) callee = callee.expression;
+
+  if (ts.isPropertyAccessExpression(callee)) {
+    if (!ts.isIdentifier(callee.expression)) return false;
+    const receiverSym = checker.getSymbolAtLocation(callee.expression);
+    const isNamespaceImport = (receiverSym?.declarations ?? []).some((decl) => ts.isNamespaceImport(decl));
+    if (!isNamespaceImport) return false;
+  } else if (!ts.isIdentifier(callee)) {
+    return false;
+  }
+
+  const symbol = resolvedSymbolAt(checker, callee);
+  if (symbol?.getName() !== 'bind') return false;
+  return decoratorPackageOf(checker, callee, DI_PACKAGES) !== undefined;
+}
+
 /** Whether `call` invokes `bind` exported by a recognized DI package. */
 export function isDiBindCall(scope: DiScope, call: ts.CallExpression): boolean {
-  let callee: ts.Expression = call.expression;
-  while (scope.ts.isParenthesizedExpression(callee)) callee = callee.expression;
-  const symbol = resolvedSymbolAt(scope.checker, callee);
-  if (symbol?.getName() !== 'bind') return false;
-  return decoratorPackageOf(scope.checker, callee, DI_PACKAGES) !== undefined;
+  return isDiBindCallee(scope, call.expression);
 }
 
 /** Whether `expression` invokes `describeClass` exported by a recognized DI package (or its rewritten helper). */
@@ -205,10 +237,23 @@ export function hasBlockBody(ts: TypeScript, node: ts.Node): boolean {
 }
 
 /** Returns the explicit constructor implementation directly declared on `cls`, if any. */
-export function findExplicitConstructor(ts: TypeScript, cls: ts.ClassDeclaration): ts.ConstructorDeclaration | undefined {
+export function findExplicitConstructor(ts: TypeScript, cls: ts.ClassLikeDeclaration): ts.ConstructorDeclaration | undefined {
   for (const member of cls.members) {
     if (ts.isConstructorDeclaration(member) && hasBlockBody(ts, member)) {
       return member;
+    }
+  }
+  return undefined;
+}
+
+/** Returns the constructor parameter count declared directly on `cls` (including ambient/declaration constructors), or undefined if none. */
+export function findConstructorParamCount(ts: TypeScript, cls: ts.ClassLikeDeclaration): number | undefined {
+  const explicit = findExplicitConstructor(ts, cls);
+  if (explicit !== undefined) return explicit.parameters.length;
+  if (cls.getSourceFile().isDeclarationFile || hasDeclareModifier(ts, cls)) {
+    const ctors = cls.members.filter((member) => ts.isConstructorDeclaration(member));
+    if (ctors.length > 0) {
+      return Math.max(...ctors.map((ctor) => ctor.parameters.length));
     }
   }
   return undefined;

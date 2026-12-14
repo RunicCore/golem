@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publishes the four golem packages to npm in dependency order. Run it after `npm run build && npm run build:scripts`:
+# Publishes the five golem packages to npm in dependency order. Run it after `npm run build && npm run build:scripts`:
 # each package's prepack builds it again and runs the package checks.
 #
 #   publish-packages.sh publish [npm options]  publishes each package now, with the maintainer's two-factor sign-in.
@@ -18,7 +18,7 @@ esac
 shift
 
 cd "$(dirname "$0")/.."
-for package in golem golem-model golem-openapi-ts golem-ts-openapi; do
+for package in golem golem-model golem-openapi-ts golem-ts-openapi golem-di; do
   manifest="./packages/$package/package.json"
   name=$(node -p "require('$manifest').name")
   version=$(node -p "require('$manifest').version")

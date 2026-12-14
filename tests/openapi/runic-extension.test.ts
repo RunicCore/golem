@@ -11,8 +11,8 @@ import { generate as generateOpenApi } from '#ts-openapi/generator';
 import { plan } from '#ts-openapi/plan';
 import { defaultModelOutput } from '@exprtlabs/golem-model/plan';
 import { LibError } from '@exprtlabs/golem/errors';
-import { getRunicRouteCodecSpec, registerRunicRouteCodec } from '@exprtlabs/golem-ts-openapi/internal/runic-runtime';
-import { decodeRunicQuery, getRunicRouteCodec } from '@exprtlabs/golem-ts-openapi/runic';
+import { getRunicRouteCodecSpec, registerRunicRouteCodec } from '#ts-openapi/runtime/runic-binding';
+import { decodeRunicQuery, getRunicRouteCodec } from '#ts-openapi/runtime/runic';
 import { writeGeneratedArtifacts, type FixtureScope } from '../fixture-project.js';
 import { createControllerFixture } from '../fixture-templates/controllers/project.js';
 import { documentOf } from '../golem-ts-openapi/openapi-document.js';
@@ -640,6 +640,7 @@ test('runic source and runtime modules contain zero @nestjs/common, @nestjs/swag
     path.join(srcRoot, 'runic/rewrite-participant.ts'),
     path.join(srcRoot, 'runtime/runic-binding.ts'),
     path.join(srcRoot, 'runtime/runic.ts'),
+    path.join(srcRoot, 'runtime/wire-binding.ts'),
   ];
   const forbidden = [/@nestjs\/common/, /@nestjs\/swagger/, /\brxjs\b/, /Reflect\.defineMetadata/, /Reflect\.getMetadata/];
   for (const file of filesToAudit) {
@@ -715,4 +716,190 @@ test('plan.declare accepts extensions: { runic: {} }, sets framework: runic on d
     }),
     /nonModelInputs must be "warn" or "error"/,
   );
+
+  // docs[].framework: 'runic' works without extensions.runic.
+  const frameworkOnlyJobs = plan.declare({
+    ...baseContext,
+    block: {
+      docs: [{
+        output: 'generated/openapi.json',
+        framework: 'runic',
+        info: { title: 'Runic Docs Only', version: '1.0.0' },
+      }],
+    },
+  });
+  assert.equal(frameworkOnlyJobs.length, 1);
+  assert.equal(frameworkOnlyJobs[0]?.options.framework, 'runic');
+
+  // Conflicting extensions and docs[].framework is rejected.
+  assert.throws(
+    () => plan.declare({
+      ...baseContext,
+      block: {
+        extensions: { nest: {} },
+        docs: [{
+          output: 'generated/openapi.json',
+          framework: 'runic',
+          info: { title: 'Conflict', version: '1.0.0' },
+        }],
+      },
+    }),
+    /conflicts with ts-openapi\.extensions\.nest/,
+  );
+});
+
+test('handlerInputFaults in warn mode replaces existing slot without duplicate paramIndex entries, composed decorators emit returns, and double scan is idempotent', (t: TestContext) => {
+  const conflictPath = 'src/conflict.controller.ts';
+  const basePath = 'src/base.controller.ts';
+  const root = runicProject(t, {
+    'src/order.model.ts': RUNIC_MODELS_SOURCE,
+    [conflictPath]: `import { Body, Controller, Post } from '@runic/core/http';
+import type { TOrderFilter, TOrderInput } from './order.model.js';
+
+@Controller('conflict')
+export class ConflictController {
+  @Post()
+  mixed(@Body() whole: TOrderInput, @Body('x') part: TOrderFilter): number {
+    void whole;
+    void part;
+    return 1;
+  }
+}
+`,
+    [basePath]: `import type { TOrder } from './order.model.js';
+
+function ComposedRoute(): MethodDecorator {
+  return () => {};
+}
+
+export class BaseHandler {
+  @ComposedRoute()
+  getOrder(): TOrder {
+    return { id: '1', amount: 1 };
+  }
+}
+`,
+  });
+
+  const warnScan = scanRunic(root, 'warn');
+  const conflictCode = rewritten(root, warnScan, conflictPath);
+  const match = /__golem_registerRunicRouteCodec\(ConflictController, "mixed", (\{.*\})\);/.exec(conflictCode);
+  assert.ok(match?.[1], `missing mixed registration:\n${conflictCode}`);
+  const parsed = JSON.parse(match[1]) as { body?: { kind: string; paramIndex: number }[] };
+  assert.equal(parsed.body?.length, 2, `expected 2 unique body slots, got:\n${match[1]}`);
+  assert.deepEqual(parsed.body?.map((s) => [s.paramIndex, s.kind]), [[0, 'codec'], [1, 'fault']]);
+
+  // Composed decorator on non-@Controller base class emits return codec.
+  const baseCode = rewritten(root, warnScan, basePath);
+  const orderId = codecIdOf(root, 'src/order.model.ts', 'TOrder');
+  assert.ok(baseCode.includes(`__golem_registerRunicRouteCodec(BaseHandler, "getOrder", ${JSON.stringify({ returns: { id: orderId, array: false } })});`), baseCode);
+
+  // Re-scanning an already-rewritten file is idempotent (zero edits).
+  fs.writeFileSync(path.join(root, basePath), baseCode);
+  const rescan = scanRunic(root, 'warn');
+  assert.equal(rescan.files.get(basePath), undefined, 'already-rewritten file must not receive duplicate registrations');
+});
+
+test('custom @runic/core parameter decorator under a /http/ ancestor directory is skipped rather than rejected', async (t: TestContext) => {
+  const root = createControllerFixture(t, {
+    prefix: 'golem-http-parent-',
+    packageName: 'golem-http-parent',
+    sourceFile: 'src/auth.controller.ts',
+    source: `import { Controller, Get } from '@runic/core/http';
+import { JWTContent } from '@runic/core/auth';
+
+@Controller('me')
+export class AuthController {
+  @Get()
+  me(@JWTContent() jwt: { sub: string }): string {
+    return jwt.sub;
+  }
+}
+`,
+    files: {
+      'node_modules/@runic/core/package.json': `${JSON.stringify({
+        name: '@runic/core',
+        version: '0.0.0',
+        type: 'module',
+        exports: {
+          './http': { types: './dist/http/index.d.ts', default: './dist/http/index.js' },
+          './auth': { types: './dist/auth/index.d.ts', default: './dist/auth/index.js' },
+        },
+      }, null, 2)}\n`,
+      'node_modules/@runic/core/dist/http/index.d.ts': RUNIC_CORE_HTTP_DTS,
+      'node_modules/@runic/core/dist/http/index.js': 'export {};\n',
+      'node_modules/@runic/core/dist/auth/index.d.ts': 'export declare function JWTContent(): ParameterDecorator;\n',
+      'node_modules/@runic/core/dist/auth/index.js': 'export {};\n',
+    },
+  });
+
+  // Create a nested workspace under an ancestor directory literally named "http" to prove package-root-relative matching.
+  const nestedHttpRoot = path.join(root, 'http', 'app');
+  fs.mkdirSync(nestedHttpRoot, { recursive: true });
+  fs.cpSync(path.join(root, 'package.json'), path.join(nestedHttpRoot, 'package.json'));
+  fs.cpSync(path.join(root, 'tsconfig.json'), path.join(nestedHttpRoot, 'tsconfig.json'));
+  fs.cpSync(path.join(root, 'src'), path.join(nestedHttpRoot, 'src'), { recursive: true });
+  fs.cpSync(path.join(root, 'node_modules'), path.join(nestedHttpRoot, 'node_modules'), { recursive: true });
+
+  const doc = documentOf(await generateOpenApi({
+    root: nestedHttpRoot,
+    output: path.join(nestedHttpRoot, 'openapi.json'),
+    openapiVersion: '3.1.2',
+    framework: 'runic',
+    info: { title: 'Auth API', version: '1.0.0' },
+    profile: { validation: false },
+  }));
+  assert.ok(doc.paths['/me']?.get, 'expected /me GET route without UnrepresentableNestParameter error');
+});
+
+test('decodeHeaders strips empty strings with strip:true and getRunicRouteCodec caches fault-free routes only', () => {
+  const hdrId = 'RunicHeadersDecode_12345678';
+  const lateId = 'RunicLateCodec_87654321';
+  let capturedWire: unknown;
+  let capturedOptions: unknown;
+  registerPassThroughCodec(hdrId, {
+    fromWireFormat: (wire, options) => {
+      capturedWire = wire;
+      capturedOptions = options;
+      return wire;
+    },
+  });
+
+  class CacheController {
+    ok(_h: unknown) { return undefined; }
+    late(_b: unknown) { return undefined; }
+  }
+  registerRunicRouteCodec(CacheController, 'ok', {
+    headers: [{ kind: 'codec', paramIndex: 0, id: hdrId, array: false }],
+  });
+  registerRunicRouteCodec(CacheController, 'late', {
+    body: [{ kind: 'codec', paramIndex: 0, id: lateId, array: false }],
+  });
+
+  // Fault-free resolution is cached (same object identity).
+  const first = getRunicRouteCodec(CacheController, 'ok');
+  const second = getRunicRouteCodec(CacheController, 'ok');
+  assert.ok(first !== undefined);
+  assert.equal(first, second, 'fault-free route codec must be cached by WeakMap');
+
+  const hdrSlot = first.headers?.[0];
+  assert.equal(hdrSlot?.kind, 'codec');
+  if (hdrSlot?.kind === 'codec') {
+    assert.ok(hdrSlot.decodeHeaders);
+    hdrSlot.decodeHeaders({ 'x-trace': 'abc', 'x-empty': '', 'x-extra': 'drop' }, { failFast: true });
+    assert.equal(Object.getPrototypeOf(capturedWire), null);
+    assert.deepEqual({ ...(capturedWire as Record<string, unknown>) }, { 'x-trace': 'abc', 'x-extra': 'drop' });
+    assert.deepEqual(capturedOptions, { failFast: true, strip: true });
+  }
+
+  // Faulty resolution is NOT cached, so a late-registered codec resolves on the next call.
+  const before = getRunicRouteCodec(CacheController, 'late');
+  assert.equal(before?.body?.[0]?.kind, 'fault');
+  const lateCodec = registerPassThroughCodec(lateId);
+  const after = getRunicRouteCodec(CacheController, 'late');
+  assert.equal(after?.body?.[0]?.kind, 'codec');
+  if (after?.body?.[0]?.kind === 'codec') {
+    assert.equal(after.body[0].codec, lateCodec);
+  }
+  assert.equal(getRunicRouteCodec(CacheController, 'late'), after, 'now-healthy route codec is cached');
 });

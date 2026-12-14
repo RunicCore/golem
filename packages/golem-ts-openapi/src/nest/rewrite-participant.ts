@@ -58,7 +58,7 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
     ? 'Generation continues, because golem.yaml sets nonModelInputs: warn.'
     : 'An app with its own interceptor can set nonModelInputs: warn on the nest extension in golem.yaml.';
   const bindParameter = (typeNode: ts.TypeNode, decorator: string): ModelBinding =>
-    resolveModelBinding(scope, typeNode, { kind: 'input', text: decorator === 'Query' });
+    resolveModelBinding(scope, typeNode, { kind: 'input', text: decorator === 'Query' }, INTERCEPTOR_NAME);
 
   /** The inputs of one handler that the interceptor converts together: `handlerInputFaults` reports the limits they set on each other. */
   const visitHandler = (method: ts.MethodDeclaration): void => {
@@ -73,7 +73,7 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
       if (inputConversion(binding, field) !== 'converted') return;
       inputs.push({ parameter, paramIndex, decorator, node, field, array: binding.array, model: handlerInputModel(binding) });
     });
-    for (const { parameter, message } of handlerInputFaults(file, inputs)) {
+    for (const { parameter, message } of handlerInputFaults(file, inputs, INTERCEPTOR_NAME, 'Nest')) {
       diagnostics.push(core.locate(parameter, CODE_NOT_A_MODEL, `${message} ${nonModelAdvice}`, nonModelSeverity));
     }
   };
@@ -141,7 +141,7 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
     if (!method.type || !method.body || !ts.isClassLike(method.parent) || (ts.getDecorators(method) ?? []).length === 0) return;
     const returned = modelTypeNode(ts, method.type, true);
     if (!returned || hasDecorator(scope, method, NEST_RETURN_DECORATOR)) return;
-    const { id, primitive, name } = resolveModelBinding(scope, returned.model, { kind: 'return' });
+    const { id, primitive, name } = resolveModelBinding(scope, returned.model, { kind: 'return' }, INTERCEPTOR_NAME);
     if (primitive || id === '') return;
     edits.push(insertion(method.getStart(file), `@${REWRITE_IMPORT_PREFIX}${NEST_RETURN_DECORATOR}(${JSON.stringify(id)}${returned.array ? ', true' : ''}) `));
     core.importName(method, NEST_RETURN_DECORATOR, NEST_MODULE);

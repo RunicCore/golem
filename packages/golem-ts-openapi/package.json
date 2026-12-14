@@ -1,10 +1,11 @@
 {
   "name": "@exprtlabs/golem-ts-openapi",
   "version": "1.2.0",
-  "description": "Generate OpenAPI documents from TypeScript controllers without starting the application",
+  "description": "Generate OpenAPI documents and runtime route codecs from NestJS or Runic TypeScript controllers without starting the application",
   "keywords": [
     "openapi",
     "nestjs",
+    "runic",
     "typescript",
     "golem",
     "codegen",

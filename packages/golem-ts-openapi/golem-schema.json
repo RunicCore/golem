@@ -82,7 +82,8 @@
             },
             "additionalProperties": false
           },
-          "maxResultBytes": { "description": "The most bytes of JSON that a route path or version can fold to. The default is 1048576.", "type": "integer", "exclusiveMinimum": 0 }
+          "maxResultBytes": { "description": "The most bytes of JSON that a route path or version can fold to. The default is 1048576.", "type": "integer", "exclusiveMinimum": 0 },
+          "framework": { "description": "Controller framework whose decorators are scanned; omitted defaults to \"nest\" (or \"runic\" when extensions.runic is enabled).", "type": "string", "enum": ["nest", "runic"] }
         },
         "additionalProperties": false
       }
