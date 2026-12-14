@@ -152,6 +152,13 @@ function resolveHeritageInterfaceSymbol(
   );
 }
 
+function explicitTypeArguments(ts: DiScope['ts'], checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
+  const raw = type.aliasTypeArguments && type.aliasTypeArguments.length > 0
+    ? type.aliasTypeArguments
+    : checker.getTypeArguments(type);
+  return raw.filter((arg) => (arg.flags & ts.TypeFlags.TypeParameter) === 0 || checker.typeToString(arg) !== 'this');
+}
+
 /**
  * Formats a deterministic portable TypeId key:
  * - Intra-project files: `<portableRelPathFromRoot>:<TypeName>`
@@ -189,9 +196,7 @@ function formatTypeIdKey(
   }
 
   if (seen.has(type)) return baseKey;
-  const typeArgs = type.aliasTypeArguments && type.aliasTypeArguments.length > 0
-    ? type.aliasTypeArguments
-    : checker.getTypeArguments(type);
+  const typeArgs = explicitTypeArguments(scope.ts, checker, type);
   if (typeArgs.length === 0) return baseKey;
 
   const nextSeen = new Set(seen);
@@ -330,7 +335,7 @@ export function collectClassHierarchy(scope: DiScope, cls: ts.ClassDeclaration):
         // Generic base class instantiations (e.g. `extends BaseRepo<User>`) also provide their TypeId token.
         for (const base of clause.types) {
           const baseType = checker.getTypeAtLocation(base);
-          if (checker.getTypeArguments(baseType).length === 0) continue;
+          if (explicitTypeArguments(ts, checker, baseType).length === 0) continue;
           const target = heritageTargetNode(base);
           const baseSym = nonSyntheticSymbol(resolveSymbol(checker, baseType.getSymbol() ?? (target !== undefined ? resolvedSymbolAt(checker, target) : undefined)));
           if (
@@ -715,7 +720,7 @@ export function resolveParameterToken(
       core.readWrittenIn(decl);
     }
 
-    const typeArgs = checker.getTypeArguments(effectiveType);
+    const typeArgs = explicitTypeArguments(ts, checker, effectiveType);
     const isGenericInstantiation =
       typeArgs.length > 0 || (refNode?.typeArguments !== undefined && refNode.typeArguments.length > 0);
 
@@ -823,7 +828,7 @@ export function resolveBindTypeArgument(
   }
 
   if (isClassSymbol(ts, resolvedSym)) {
-    const isGeneric = checker.getTypeArguments(type).length > 0 || (typeNode.typeArguments?.length ?? 0) > 0;
+    const isGeneric = explicitTypeArguments(ts, checker, type).length > 0 || (typeNode.typeArguments?.length ?? 0) > 0;
     const refResolved = resolvedSymbolAt(checker, typeNode.typeName);
     const directClassRef = refResolved === resolvedSym ? typeNode.typeName : undefined;
 

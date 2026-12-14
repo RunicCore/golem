@@ -811,8 +811,8 @@ import { JWTContent } from '@runic/core/auth';
 @Controller('me')
 export class AuthController {
   @Get()
-  me(@JWTContent() jwt: { sub: string }): string {
-    return jwt.sub;
+  me(@JWTContent() jwt: { sub: string }): { sub: string } {
+    return { sub: jwt.sub };
   }
 }
 `,

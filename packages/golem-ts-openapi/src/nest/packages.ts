@@ -19,7 +19,7 @@ export interface DecoratorCatalog {
   readonly allPackages: readonly string[];
 }
 
-export const NEST_CATALOG: DecoratorCatalog = {
+const NEST_CATALOG: DecoratorCatalog = {
   kind: 'nest',
   httpPackages: [NEST_COMMON],
   openApiPackages: [NEST_SWAGGER],
