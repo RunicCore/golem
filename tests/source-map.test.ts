@@ -40,7 +40,29 @@ test('composeSourceMaps keeps 1-field unmapped inner segments unmapped and does 
   assert.deepEqual(decodeMappings(composed.mappings), [[
     [0, 0, 0, 0],
     [2, 0, 0, 0],
+    [5],
     [10, 0, 0, 10],
+  ]]);
+
+  // Leading unmapped positions emit no leading 1-field segment, and consecutive unmapped positions collapse to one.
+  const outerBoundaries: SourceMapV3 = {
+    version: 3,
+    sources: ['rewritten.ts'],
+    names: [],
+    mappings: encodeMappings([[
+      [0],
+      [1, 0, 0, 5],
+      [2, 0, 0, 0],
+      [4, 0, 0, 5],
+      [6],
+      [7, 0, 0, 6],
+      [9, 0, 0, 8],
+    ]]),
+  };
+  assert.deepEqual(decodeMappings(composeSourceMaps(outerBoundaries, inner).mappings), [[
+    [2, 0, 0, 0],
+    [4],
+    [9, 0, 0, 8],
   ]]);
 });
 

@@ -271,11 +271,17 @@ test('packageSpecifier canonicalizes symlinked package roots, rejects multi-star
     name: '@acme/pkg',
     exports: {
       './a/*/b/*': './dist/a/*/b/*.js',
+      './dup/*': './dist/dup/*/*.js',
       './ok/*': './dist/ok/*.js',
     },
   }));
   fs.writeFileSync(path.join(realPkg, 'dist/ok/a.js'), 'export const a = 1;\n');
   fs.writeFileSync(path.join(realPkg, 'dist/ok/b.js'), 'export const b = 2;\n');
+  fs.mkdirSync(path.join(realPkg, 'dist/dup/foo'), { recursive: true });
+  const dupMatchFile = path.join(realPkg, 'dist/dup/foo/foo.js');
+  const dupMismatchFile = path.join(realPkg, 'dist/dup/foo/bar.js');
+  fs.writeFileSync(dupMatchFile, 'export const foo = 1;\n');
+  fs.writeFileSync(dupMismatchFile, 'export const bar = 2;\n');
   fs.symlinkSync(realPkg, linkedPkg, 'dir');
 
   // Same package reached via symlink vs real path must resolve as same-package even when consumerRoot is external.
@@ -293,6 +299,14 @@ test('packageSpecifier canonicalizes symlinked package roots, rejects multi-star
   assert.deepEqual(
     packageSpecifier(path.join(realPkg, 'dist/ok/a.js'), consumer, consumerDir),
     { kind: 'package', specifier: '@acme/pkg/ok/a' },
+  );
+  assert.deepEqual(
+    packageSpecifier(dupMatchFile, consumer, consumerDir),
+    { kind: 'package', specifier: '@acme/pkg/dup/foo' },
+  );
+  assert.deepEqual(
+    packageSpecifier(dupMismatchFile, consumer, consumerDir),
+    { kind: 'unexported', packageName: '@acme/pkg', packageRoot: realPkg },
   );
   fs.mkdirSync(path.join(realPkg, 'dist/a/x/b'), { recursive: true });
   const multiStarFile = path.join(realPkg, 'dist/a/x/b/y.js');

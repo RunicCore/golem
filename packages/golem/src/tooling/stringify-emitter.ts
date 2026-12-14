@@ -825,13 +825,19 @@ function emitObjectStringify(
     lines.push(
       code`  for (const key of Object.keys(${value})) {`,
       ...(properties.length === 0 ? [] : [code`    if (${keyIsListed(identifier('key'), properties.map(([property]) => property))}) continue;`]),
-      code`    const ${EXTRA_VALUE} = ${value}[key];`,
-      code`    if (${EXTRA_VALUE} === undefined) continue;`,
+      ...(additional ? [
+        code`    const ${EXTRA_VALUE} = ${value}[key];`,
+        code`    if (${EXTRA_VALUE} === undefined) continue;`,
+      ] : []),
     );
     for (const { pattern, schema } of patterns) {
       const written = schema ? emitValue(schema, EXTRA_VALUE, ctx) : code`${rt.serde.stringifyJsonScalar}(${EXTRA_VALUE} as never)`;
       lines.push(
         code`    if (${patternConstant(ctx, pattern)}.test(key)) {`,
+        ...(additional ? [] : [
+          code`      const ${EXTRA_VALUE} = ${value}[key];`,
+          code`      if (${EXTRA_VALUE} === undefined) continue;`,
+        ]),
         code`      if (sep) out += ",";`,
         code`      out += ${rt.serde.stringifyJsonString}(key) + ":" + ${written};`,
         code`      sep = true;`,
@@ -2025,8 +2031,10 @@ function emitEncodedRecordStatements(
     lines.push(
       code`${indentation(indent)}for (const ${extraKey} of Object.keys(${sourceRecord})) {`,
       ...(fields.length === 0 ? [] : [code`${indentation(indent + 2)}if (${keyIsListed(extraKey, fields.map(([name]) => name))}) continue;`]),
-      code`${indentation(indent + 2)}const ${EXTRA_VALUE} = ${sourceRecord}[${extraKey}];`,
-      code`${indentation(indent + 2)}if (${EXTRA_VALUE} === undefined) continue;`,
+      ...(additional ? [
+        code`${indentation(indent + 2)}const ${EXTRA_VALUE} = ${sourceRecord}[${extraKey}];`,
+        code`${indentation(indent + 2)}if (${EXTRA_VALUE} === undefined) continue;`,
+      ] : []),
     );
     for (const { pattern, schema } of patterns) {
       const encoded = schema
@@ -2034,6 +2042,10 @@ function emitEncodedRecordStatements(
         : code`${rt.serde.withoutInstanceState}(${EXTRA_VALUE})`;
       lines.push(
         code`${indentation(indent + 2)}if (${patternConstant(ctx, pattern)}.test(${extraKey})) {`,
+        ...(additional ? [] : [
+          code`${indentation(indent + 4)}const ${EXTRA_VALUE} = ${sourceRecord}[${extraKey}];`,
+          code`${indentation(indent + 4)}if (${EXTRA_VALUE} === undefined) continue;`,
+        ]),
         code`${indentation(indent + 4)}${rt.conversion.defineModelProperty}(${out}, ${extraKey}, ${encoded});`,
         code`${indentation(indent + 4)}continue;`,
         code`${indentation(indent + 2)}}`,

@@ -32,7 +32,9 @@ export interface SourceMapV3 {
   readonly mappings: string;
 }
 
-export type MappingSegment = readonly [genCol: number, srcIndex: number, srcLine: number, srcCol: number];
+export type MappingSegment =
+  | readonly [genCol: number]
+  | readonly [genCol: number, srcIndex: number, srcLine: number, srcCol: number];
 
 const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const BASE64_VALUE = new Map([...BASE64].map((char, index) => [char, index]));
@@ -49,7 +51,7 @@ function encodeVlq(value: number): string {
   return out;
 }
 
-/** Encode per-line segments of absolute `[genCol, srcIndex, srcLine, srcCol]` values. */
+/** Encode per-line segments of absolute `[genCol]` or `[genCol, srcIndex, srcLine, srcCol]` values. */
 export function encodeMappings(lines: readonly (readonly MappingSegment[])[]): string {
   let srcIndex = 0;
   let srcLine = 0;
@@ -57,6 +59,11 @@ export function encodeMappings(lines: readonly (readonly MappingSegment[])[]): s
   return lines.map((segments) => {
     let genCol = 0;
     return segments.map((segment) => {
+      if (segment.length === 1) {
+        const encoded = encodeVlq(segment[0] - genCol);
+        genCol = segment[0];
+        return encoded;
+      }
       const encoded = encodeVlq(segment[0] - genCol) + encodeVlq(segment[1] - srcIndex) + encodeVlq(segment[2] - srcLine) + encodeVlq(segment[3] - srcCol);
       [genCol, srcIndex, srcLine, srcCol] = segment;
       return encoded;
@@ -142,15 +149,24 @@ const mappedSegments = (mappings: string): number[][][] => decodeMappings(mappin
  * output. `outer` describes one source (the rewritten file), so its `sources`
  * naming is ignored; the result's `sources` and `sourcesContent` come from
  * `inner`. Names are dropped. Output segments that land before the first inner
- * segment of their line, or on a line the inner map does not cover, are dropped.
+ * segment of their line, or on a line the inner map does not cover, are dropped;
+ * unmapped boundaries after a mapped segment emit a 1-field unmapped segment so
+ * earlier mappings do not bleed across unmapped ranges.
  */
 export function composeSourceMaps(outer: SourceMapV3, inner: SourceMapV3): SourceMapV3 {
   const innerLines = decodeMappings(inner.mappings);
-  const lines = mappedSegments(outer.mappings).map((line) => {
+  const lines = decodeMappings(outer.mappings).map((line) => {
     const composed: MappingSegment[] = [];
     for (const segment of line) {
+      const last = composed[composed.length - 1];
+      const prevMapped = last !== undefined && last.length >= 4;
+      if (segment.length < 4) {
+        if (prevMapped) composed.push([segment[0]]);
+        continue;
+      }
       const original = locate(innerLines, segment[2], segment[3]);
       if (original) composed.push([segment[0], ...original]);
+      else if (prevMapped) composed.push([segment[0]]);
     }
     return composed;
   });

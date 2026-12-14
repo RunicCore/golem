@@ -141,7 +141,7 @@ test('an installed package is no scanned input, and a file linked from outside n
 });
 
 /** A watcher over `folders` that records the `installed` flag of each tick, the errors it reports and each time it finds nothing to watch. */
-function ticking(t: TestContext, root: string, folders: readonly string[], files?: Pick<InputFiles, 'watch'>): { ticks: boolean[]; errors: Error[]; unwatchable: boolean[]; watcher: InputWatcher } {
+function ticking(t: TestContext, root: string, folders: readonly string[], files?: Partial<InputFiles>): { ticks: boolean[]; errors: Error[]; unwatchable: boolean[]; watcher: InputWatcher } {
   const ticks: boolean[] = [];
   const errors: Error[] = [];
   const unwatchable: boolean[] = [];
@@ -396,6 +396,32 @@ test('the folder of every input outside the root is scanned, a missing one inclu
   const created = scan.snapshot();
   fs.writeFileSync(missingInShared, 'export {};\n');
   assert.deepEqual(changedPaths(created, scan.snapshot()), [missingInShared]);
+});
+
+test('stat EACCES on ancestor node_modules reports cannotWatch without aborting sync, and EACCES on the only source folder triggers onUnwatchable', async (t) => {
+  const { root } = projectFolders(t);
+  const src = path.join(root, 'src');
+  const ancestorModules = path.join(path.dirname(root), 'node_modules');
+  const { ticks, errors, unwatchable } = ticking(t, root, [src], {
+    stat: (filename) => {
+      if (filename === ancestorModules) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      return realInputFiles.stat(filename);
+    },
+  });
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /golem cannot watch .*node_modules \(EACCES\)/);
+  assert.deepEqual(unwatchable, []);
+  await editUntil(() => fs.writeFileSync(path.join(src, 'a.model.ts'), 'export type TA = 3;\n'), () => ticks.length > 0, 'edit in src after ancestor stat EACCES');
+  assert.equal(ticks[0], false);
+
+  const blocked = ticking(t, root, [src], {
+    stat: (filename) => {
+      if (filename === src) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      return realInputFiles.stat(filename);
+    },
+  });
+  assert.deepEqual(blocked.unwatchable, [true]);
+  assert.equal(blocked.errors.at(-1)?.message, 'golem cannot watch any source folder, so it stops.');
 });
 
 function isInside(directory: string, filename: string): boolean {

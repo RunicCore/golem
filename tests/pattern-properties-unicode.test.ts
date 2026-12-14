@@ -65,13 +65,18 @@ export type TRecursivePattern = IModel<
   & AdditionalProperties<never>
 >;
 export class RecursivePattern extends model<TRecursivePattern>() {}
+
+export type TParentWithClosedPattern = IModel<{
+  child: ClosedPattern;
+}>;
+export class ParentWithClosedPattern extends model<TParentWithClosedPattern>() {}
 `,
   });
   fs.writeFileSync(path.join(project.root, 'golem.yaml'), 'version: 1\nmodel: {}\n');
   const buildResult = await buildModelProject(project.root);
   assert.equal(buildResult.code, 0, buildResult.stderr);
 
-  const { ClosedPattern, RecursivePattern } = await import(pathToFileURL(path.join(project.root, 'build/closed-pp.model.js')).href) as {
+  const { ClosedPattern, RecursivePattern, ParentWithClosedPattern } = await import(pathToFileURL(path.join(project.root, 'build/closed-pp.model.js')).href) as {
     readonly ClosedPattern: {
       new (values: Record<string, unknown>): Record<string, unknown>;
       parse(text: string): Record<string, unknown>;
@@ -83,6 +88,11 @@ export class RecursivePattern extends model<TRecursivePattern>() {}
     readonly RecursivePattern: {
       new (values: Record<string, unknown>): Record<string, unknown>;
       toWireFormat(value: unknown): Record<string, unknown>;
+    };
+    readonly ParentWithClosedPattern: {
+      new (values: Record<string, unknown>): Record<string, unknown>;
+      toWireFormat(value: unknown): Record<string, unknown>;
+      stringify(value: unknown): string;
     };
   };
 
@@ -126,6 +136,24 @@ export class RecursivePattern extends model<TRecursivePattern>() {}
   });
   assert.deepEqual(ClosedPattern.toWireFormat(custom, { strip: true }), { id: 'c1', 'x-at': iso });
   assert.equal(removedGetterCalls, 0);
+
+  // Closed IModel with patternProperties must not invoke unmatched enumerable getters during stringify or toWireFormat (direct or nested).
+  let privateGetterCalls = 0;
+  const withPrivateGetter = new ClosedPattern({ id: 'g1', 'x-at': new Date(iso) });
+  Object.defineProperty(withPrivateGetter, 'privateGetter', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      privateGetterCalls += 1;
+      throw new Error('unmatched enumerable getter must not run');
+    },
+  });
+  assert.deepEqual(JSON.parse(ClosedPattern.stringify(withPrivateGetter)), { id: 'g1', 'x-at': iso });
+  assert.deepEqual(ClosedPattern.toWireFormat(withPrivateGetter), { id: 'g1', 'x-at': iso });
+  const parent = new ParentWithClosedPattern({ child: withPrivateGetter });
+  assert.deepEqual(ParentWithClosedPattern.toWireFormat(parent), { child: { id: 'g1', 'x-at': iso } });
+  assert.deepEqual(JSON.parse(ParentWithClosedPattern.stringify(parent)), { child: { id: 'g1', 'x-at': iso } });
+  assert.equal(privateGetterCalls, 0);
 
   // Cycle detection walks patternProperties keys on closed IModel instances and throws LibError instead of RangeError.
   const cyclic = new RecursivePattern({ id: 'root' });

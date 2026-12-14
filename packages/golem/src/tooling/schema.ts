@@ -914,7 +914,7 @@ function descriptorSchema(
           && (variant.kind === 'string' || variant.kind === 'number' || variant.kind === 'boolean' || variant.kind === 'null'));
         schema = scalar && variants.every((variant) => variant === scalar || isBrandDescriptor(variant))
           ? descriptorSchema(scalar, state, nodeOptions)
-          : { allOf: variants.map((variant) => descriptorSchema(variant, state, childOptions)) };
+          : { allOf: variants.map((variant) => descriptorSchema(variant, state, nodeOptions)) };
         break;
       }
       default:
@@ -928,7 +928,7 @@ function descriptorSchema(
         nodeOptions.portable || !keepPredicates
           ? projectPortableConstraints(constraints, nodeOptions, value)
           : constraints,
-        childOptions,
+        nodeOptions,
         state,
       ));
     }
@@ -1064,7 +1064,8 @@ function constraintEntries(
   state: SchemaAssemblyState,
 ): ReadonlyArray<readonly [string, unknown]> {
   const shieldedOptions: AssemblyOptions = { ...options, guardMode: 'off' };
-  const positiveOptions: AssemblyOptions = options.guardMode === 'skip-immediate'
+  const sameValueOptions: AssemblyOptions = options;
+  const childOptions: AssemblyOptions = options.guardMode === 'skip-immediate'
     ? { ...options, guardMode: 'all' }
     : options;
   switch (constraint.kind) {
@@ -1087,25 +1088,25 @@ function constraintEntries(
     case 'format': return [['format', constraint.value]];
     case 'enum': return [['enum', constraint.values]];
     case 'contains': return [['contains', descriptorSchema(constraint.schema, state, shieldedOptions)]];
-    case 'propertyNames': return [['propertyNames', descriptorSchema(constraint.schema, state, positiveOptions)]];
-    case 'additionalProperties': return [['additionalProperties', descriptorSchema(constraint.schema, state, positiveOptions)]];
-    case 'unevaluatedProperties': return [['unevaluatedProperties', descriptorSchema(constraint.schema, state, positiveOptions)]];
-    case 'items': return [['items', descriptorSchema(constraint.schema, state, positiveOptions)]];
-    case 'unevaluatedItems': return [['unevaluatedItems', descriptorSchema(constraint.schema, state, positiveOptions)]];
+    case 'propertyNames': return [['propertyNames', descriptorSchema(constraint.schema, state, childOptions)]];
+    case 'additionalProperties': return [['additionalProperties', descriptorSchema(constraint.schema, state, childOptions)]];
+    case 'unevaluatedProperties': return [['unevaluatedProperties', descriptorSchema(constraint.schema, state, childOptions)]];
+    case 'items': return [['items', descriptorSchema(constraint.schema, state, childOptions)]];
+    case 'unevaluatedItems': return [['unevaluatedItems', descriptorSchema(constraint.schema, state, childOptions)]];
     case 'not': return [['not', descriptorSchema(constraint.schema, state, shieldedOptions)]];
-    case 'patternProperties': return [['patternProperties', { [constraint.pattern]: descriptorSchema(constraint.schema, state, positiveOptions) }]];
+    case 'patternProperties': return [['patternProperties', { [constraint.pattern]: descriptorSchema(constraint.schema, state, childOptions) }]];
     case 'dependentRequired': return [['dependentRequired', Object.fromEntries(
       Object.keys(constraint.value).sort().map((name) => [name, [...constraint.value[name]].sort()]),
     )]];
     case 'dependentSchemas': return [['dependentSchemas', Object.fromEntries(
-      Object.keys(constraint.value).sort().map((name) => [name, descriptorSchema(constraint.value[name], state, positiveOptions)]),
+      Object.keys(constraint.value).sort().map((name) => [name, descriptorSchema(constraint.value[name], state, sameValueOptions)]),
     )]];
     case 'oneOf': return [['oneOf', constraint.schemas.map((schema) => descriptorSchema(schema, state, shieldedOptions))]];
-    case 'allOf': return [['allOf', constraint.schemas.map((schema) => descriptorSchema(schema, state, positiveOptions))]];
+    case 'allOf': return [['allOf', constraint.schemas.map((schema) => descriptorSchema(schema, state, sameValueOptions))]];
     case 'ifThenElse': return [
       ['if', descriptorSchema(constraint.if, state, shieldedOptions)],
-      ...(constraint.then === undefined ? [] : [['then', descriptorSchema(constraint.then, state, positiveOptions)] as const]),
-      ...(constraint.else === undefined ? [] : [['else', descriptorSchema(constraint.else, state, positiveOptions)] as const]),
+      ...(constraint.then === undefined ? [] : [['then', descriptorSchema(constraint.then, state, sameValueOptions)] as const]),
+      ...(constraint.else === undefined ? [] : [['else', descriptorSchema(constraint.else, state, sameValueOptions)] as const]),
     ];
   }
 }

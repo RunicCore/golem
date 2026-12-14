@@ -387,7 +387,7 @@ export class InputWatcher {
     for (const key of [...this.folders.keys()]) if (!wanted.has(key)) this.drop(key);
     let opened = false;
     for (const [key, { path: folder, markers }] of wanted) {
-      if (this.folders.has(key) || this.files.stat(folder) === undefined) continue;
+      if (this.folders.has(key) || !this.folderExists(folder)) continue;
       const watcher = this.open(folder, key, markers);
       if (watcher === undefined) continue;
       this.folders.set(key, { watcher, markers });
@@ -418,6 +418,24 @@ export class InputWatcher {
     for (const key of [...this.folders.keys()]) this.drop(key);
   }
 
+  private folderExists(folder: string): boolean {
+    try {
+      return this.files.stat(folder) !== undefined;
+    } catch (error) {
+      if (hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'ENOTDIR')) return false;
+      this.cannotWatch(folder, error);
+      return false;
+    }
+  }
+
+  private isFolderMissing(folder: string): boolean {
+    try {
+      return this.files.stat(folder) === undefined;
+    } catch (error) {
+      return hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'ENOTDIR');
+    }
+  }
+
   private drop(key: string): void {
     this.folders.get(key)?.watcher.close();
     this.folders.delete(key);
@@ -429,7 +447,7 @@ export class InputWatcher {
       watcher.on('error', (error) => {
         this.drop(key);
         // Windows reports a deleted folder as an error of its watcher: the folder is gone, and the next sync finds out whether it came back.
-        if ((hasErrorCode(error, 'EPERM') || hasErrorCode(error, 'ENOENT')) && this.files.stat(folder) === undefined) this.request(false);
+        if ((hasErrorCode(error, 'EPERM') || hasErrorCode(error, 'ENOENT')) && this.isFolderMissing(folder)) this.request(false);
         else {
           this.cannotWatch(folder, error);
           this.checkWatchable();

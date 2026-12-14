@@ -913,11 +913,11 @@ export function resolveStringGuardBinding(input: ResolveStringGuardInput): Impor
   if (!signature || signatures.length !== 1) {
     throw new Error(`RUNM1094: model.stringGuard '${moduleSpecifier}#${exportName}' must be a single callable function.`);
   }
-  const required = signature.parameters.filter((parameter) => {
+  const hasRequiredAfterFirst = signature.parameters.slice(1).some((parameter) => {
     const decl = parameter.valueDeclaration ?? parameter.declarations?.[0];
     return !decl || !ts.isParameter(decl) || (decl.dotDotDotToken === undefined && decl.questionToken === undefined && decl.initializer === undefined);
   });
-  if (required.length > 1) {
+  if (hasRequiredAfterFirst) {
     throw new Error(`RUNM1094: model.stringGuard '${moduleSpecifier}#${exportName}' must accept at most one required parameter.`);
   }
   if (signature.parameters.length >= 1) {

@@ -661,6 +661,7 @@ test('config validation & compile-time diagnostics (RUNM1094, RUNM1065, RUNM1088
   writeModelSources(project.sourceRoot, {
     'bad-guards.ts': `export async function asyncGuard(s: string): Promise<boolean> { return s.length > 0; }
 export function twoParams(a: string, b: string): boolean { return a.length + b.length > 0; }
+export function defaultFirstRequiredSecond(a: string = '', policy: string): boolean { return a.length + policy.length > 0; }
 export function numParam(n: number): boolean { return n > 0; }
 export function numReturn(s: string): number { return s.length; }
 export function $v0(s: string): boolean { return s.length > 0; }
@@ -683,6 +684,7 @@ export type TItem = IObject<{ name: string }>;
     ['./src/bad-guards.ts', 'nope'],
     ['./src/bad-guards.ts', 'asyncGuard'],
     ['./src/bad-guards.ts', 'twoParams'],
+    ['./src/bad-guards.ts', 'defaultFirstRequiredSecond'],
     ['./src/bad-guards.ts', 'numParam'],
     ['./src/bad-guards.ts', 'numReturn'],
     ['./src/decl-guard.d.ts', 'declGuard'],
@@ -1061,5 +1063,42 @@ export class GuardedRefModel extends model<TGuardedRefModel>() {}
   };
   assert.deepEqual(GuardedRefModel.parse(JSON.stringify({ child: [{ childNote: 'clean' }] })).child, [{ childNote: 'clean' }]);
   assertStringGuardFailure(() => GuardedRefModel.parse(JSON.stringify({ child: [{ childNote: 'ESC' }] })));
+});
+
+test('scalar TSerde with same-value IfThenElse preserves skip-immediate on wire and guards post-decode model value', async (t) => {
+  const project = createModelProject(t, { prefix: 'golem-sg-same-value-' });
+  writeModelSources(project.sourceRoot, {
+    'guards.ts': `import type { IfThenElse, MinLength, Pattern } from '@exprtlabs/golem/tags';
+export function assertPlainText(value: string): boolean {
+  return !value.includes('<');
+}
+export const encStripped = (value: string): string => value;
+export const decStripped = (value: string & IfThenElse<string & Pattern<'^<'>, string & MinLength<1>>): string => {
+  if (value === '<b>bad</b>') return '<bad>';
+  return value.replace(/<[^>]*>/g, '');
+};
+`,
+    'same-value.model.ts': `import { model, type IModel } from '@exprtlabs/golem/model';
+import type { TSerde } from '@exprtlabs/golem/tags';
+import { decStripped, encStripped } from './guards.js';
+
+export type TConditionalSerde = IModel<{
+  field: string & TSerde<typeof encStripped, typeof decStripped>;
+}>;
+export class ConditionalSerde extends model<TConditionalSerde>() {}
+`,
+  });
+  fs.writeFileSync(
+    path.join(project.root, 'golem.yaml'),
+    'version: 1\nmodel:\n  stringGuard: ./src/guards.ts#assertPlainText\n',
+  );
+  const buildResult = await buildModelProject(project.root);
+  assert.equal(buildResult.code, 0, buildResult.stderr);
+
+  const { ConditionalSerde } = await import(pathToFileURL(path.join(project.root, 'build/same-value.model.js')).href) as {
+    readonly ConditionalSerde: { parse(text: string): { readonly field: string } };
+  };
+  assert.equal(ConditionalSerde.parse(JSON.stringify({ field: '<b>ok</b>' })).field, 'ok');
+  assertStringGuardFailure(() => ConditionalSerde.parse(JSON.stringify({ field: '<b>bad</b>' })));
 });
 

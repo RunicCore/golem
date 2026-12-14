@@ -195,6 +195,17 @@ function exportCandidates(relativeFile: string): readonly string[] {
   return runtime === relativeFile ? [relativeFile] : [relativeFile, runtime];
 }
 
+function matchRepeatedStarTarget(pattern: string, candidate: string): string | undefined {
+  const parts = pattern.split('*');
+  const stars = parts.length - 1;
+  if (stars === 0) return candidate === pattern ? '' : undefined;
+  const remaining = candidate.length - (pattern.length - stars);
+  if (remaining < 0 || remaining % stars !== 0) return undefined;
+  const captureLen = remaining / stars;
+  const capture = candidate.slice(parts[0].length, parts[0].length + captureLen);
+  return parts.join(capture) === candidate ? capture : undefined;
+}
+
 /**
  * The subpath through which Node resolves to `relativeFile`. Each exports entry proposes a subpath for the file;
  * the proposal stands only if resolving that subpath forward, with Node's precedence, `null` and condition rules,
@@ -211,8 +222,8 @@ function subpathFor(exportsField: unknown, relativeFile: string): string | undef
         let subpath: string | undefined;
         if (!normalized.includes('*')) {
           if (normalized === candidate && !key.includes('*')) subpath = key;
-        } else if (key.indexOf('*') !== -1 && key.indexOf('*') === key.lastIndexOf('*') && normalized.indexOf('*') === normalized.lastIndexOf('*')) {
-          const capture = matchStarPattern(normalized, candidate);
+        } else if (key.indexOf('*') !== -1 && key.indexOf('*') === key.lastIndexOf('*')) {
+          const capture = matchRepeatedStarTarget(normalized, candidate);
           if (capture !== undefined) subpath = key.replace('*', capture);
         }
         if (subpath === undefined) continue;
