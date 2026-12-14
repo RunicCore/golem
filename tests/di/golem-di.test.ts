@@ -699,3 +699,87 @@ export const refBind = bind<IClock>;
   const codes = result.diagnostics.map((diag) => diag.code);
   assert.deepEqual(codes, ['RUNDI1003', 'RUNDI1002', 'RUNDI1002', 'RUNDI1002', 'RUNDI1004', 'RUNDI1004', 'RUNDI1004']);
 });
+
+test('parameterized and partially-specialized generic interface aliases produce canonical non-colliding TypeId keys across implements, bind, and constructor', (t) => {
+  const root = diProject(t, {
+    'repos.ts': `export class Tenant { readonly id = 't'; }
+export class Admin { readonly id = 'a'; }
+export class User { readonly id = 'u'; }
+export interface IRepo<T> { get(): T; }
+export type RepoAlias<T> = IRepo<T>;
+export interface IScopedRepo<Scope, Entity> { scope(): Scope; entity(): Entity; }
+export type TenantRepo<T> = IScopedRepo<Tenant, T>;
+export type AdminRepo<T> = IScopedRepo<Admin, T>;
+`,
+    'use-repos.ts': `import { Injectable, bind } from '@hyperts/di';
+import { Admin, Tenant, User, type AdminRepo, type RepoAlias, type TenantRepo } from './repos.js';
+
+@Injectable()
+export class PgUserRepo implements RepoAlias<User> {
+  get(): User { return new User(); }
+}
+
+@Injectable()
+export class PgTenantUserRepo implements TenantRepo<User> {
+  scope(): Tenant { return new Tenant(); }
+  entity(): User { return new User(); }
+}
+
+@Injectable()
+export class PgAdminUserRepo implements AdminRepo<User> {
+  scope(): Admin { return new Admin(); }
+  entity(): User { return new User(); }
+}
+
+export const bAlias = bind<RepoAlias<User>>(PgUserRepo);
+export const bTenant = bind<TenantRepo<User>>(PgTenantUserRepo);
+export const bAdmin = bind<AdminRepo<User>>(PgAdminUserRepo);
+
+@Injectable()
+export class Consumer {
+  constructor(
+    readonly r: RepoAlias<User>,
+    readonly t: TenantRepo<User>,
+    readonly a: AdminRepo<User>,
+  ) {}
+}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'use-repos.ts');
+  assert.ok(code.includes('__golem_describeClass(PgUserRepo, { provides: [__golem_typeIdFor("src/repos.ts:IRepo<src/repos.ts:User>")'), code);
+  assert.ok(code.includes('export const bAlias = __golem_bindId(__golem_typeIdFor("src/repos.ts:IRepo<src/repos.ts:User>"), PgUserRepo);'), code);
+  assert.ok(code.includes('export const bTenant = __golem_bindId(__golem_typeIdFor("src/repos.ts:IScopedRepo<src/repos.ts:Tenant,src/repos.ts:User>"), PgTenantUserRepo);'), code);
+  assert.ok(code.includes('export const bAdmin = __golem_bindId(__golem_typeIdFor("src/repos.ts:IScopedRepo<src/repos.ts:Admin,src/repos.ts:User>"), PgAdminUserRepo);'), code);
+  assert.ok(
+    code.includes('__golem_describeClass(Consumer, { params: [__golem_typeIdFor("src/repos.ts:IRepo<src/repos.ts:User>"), __golem_typeIdFor("src/repos.ts:IScopedRepo<src/repos.ts:Tenant,src/repos.ts:User>"), __golem_typeIdFor("src/repos.ts:IScopedRepo<src/repos.ts:Admin,src/repos.ts:User>")]'),
+    code,
+  );
+});
+
+test('top-level forward class reference across const and function statements emits describeClass after the referenced class (no TDZ)', (t) => {
+  const root = diProject(t, {
+    'forward-tdz.ts': `import { Injectable } from '@hyperts/di';
+
+@Injectable()
+export class ServiceA {
+  constructor(readonly b: ServiceB) {}
+}
+
+export const TOKEN = Symbol('TOKEN');
+export function helper(): number { return 1; }
+
+@Injectable()
+export class ServiceB {}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'forward-tdz.ts');
+  const classBPos = code.indexOf('export class ServiceB {}');
+  const descAPos = code.indexOf('__golem_describeClass(ServiceA,');
+  assert.ok(classBPos >= 0 && descAPos > classBPos, `describeClass(ServiceA) must be emitted after class ServiceB:\n${code}`);
+});

@@ -790,6 +790,12 @@ Golem reads relative imports (`./sdk/index.js`) for this rule, and reads them th
 
 **Fix:** Use the `TSerde` type directly (for example `SafeHtml` or `SafeHtml | null`) instead of unioning it with plain `string`.
 
+### RUNM1096
+
+**Anonymous default-exported Runic controller.** A file declares `export default class` with `@Controller()` or Runic model inputs/returns, so the `runic` extension cannot emit a named `registerRunicRouteCodec(ControllerName, ...)` call.
+
+**Fix:** Give the controller class a name (for example `export default class OrdersController`).
+
 ### GOLEM_SDK_JOB_MISSING
 
 **SDK in mode golem with no SDK job.** The models job finds an SDK whose `model-manifest.json` says `mode: golem`. No SDK job of mode `golem` in this `golem.yaml` writes the folder of that SDK. The models job has no codecs file to name for the SDK, so generation stops. The message names the manifest.

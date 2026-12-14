@@ -431,7 +431,7 @@ function isRunicHttpParameterDecorator(checker: ts.TypeChecker, item: DecoratorI
     const pkgRoot = findRunicCorePackageRoot(file);
     if (pkgRoot === undefined) return false;
     const rel = path.relative(pkgRoot, file).replace(/\\/g, '/');
-    return rel.startsWith('http/') || rel.startsWith('dist/http/') || /^(?:dist\/)?http\.(?:[cm]?[jt]s|d\.[cm]?ts)$/.test(rel);
+    return rel.startsWith('http/') || rel.startsWith('dist/http/') || rel.startsWith('src/http/') || /^(?:(?:dist|src)\/)?http\.(?:[cm]?[jt]s|d\.[cm]?ts)$/.test(rel);
   });
 }
 

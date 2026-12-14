@@ -48,16 +48,6 @@ function insertion(at: number, text: string): RewriteEdit {
   return { start: at, end: at, expect: '', text };
 }
 
-function isPassiveDeclaration(ts: DiScope['ts'], stmt: ts.Node): boolean {
-  return (
-    ts.isClassDeclaration(stmt)
-    || ts.isInterfaceDeclaration(stmt)
-    || ts.isTypeAliasDeclaration(stmt)
-    || ts.isImportDeclaration(stmt)
-    || ts.isEmptyStatement(stmt)
-  );
-}
-
 function isInHeritageClause(ts: DiScope['ts'], node: ts.ExpressionWithTypeArguments): boolean {
   const owner: ts.Node | undefined = (node.parent as ts.Node | undefined)?.parent;
   if (owner === undefined || (!ts.isClassLike(owner) && !ts.isInterfaceDeclaration(owner))) return false;
@@ -275,15 +265,9 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
       let targetIdx = ownIdx;
       for (const refName of referencedLocalIds) {
         const refIdx = topLevelClassStmtIndex.get(refName);
-        if (refIdx === undefined || refIdx <= targetIdx) continue;
-        let allPassive = true;
-        for (let k = ownIdx + 1; k < refIdx; k += 1) {
-          if (!isPassiveDeclaration(ts, file.statements[k])) {
-            allPassive = false;
-            break;
-          }
+        if (refIdx !== undefined && refIdx > targetIdx) {
+          targetIdx = refIdx;
         }
-        if (allPassive) targetIdx = refIdx;
       }
       let bucket = topLevelInsertionsByIndex.get(targetIdx);
       if (bucket === undefined) {

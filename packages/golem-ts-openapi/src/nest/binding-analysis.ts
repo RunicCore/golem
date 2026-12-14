@@ -27,7 +27,7 @@ export const CODE_NOT_A_MODEL = 'RUNM1081';
 /** A field of a `@Headers()` model whose name has an uppercase letter: Node lowercases header names and golem matches field names exactly, so no request carries it. */
 const CODE_HEADER_FIELD_CASE = 'RUNM1092';
 /** An anonymous `export default class` controller cannot be registered by name with `registerRunicRouteCodec`. */
-export const CODE_ANONYMOUS_CONTROLLER = 'RUNM1094';
+export const CODE_ANONYMOUS_CONTROLLER = 'RUNM1096';
 
 /** Type names a controller parameter or return never carries a model codec for. */
 const PRIMITIVE_TYPES: ReadonlySet<string> = new Set([

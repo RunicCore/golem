@@ -411,7 +411,7 @@ export default class {
   const anonErrors = errorScan.diagnostics.filter((item) => item.file === anonController);
   assert.deepEqual(anonErrors.map((item) => ({ code: item.code, severity: item.severity })), [
     { code: 'RUNM1081', severity: 'error' },
-    { code: 'RUNM1094', severity: 'error' },
+    { code: 'RUNM1096', severity: 'error' },
   ]);
   assert.equal(errorScan.files.get(anonController), undefined, 'anonymous controller must not emit broken registration');
 

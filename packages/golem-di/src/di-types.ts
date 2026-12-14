@@ -139,23 +139,41 @@ function resolveCanonicalTokenSymbol(
   return undefined;
 }
 
-/** Resolves a heritage interface or type alias entry, preferring `aliasSymbol` and ignoring synthetic `'__type'`. */
+/** Resolves a heritage interface or type alias entry using the same canonical preference as `resolveCanonicalTokenSymbol`. */
 function resolveHeritageInterfaceSymbol(
+  ts: DiScope['ts'],
   checker: ts.TypeChecker,
   ifaceType: ts.Type,
   target: ts.Node | undefined,
 ): ts.Symbol | undefined {
+  const directSym = nonSyntheticSymbol(resolveSymbol(checker, ifaceType.getSymbol()));
+  if (
+    directSym !== undefined
+    && (
+      (directSym.flags & ts.SymbolFlags.Class) !== 0
+      || (directSym.declarations ?? []).some((decl) => ts.isInterfaceDeclaration(decl) || ts.isClassLike(decl))
+    )
+  ) {
+    return directSym;
+  }
   return (
     nonSyntheticSymbol(resolveSymbol(checker, ifaceType.aliasSymbol))
     ?? nonSyntheticSymbol(target !== undefined ? resolvedSymbolAt(checker, target) : undefined)
-    ?? nonSyntheticSymbol(resolveSymbol(checker, ifaceType.getSymbol()))
+    ?? directSym
   );
 }
 
-function explicitTypeArguments(ts: DiScope['ts'], checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
-  const raw = type.aliasTypeArguments && type.aliasTypeArguments.length > 0
-    ? type.aliasTypeArguments
-    : checker.getTypeArguments(type);
+function explicitTypeArguments(
+  ts: DiScope['ts'],
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  symbol?: ts.Symbol,
+): readonly ts.Type[] {
+  const useAliasArgs =
+    type.aliasTypeArguments !== undefined
+    && type.aliasTypeArguments.length > 0
+    && (symbol === undefined || resolveSymbol(checker, type.aliasSymbol) === symbol);
+  const raw = useAliasArgs ? type.aliasTypeArguments : checker.getTypeArguments(type);
   return raw.filter((arg) => (arg.flags & ts.TypeFlags.TypeParameter) === 0 || checker.typeToString(arg) !== 'this');
 }
 
@@ -196,7 +214,7 @@ function formatTypeIdKey(
   }
 
   if (seen.has(type)) return baseKey;
-  const typeArgs = explicitTypeArguments(scope.ts, checker, type);
+  const typeArgs = explicitTypeArguments(scope.ts, checker, type, symbol);
   if (typeArgs.length === 0) return baseKey;
 
   const nextSeen = new Set(seen);
@@ -309,7 +327,7 @@ export function collectClassHierarchy(scope: DiScope, cls: ts.ClassDeclaration):
     // Walk transitive base interfaces via checker.getBaseTypes (preserves instantiated generic type arguments).
     const baseTypes = checker.getBaseTypes(ifaceType);
     for (const baseType of baseTypes) {
-      walkInterface(baseType, resolveHeritageInterfaceSymbol(checker, baseType, undefined));
+      walkInterface(baseType, resolveHeritageInterfaceSymbol(ts, checker, baseType, undefined));
     }
 
     // Track alias chains on explicit `extends` clauses; only fall back to AST walking when getBaseTypes returned none.
@@ -321,7 +339,7 @@ export function collectClassHierarchy(scope: DiScope, cls: ts.ClassDeclaration):
           if (target !== undefined) core.readAliasChain(target);
           if (baseTypes.length === 0) {
             const baseType = checker.getTypeAtLocation(base);
-            const baseSym = resolveHeritageInterfaceSymbol(checker, baseType, target);
+            const baseSym = resolveHeritageInterfaceSymbol(ts, checker, baseType, target);
             walkInterface(baseType, baseSym);
           }
         }
@@ -357,7 +375,7 @@ export function collectClassHierarchy(scope: DiScope, cls: ts.ClassDeclaration):
         const target = heritageTargetNode(impl);
         if (target !== undefined) core.readAliasChain(target);
         const ifaceType = checker.getTypeAtLocation(impl);
-        const ifaceSym = resolveHeritageInterfaceSymbol(checker, ifaceType, target);
+        const ifaceSym = resolveHeritageInterfaceSymbol(ts, checker, ifaceType, target);
         walkInterface(ifaceType, ifaceSym);
       }
     }
@@ -375,7 +393,9 @@ export function collectClassHierarchy(scope: DiScope, cls: ts.ClassDeclaration):
     }
   }
   if (effectiveConstructorParamCount === undefined && findExplicitConstructor(ts, cls) === undefined) {
-    const sigs = checker.getTypeAtLocation(cls).getConstructSignatures();
+    const clsSym = cls.name ? checker.getSymbolAtLocation(cls.name) : undefined;
+    const ctorType = clsSym !== undefined ? checker.getTypeOfSymbolAtLocation(clsSym, cls) : checker.getTypeAtLocation(cls);
+    const sigs = ctorType.getConstructSignatures();
     effectiveConstructorParamCount = Math.max(0, ...sigs.map((sig) => sig.parameters.length));
   }
 
@@ -720,7 +740,7 @@ export function resolveParameterToken(
       core.readWrittenIn(decl);
     }
 
-    const typeArgs = explicitTypeArguments(ts, checker, effectiveType);
+    const typeArgs = explicitTypeArguments(ts, checker, effectiveType, classSym);
     const isGenericInstantiation =
       typeArgs.length > 0 || (refNode?.typeArguments !== undefined && refNode.typeArguments.length > 0);
 
@@ -828,7 +848,7 @@ export function resolveBindTypeArgument(
   }
 
   if (isClassSymbol(ts, resolvedSym)) {
-    const isGeneric = explicitTypeArguments(ts, checker, type).length > 0 || (typeNode.typeArguments?.length ?? 0) > 0;
+    const isGeneric = explicitTypeArguments(ts, checker, type, resolvedSym).length > 0 || (typeNode.typeArguments?.length ?? 0) > 0;
     const refResolved = resolvedSymbolAt(checker, typeNode.typeName);
     const directClassRef = refResolved === resolvedSym ? typeNode.typeName : undefined;
 
