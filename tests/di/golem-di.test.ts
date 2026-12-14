@@ -321,3 +321,159 @@ test('plan.declare accepts valid di block configs and rejects unknown keys', () 
   assert.throws(() => plan.declare(baseContext({ extensions: { other: {} } })), /Unknown di\.extensions key: other/);
   assert.throws(() => plan.declare(baseContext({ extensions: { hyperts: { strict: true } } })), /Unknown di\.extensions\.hyperts key: strict/);
 });
+
+test('constructor overload signatures use the implementation constructor for params and factory arity', (t) => {
+  const root = diProject(t, {
+    'repo.ts': 'export class Repo {}\nexport class Logger {}\n',
+    'overloaded.ts': `import { Injectable } from '@hyperts/di';
+import { Repo, Logger } from './repo.js';
+
+@Injectable()
+export class OverloadedService {
+  constructor(repo: Repo);
+  constructor(repo: Repo, logger: Logger);
+  constructor(private readonly repo: Repo, private readonly logger?: Logger) {}
+}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'overloaded.ts');
+  assert.ok(
+    code.includes('__golem_describeClass(OverloadedService, { params: [Repo, Logger], hooks: [], factory: (a) => new OverloadedService(__golem_diArg(a, 0), __golem_diArg(a, 1)) });'),
+    code,
+  );
+});
+
+test('implements on a type alias (export type IClock = { now(): number }) emits provides typeIdFor', (t) => {
+  const root = diProject(t, {
+    'clock.ts': `import { Injectable } from '@hyperts/di';
+
+export type IClock = { now(): number };
+
+@Injectable()
+export class FixedClock implements IClock {
+  now(): number { return 0; }
+}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'clock.ts');
+  assert.ok(
+    code.includes('__golem_describeClass(FixedClock, { provides: [__golem_typeIdFor("src/clock.ts:IClock")], hooks: [], factory: () => new FixedClock() });'),
+    code,
+  );
+});
+
+test('type alias ClockAlias = IClock resolves to the exact same typeIdFor key in bind<ClockAlias> and constructor(c: ClockAlias)', (t) => {
+  const root = diProject(t, {
+    'clock.ts': `export interface IClock { now(): number; }
+export type ClockAlias = IClock;
+export class FixedClock implements IClock { now(): number { return 0; } }
+`,
+    'usage.ts': `import { Injectable, bind } from '@hyperts/di';
+import { FixedClock, type ClockAlias } from './clock.js';
+
+export const provider = bind<ClockAlias>(FixedClock);
+
+@Injectable()
+export class Consumer {
+  constructor(private readonly clock: ClockAlias) {}
+}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'usage.ts');
+  assert.ok(code.includes('export const provider = __golem_bindId(__golem_typeIdFor("src/clock.ts:IClock"), FixedClock);'), code);
+  assert.ok(code.includes('__golem_describeClass(Consumer, { params: [__golem_typeIdFor("src/clock.ts:IClock")], hooks: [], factory: (a) => new Consumer(__golem_diArg(a, 0)) });'), code);
+});
+
+test('local OnModuleInit and @nestjs/common OnModuleInit do not trigger describeClass injection', (t) => {
+  const root = diProject(t, {
+    'local.ts': `interface OnModuleInit { onModuleInit(): void; }
+
+export class LocalOnly implements OnModuleInit {
+  onModuleInit(): void {}
+}
+`,
+    'nest.ts': `import type { OnModuleInit } from '@nestjs/common';
+
+export class NestOnly implements OnModuleInit {
+  onModuleInit(): void {}
+}
+`,
+  });
+
+  writeFile(root, 'node_modules/@nestjs/common/package.json', JSON.stringify({
+    name: '@nestjs/common',
+    version: '1.0.0',
+    type: 'module',
+    exports: { '.': { types: './index.d.ts' } },
+  }));
+  writeFile(root, 'node_modules/@nestjs/common/index.d.ts', 'export interface OnModuleInit { onModuleInit(): void; }\n');
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  assert.equal(result.files.get('src/local.ts'), undefined, 'local OnModuleInit must not trigger describeClass');
+  assert.equal(result.files.get('src/nest.ts'), undefined, '@nestjs/common OnModuleInit must not trigger describeClass');
+});
+
+test('shadowed local function bind<T>(x) is not rewritten to bindId', (t) => {
+  const root = diProject(t, {
+    'shadow.ts': `interface IClock { now(): number; }
+function bind<T>(x: unknown): T | unknown { return x; }
+class FixedClock implements IClock { now(): number { return 0; } }
+
+export const local = bind<IClock>(FixedClock);
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  assert.equal(result.files.get('src/shadow.ts'), undefined, 'local bind must not be rewritten');
+});
+
+test('circular interface hierarchy terminates cleanly without infinite recursion', (t) => {
+  const root = diProject(t, {
+    'cycle.ts': `import { Injectable } from '@hyperts/di';
+
+export interface IA extends IB { a(): void; }
+export interface IB extends IA { b(): void; }
+
+@Injectable()
+export class CycleImpl implements IA {
+  a(): void {}
+  b(): void {}
+}
+`,
+  });
+
+  const result = scanDi(root);
+  assert.deepEqual(result.diagnostics, []);
+  const code = rewritten(root, result, 'cycle.ts');
+  assert.ok(code.includes('__golem_describeClass(CycleImpl,'), code);
+  assert.ok(code.includes('__golem_typeIdFor("src/cycle.ts:IA")'), code);
+  assert.ok(code.includes('__golem_typeIdFor("src/cycle.ts:IB")'), code);
+});
+
+test('anonymous @Injectable() export default class reports RUNDI1001 and RUNDI1005 without crashing', (t) => {
+  const root = diProject(t, {
+    'anon.ts': `import { Injectable } from '@hyperts/di';
+
+@Injectable()
+export default class {
+  onModuleInit(): void {}
+}
+`,
+  });
+
+  const result = scanDi(root);
+  const codes = result.diagnostics.map((diag) => diag.code);
+  assert.deepEqual(codes, ['RUNDI1001', 'RUNDI1005']);
+  assert.equal(result.files.get('src/anon.ts'), undefined, 'anonymous class must not emit broken describeClass');
+});

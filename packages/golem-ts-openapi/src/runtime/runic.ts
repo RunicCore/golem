@@ -32,6 +32,18 @@ function assertNever(value: never): never {
   throw new TypeError(`Unexpected value: ${JSON.stringify(value)}`);
 }
 
+function isDiscriminatorValue(value: unknown): value is DiscriminatorValue {
+  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+}
+
+function hasCodecData(codec: ObjectCodec): codec is InternalObjectCodec {
+  return 'data' in codec;
+}
+
+function isQueryFieldTable(value: unknown): value is QueryFieldTable {
+  return recordOrUndefined(value) !== undefined;
+}
+
 /** A resolved tagged union of registered codecs that converts a wire value through the variant its tag picks. */
 export interface RunicUnionInput {
   fromWireFormat(wire: unknown, options?: SerdeOptions): unknown;
@@ -47,6 +59,7 @@ export type RunicResolvedInput =
     readonly paramIndex: number;
     readonly id: string;
     readonly array: boolean;
+    readonly field?: string;
     readonly codec: ObjectCodec;
     readonly construct?: GeneratedModelConstructor;
     readonly decodeQuery?: (query: unknown) => unknown;
@@ -54,12 +67,14 @@ export type RunicResolvedInput =
   | {
     readonly kind: 'union';
     readonly paramIndex: number;
+    readonly field?: string;
     readonly union: RunicUnionInput;
   }
   | {
     readonly kind: 'fault';
     readonly paramIndex: number;
     readonly reason: string;
+    readonly field?: string;
   };
 
 /** Resolved runtime binding for a Runic controller method's return value. */
@@ -71,9 +86,9 @@ export interface RunicResolvedReturn {
 
 /** Resolved runtime codecs for a Runic controller method. */
 export interface RunicRouteCodec {
-  readonly body?: RunicResolvedInput;
-  readonly query?: RunicResolvedInput;
-  readonly headers?: RunicResolvedInput;
+  readonly body?: readonly RunicResolvedInput[];
+  readonly query?: readonly RunicResolvedInput[];
+  readonly headers?: readonly RunicResolvedInput[];
   readonly returns?: RunicResolvedReturn;
 }
 
@@ -82,11 +97,11 @@ type QueryWireDecoder = (query: unknown) => unknown;
 const queryWireDecoders = new WeakMap<ObjectCodec, QueryWireDecoder>();
 
 function queryFieldTableOf(codec: ObjectCodec): QueryFieldTable | undefined {
-  const data = (codec as InternalObjectCodec).data as {
-    readonly runic?: QueryFieldTable;
-    readonly nest?: QueryFieldTable;
-  } | undefined;
-  return data?.runic ?? data?.nest;
+  if (!hasCodecData(codec)) return undefined;
+  const data = recordOrUndefined(codec.data);
+  if (data === undefined) return undefined;
+  const table = data.runic ?? data.nest;
+  return isQueryFieldTable(table) ? table : undefined;
 }
 
 function queryWireDecoderFor(codec: ObjectCodec): QueryWireDecoder {
@@ -123,6 +138,7 @@ export function decodeRunicQuery(codec: ObjectCodec, query: unknown): unknown {
 }
 
 function resolveRunicInput(spec: RunicInputSpec, isQuery: boolean): RunicResolvedInput {
+  const fieldProp = spec.field === undefined ? {} : { field: spec.field };
   switch (spec.kind) {
     case 'codec': {
       const codec = getObjectCodec(spec.id);
@@ -130,6 +146,7 @@ function resolveRunicInput(spec: RunicInputSpec, isQuery: boolean): RunicResolve
         return {
           kind: 'fault',
           paramIndex: spec.paramIndex,
+          ...fieldProp,
           reason: `golem fault: codec "${spec.id}" is not registered; ensure the generated model module loaded.`,
         };
       }
@@ -139,6 +156,7 @@ function resolveRunicInput(spec: RunicInputSpec, isQuery: boolean): RunicResolve
         paramIndex: spec.paramIndex,
         id: spec.id,
         array: spec.array,
+        ...fieldProp,
         codec,
         ...(construct === undefined ? {} : { construct }),
         ...(isQuery ? { decodeQuery: queryWireDecoderFor(codec) } : {}),
@@ -156,6 +174,7 @@ function resolveRunicInput(spec: RunicInputSpec, isQuery: boolean): RunicResolve
         return {
           kind: 'fault',
           paramIndex: spec.paramIndex,
+          ...fieldProp,
           reason: `golem fault: union variant codec ${missing.join(' and ')} is not registered; ensure the generated model modules loaded.`,
         };
       }
@@ -168,7 +187,9 @@ function resolveRunicInput(spec: RunicInputSpec, isQuery: boolean): RunicResolve
       const variantIds = spec.variants.map(([, id]) => id);
       const picked = (record: Readonly<Record<string, unknown>>): (typeof registered)[number] | undefined => {
         const tag = presentValue(record, spec.property);
-        return registered.find((member) => member.values.includes(tag as DiscriminatorValue));
+        return isDiscriminatorValue(tag)
+          ? registered.find((member) => member.values.includes(tag))
+          : undefined;
       };
       const union: RunicUnionInput = {
         key: JSON.stringify([spec.property, spec.variants]),
@@ -188,10 +209,10 @@ function resolveRunicInput(spec: RunicInputSpec, isQuery: boolean): RunicResolve
           return member ? decodeRunicQuery(member.codec, query) : query;
         },
       };
-      return { kind: 'union', paramIndex: spec.paramIndex, union };
+      return { kind: 'union', paramIndex: spec.paramIndex, ...fieldProp, union };
     }
     case 'fault':
-      return { kind: 'fault', paramIndex: spec.paramIndex, reason: spec.reason };
+      return { kind: 'fault', paramIndex: spec.paramIndex, ...fieldProp, reason: spec.reason };
     default:
       return assertNever(spec);
   }
@@ -218,9 +239,9 @@ export function getRunicRouteCodec(
   const spec = getRunicRouteCodecSpec(controller, methodName);
   if (spec === undefined) return undefined;
   return {
-    ...(spec.body === undefined ? {} : { body: resolveRunicInput(spec.body, false) }),
-    ...(spec.query === undefined ? {} : { query: resolveRunicInput(spec.query, true) }),
-    ...(spec.headers === undefined ? {} : { headers: resolveRunicInput(spec.headers, false) }),
+    ...(spec.body === undefined ? {} : { body: spec.body.map((item) => resolveRunicInput(item, false)) }),
+    ...(spec.query === undefined ? {} : { query: spec.query.map((item) => resolveRunicInput(item, true)) }),
+    ...(spec.headers === undefined ? {} : { headers: spec.headers.map((item) => resolveRunicInput(item, false)) }),
     ...(spec.returns === undefined ? {} : { returns: resolveRunicReturn(spec.returns) }),
   };
 }

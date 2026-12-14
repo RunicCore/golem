@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { resolveProfile } from '@exprtlabs/golem/generator-api';
 import { applyRewrites } from '#golem/rewrite';
 import { loadRewriteParticipants } from '#golem/rewrite-participant';
 import { scanProject, type ProgramScan } from '#golem/rewrite-scan';
@@ -9,9 +10,8 @@ import { generate as generateModels } from '#model/generator';
 import { generate as generateOpenApi } from '#ts-openapi/generator';
 import { plan } from '#ts-openapi/plan';
 import { defaultModelOutput } from '@exprtlabs/golem-model/plan';
-import { resolveProfile } from '@exprtlabs/golem/generator-api';
 import { LibError } from '@exprtlabs/golem/errors';
-import { registerRunicRouteCodec } from '@exprtlabs/golem-ts-openapi/internal/runic-runtime';
+import { getRunicRouteCodecSpec, registerRunicRouteCodec } from '@exprtlabs/golem-ts-openapi/internal/runic-runtime';
 import { decodeRunicQuery, getRunicRouteCodec } from '@exprtlabs/golem-ts-openapi/runic';
 import { writeGeneratedArtifacts, type FixtureScope } from '../fixture-project.js';
 import { createControllerFixture } from '../fixture-templates/controllers/project.js';
@@ -235,7 +235,7 @@ export type TRect = IModel<{ kind: 'rect'; width: number }>;
 export type TShape = (TCircle | TRect) & Discriminator<'kind'>;
 `;
 
-test('rewriteRunicFile emits bottom-of-class registerRunicRouteCodec calls with zero Reflect metadata for body, query, headers, union, and returns', (t: TestContext) => {
+test('rewriteRunicFile emits bottom-of-class registerRunicRouteCodec calls with per-parameter arrays, field names, and zero Reflect metadata', (t: TestContext) => {
   const controllerPath = 'src/orders.controller.ts';
   const root = runicProject(t, {
     'src/order.model.ts': RUNIC_MODELS_SOURCE,
@@ -267,6 +267,20 @@ export class OrdersController {
     void shape;
     return 1;
   }
+
+  @Post('field')
+  oneField(@Body('user') input: TOrderInput, @Query('filter') filter: TOrderFilter): number {
+    void input;
+    void filter;
+    return 1;
+  }
+
+  @Post('multi')
+  multiBody(@Body('a') a: TOrderInput, @Body('b') b: TOrderFilter): number {
+    void a;
+    void b;
+    return 1;
+  }
 }
 `,
   });
@@ -289,31 +303,46 @@ export class OrdersController {
   assert.doesNotMatch(code, /Reflect\.defineMetadata|design:paramtypes|nestModelCodec|nestModelReturn|nestModelHeaders/);
 
   const expectedCreate = `__golem_registerRunicRouteCodec(OrdersController, "create", ${JSON.stringify({
-    body: { kind: 'codec', paramIndex: 0, id: inputId, array: false },
-    headers: { kind: 'codec', paramIndex: 1, id: headersId, array: false },
+    body: [{ kind: 'codec', paramIndex: 0, id: inputId, array: false }],
+    headers: [{ kind: 'codec', paramIndex: 1, id: headersId, array: false }],
     returns: { id: orderId, array: false },
   })});`;
   const expectedList = `__golem_registerRunicRouteCodec(OrdersController, "list", ${JSON.stringify({
-    query: { kind: 'codec', paramIndex: 0, id: filterId, array: false },
+    query: [{ kind: 'codec', paramIndex: 0, id: filterId, array: false }],
     returns: { id: orderClassId, array: true },
   })});`;
   const expectedBatch = `__golem_registerRunicRouteCodec(OrdersController, "createBatch", ${JSON.stringify({
-    body: { kind: 'codec', paramIndex: 0, id: inputId, array: true },
+    body: [{ kind: 'codec', paramIndex: 0, id: inputId, array: true }],
   })});`;
   const expectedShape = `__golem_registerRunicRouteCodec(OrdersController, "shape", ${JSON.stringify({
-    body: { kind: 'union', paramIndex: 0, property: 'kind', variants: [[['circle'], circleId], [['rect'], rectId]] },
+    body: [{ kind: 'union', paramIndex: 0, property: 'kind', variants: [[['circle'], circleId], [['rect'], rectId]] }],
+  })});`;
+  const expectedOneField = `__golem_registerRunicRouteCodec(OrdersController, "oneField", ${JSON.stringify({
+    body: [{ kind: 'codec', paramIndex: 0, field: 'user', id: inputId, array: false }],
+    query: [{ kind: 'codec', paramIndex: 1, field: 'filter', id: filterId, array: false }],
+  })});`;
+  const expectedMulti = `__golem_registerRunicRouteCodec(OrdersController, "multiBody", ${JSON.stringify({
+    body: [
+      { kind: 'codec', paramIndex: 0, field: 'a', id: inputId, array: false },
+      { kind: 'codec', paramIndex: 1, field: 'b', id: filterId, array: false },
+    ],
   })});`;
 
   assert.ok(code.includes(expectedCreate), `missing create registration:\n${code}`);
   assert.ok(code.includes(expectedList), `missing list registration:\n${code}`);
   assert.ok(code.includes(expectedBatch), `missing batch registration:\n${code}`);
   assert.ok(code.includes(expectedShape), `missing shape registration:\n${code}`);
+  assert.ok(code.includes(expectedOneField), `missing oneField registration:\n${code}`);
+  assert.ok(code.includes(expectedMulti), `missing multiBody registration:\n${code}`);
 });
 
-test('rewriteRunicFile reports RUNM1081 for non-model inputs (and emits fault spec under warn) and RUNM1092 for uppercase @Headers() fields', (t: TestContext) => {
+test('rewriteRunicFile reports RUNM1081/RUNM1092, preserves both fault and codec entries under warn, and rejects anonymous controllers', (t: TestContext) => {
   const nonModelController = 'src/plain.controller.ts';
+  const mixedController = 'src/mixed.controller.ts';
   const upperHeadersController = 'src/upper.controller.ts';
+  const anonController = 'src/anon.controller.ts';
   const root = runicProject(t, {
+    'src/order.model.ts': RUNIC_MODELS_SOURCE,
     'src/upper.model.ts': "import type { IModel } from '@exprtlabs/golem/model';\nexport type TUpper = IModel<{ xRequestId: string; 'x-ok': string }>;\n",
     [nonModelController]: `import { Body, Controller, Post, Query } from '@runic/core/http';
 interface PlainBody { text: string }
@@ -323,6 +352,19 @@ export class PlainController {
   create(@Body() body: PlainBody, @Query() filter: { page: number }): number {
     void body;
     return filter.page;
+  }
+}
+`,
+    [mixedController]: `import { Body, Controller, Post } from '@runic/core/http';
+import type { TOrder } from './order.model.js';
+interface Plain { text: string }
+@Controller('mixed')
+export class MixedController {
+  @Post()
+  create(@Body() bad: Plain, @Body('good') good: TOrder): number {
+    void bad;
+    void good;
+    return 1;
   }
 }
 `,
@@ -337,8 +379,19 @@ export class UpperController {
   }
 }
 `,
+    [anonController]: `import { Body, Controller, Post } from '@runic/core/http';
+interface Plain { text: string }
+@Controller('x')
+export default class {
+  @Post()
+  create(@Body() b: Plain): void {
+    void b;
+  }
+}
+`,
   });
 
+  const orderId = codecIdOf(root, 'src/order.model.ts', 'TOrder');
   const errorScan = scanRunic(root, 'error');
   const plainErrors = errorScan.diagnostics.filter((item) => item.file === nonModelController);
   assert.equal(plainErrors.length, 2);
@@ -355,6 +408,13 @@ export class UpperController {
     message: 'The field "xRequestId" of the @Headers() model TUpper has an uppercase letter, so no request carries it: Node lowercases the name of each header, and golem matches field names exactly. Rename the field to "xrequestid".',
   }]);
 
+  const anonErrors = errorScan.diagnostics.filter((item) => item.file === anonController);
+  assert.deepEqual(anonErrors.map((item) => ({ code: item.code, severity: item.severity })), [
+    { code: 'RUNM1081', severity: 'error' },
+    { code: 'RUNM1094', severity: 'error' },
+  ]);
+  assert.equal(errorScan.files.get(anonController), undefined, 'anonymous controller must not emit broken registration');
+
   const warnScan = scanRunic(root, 'warn');
   const plainWarnings = warnScan.diagnostics.filter((item) => item.file === nonModelController);
   assert.deepEqual(plainWarnings.map((item) => ({ code: item.code, severity: item.severity })), [
@@ -364,9 +424,19 @@ export class UpperController {
   const warnCode = rewritten(root, warnScan, nonModelController);
   assert.ok(warnCode.includes('"kind":"fault","paramIndex":0'), `body fault emitted:\n${warnCode}`);
   assert.ok(warnCode.includes('"kind":"fault","paramIndex":1'), `query fault emitted:\n${warnCode}`);
+
+  // Warn mode preserves BOTH the fault entry for `bad` and the codec entry for `good` in order.
+  const mixedWarnCode = rewritten(root, warnScan, mixedController);
+  const expectedMixed = `__golem_registerRunicRouteCodec(MixedController, "create", ${JSON.stringify({
+    body: [
+      { kind: 'fault', paramIndex: 0, reason: 'Plain is not a golem model' },
+      { kind: 'codec', paramIndex: 1, field: 'good', id: orderId, array: false },
+    ],
+  })});`;
+  assert.ok(mixedWarnCode.includes(expectedMixed), `mixed warn must keep both fault and codec:\n${mixedWarnCode}`);
 });
 
-test('WeakMap runtime resolves codecs, query decoders, unions, inheritance, and fails closed on unregistered codecs', () => {
+test('WeakMap runtime resolves per-param arrays, fields, query decoders, numeric/boolean unions, inheritance, override shadowing, and fail-closed faults', () => {
   const bodyId = 'RunicBody_11111111';
   const queryId = 'RunicQuery_22222222';
   const nestFallbackQueryId = 'RunicNestQuery_33333333';
@@ -374,6 +444,10 @@ test('WeakMap runtime resolves codecs, query decoders, unions, inheritance, and 
   const returnId = 'RunicReturn_55555555';
   const circleId = 'RunicCircle_66666666';
   const rectId = 'RunicRect_77777777';
+  const numOneId = 'RunicNumOne_88888888';
+  const numTwoId = 'RunicNumTwo_99999999';
+  const boolTrueId = 'RunicBoolTrue_aaaaaaaa';
+  const boolFalseId = 'RunicBoolFalse_bbbbbbbb';
 
   const bodyCodec = registerPassThroughCodec(bodyId, { fromWireFormat: (wire) => ({ body: wire }) });
   const queryCodec = registerPassThroughCodec(queryId, {
@@ -398,61 +472,99 @@ test('WeakMap runtime resolves codecs, query decoders, unions, inheritance, and 
     fromWireFormat: (wire) => ({ variant: 'rect', wire }),
     data: { runic: { width: { types: ['number'] } } },
   });
+  registerPassThroughCodec(numOneId, {
+    fromWireFormat: (wire) => ({ variant: 1, wire }),
+    data: { runic: { version: { types: ['integer'] }, limit: { types: ['integer'] } } },
+  });
+  registerPassThroughCodec(numTwoId, {
+    fromWireFormat: (wire) => ({ variant: 2, wire }),
+    data: { runic: { version: { types: ['integer'] }, cursor: { types: ['string'] } } },
+  });
+  registerPassThroughCodec(boolTrueId, {
+    fromWireFormat: (wire) => ({ variant: true, wire }),
+    data: { runic: { enabled: { types: ['boolean'] }, count: { types: ['integer'] } } },
+  });
+  registerPassThroughCodec(boolFalseId, {
+    fromWireFormat: (wire) => ({ variant: false, wire }),
+    data: { runic: { enabled: { types: ['boolean'] } } },
+  });
 
   class BaseController {
-    create(_body: unknown, _query: unknown, _headers: unknown) { return undefined; }
+    create(_body: unknown, _query: unknown, _headers: unknown): unknown { return undefined; }
     shape(_body: unknown) { return undefined; }
+    numericUnion(_query: unknown) { return undefined; }
+    booleanUnion(_query: unknown) { return undefined; }
     missingInput(_body: unknown) { return undefined; }
     missingUnion(_body: unknown) { return undefined; }
     missingReturn() { return undefined; }
     explicitFault(_body: unknown) { return undefined; }
   }
   class ChildController extends BaseController {}
+  class ShadowingController extends BaseController {
+    override create(_body: unknown, _query: unknown, _headers: unknown) { return 'overridden'; }
+  }
 
   registerRunicRouteCodec(BaseController, 'create', {
-    body: { kind: 'codec', paramIndex: 0, id: bodyId, array: false },
-    query: { kind: 'codec', paramIndex: 1, id: queryId, array: false },
-    headers: { kind: 'codec', paramIndex: 2, id: headersId, array: false },
+    body: [{ kind: 'codec', paramIndex: 0, field: 'user', id: bodyId, array: false }],
+    query: [{ kind: 'codec', paramIndex: 1, id: queryId, array: false }],
+    headers: [{ kind: 'codec', paramIndex: 2, id: headersId, array: false }],
     returns: { id: returnId, array: true },
   });
   registerRunicRouteCodec(BaseController, 'shape', {
-    body: { kind: 'union', paramIndex: 0, property: 'kind', variants: [[['circle'], circleId], [['rect'], rectId]] },
+    body: [{ kind: 'union', paramIndex: 0, property: 'kind', variants: [[['circle'], circleId], [['rect'], rectId]] }],
+  });
+  registerRunicRouteCodec(BaseController, 'numericUnion', {
+    query: [{ kind: 'union', paramIndex: 0, property: 'version', variants: [[[1], numOneId], [[2], numTwoId]] }],
+  });
+  registerRunicRouteCodec(BaseController, 'booleanUnion', {
+    query: [{ kind: 'union', paramIndex: 0, property: 'enabled', variants: [[[true], boolTrueId], [[false], boolFalseId]] }],
   });
   registerRunicRouteCodec(BaseController, 'missingInput', {
-    body: { kind: 'codec', paramIndex: 0, id: 'RunicUnregistered_aaaaaaaa', array: false },
+    body: [{ kind: 'codec', paramIndex: 0, id: 'RunicUnregistered_aaaaaaaa', array: false }],
   });
   registerRunicRouteCodec(BaseController, 'missingUnion', {
-    body: { kind: 'union', paramIndex: 0, property: 'kind', variants: [[['circle'], circleId], [['rect'], 'RunicUnregistered_bbbbbbbb']] },
+    body: [{ kind: 'union', paramIndex: 0, property: 'kind', variants: [[['circle'], circleId], [['rect'], 'RunicUnregistered_bbbbbbbb']] }],
   });
   registerRunicRouteCodec(BaseController, 'missingReturn', {
     returns: { id: 'RunicUnregistered_cccccccc', array: false },
   });
   registerRunicRouteCodec(BaseController, 'explicitFault', {
-    body: { kind: 'fault', paramIndex: 0, reason: 'PlainBody is not a golem model' },
+    body: [{ kind: 'fault', paramIndex: 0, field: 'payload', reason: 'PlainBody is not a golem model' }],
   });
 
   // Unregistered method returns undefined.
   assert.equal(getRunicRouteCodec(BaseController, 'unknown'), undefined);
 
-  // Resolves direct and inherited controller registrations.
+  // Subclass override without its own registered codec does NOT inherit BaseController's codec.
+  assert.equal(getRunicRouteCodecSpec(ShadowingController, 'create'), undefined);
+  assert.equal(getRunicRouteCodec(ShadowingController, 'create'), undefined);
+
+  // Resolves direct and inherited (non-overridden) controller registrations.
   for (const ctor of [BaseController, ChildController]) {
     const resolved = getRunicRouteCodec(ctor, 'create');
     assert.ok(resolved);
-    assert.equal(resolved.body?.kind, 'codec');
-    if (resolved.body?.kind === 'codec') {
-      assert.equal(resolved.body.codec, bodyCodec);
-      assert.equal(resolved.body.paramIndex, 0);
-      assert.equal(resolved.body.array, false);
+    assert.equal(resolved.body?.length, 1);
+    const bodyEntry = resolved.body?.[0];
+    assert.equal(bodyEntry?.kind, 'codec');
+    if (bodyEntry?.kind === 'codec') {
+      assert.equal(bodyEntry.codec, bodyCodec);
+      assert.equal(bodyEntry.paramIndex, 0);
+      assert.equal(bodyEntry.field, 'user');
+      assert.equal(bodyEntry.array, false);
     }
-    assert.equal(resolved.query?.kind, 'codec');
-    if (resolved.query?.kind === 'codec') {
-      assert.equal(resolved.query.codec, queryCodec);
-      assert.ok(resolved.query.decodeQuery);
-      assert.deepEqual(resolved.query.decodeQuery({ limit: '10', active: 'true', note: 'hi' }), { limit: 10, active: true, note: 'hi' });
+    assert.equal(resolved.query?.length, 1);
+    const queryEntry = resolved.query?.[0];
+    assert.equal(queryEntry?.kind, 'codec');
+    if (queryEntry?.kind === 'codec') {
+      assert.equal(queryEntry.codec, queryCodec);
+      assert.ok(queryEntry.decodeQuery);
+      assert.deepEqual(queryEntry.decodeQuery({ limit: '10', active: 'true', note: 'hi' }), { limit: 10, active: true, note: 'hi' });
     }
-    assert.equal(resolved.headers?.kind, 'codec');
-    if (resolved.headers?.kind === 'codec') {
-      assert.equal(resolved.headers.codec, headersCodec);
+    assert.equal(resolved.headers?.length, 1);
+    const headersEntry = resolved.headers?.[0];
+    assert.equal(headersEntry?.kind, 'codec');
+    if (headersEntry?.kind === 'codec') {
+      assert.equal(headersEntry.codec, headersCodec);
     }
     assert.equal(resolved.returns?.codec, returnCodec);
     assert.equal(resolved.returns?.array, true);
@@ -464,37 +576,55 @@ test('WeakMap runtime resolves codecs, query decoders, unions, inheritance, and 
   assert.equal(Object.getPrototypeOf(protoDecoded), Object.prototype);
   assert.equal(Object.getOwnPropertyDescriptor(protoDecoded, '__proto__')?.value, 7);
 
-  // Union dispatch & query decoding.
-  const shapeRoute = getRunicRouteCodec(BaseController, 'shape');
-  assert.equal(shapeRoute?.body?.kind, 'union');
-  if (shapeRoute?.body?.kind === 'union') {
-    assert.deepEqual(shapeRoute.body.union.variantIds, [circleId, rectId]);
-    assert.deepEqual(shapeRoute.body.union.fromWireFormat({ kind: 'rect', width: 5 }), { variant: 'rect', wire: { kind: 'rect', width: 5 } });
-    assert.deepEqual(shapeRoute.body.union.decodeQuery({ kind: 'circle', radius: '3.5' }), { kind: 'circle', radius: 3.5 });
+  // String union dispatch & query decoding.
+  const shapeEntry = getRunicRouteCodec(BaseController, 'shape')?.body?.[0];
+  assert.equal(shapeEntry?.kind, 'union');
+  if (shapeEntry?.kind === 'union') {
+    assert.deepEqual(shapeEntry.union.variantIds, [circleId, rectId]);
+    assert.deepEqual(shapeEntry.union.fromWireFormat({ kind: 'rect', width: 5 }), { variant: 'rect', wire: { kind: 'rect', width: 5 } });
+    assert.deepEqual(shapeEntry.union.decodeQuery({ kind: 'circle', radius: '3.5' }), { kind: 'circle', radius: 3.5 });
     assert.throws(
-      () => shapeRoute.body?.kind === 'union' && shapeRoute.body.union.fromWireFormat({ kind: 'triangle' }),
+      () => shapeEntry.union.fromWireFormat({ kind: 'triangle' }),
       (error: unknown) => error instanceof LibError && error.causedByInput,
     );
   }
 
+  // Numeric @Query() union discriminator decoding & dispatch.
+  const numEntry = getRunicRouteCodec(BaseController, 'numericUnion')?.query?.[0];
+  assert.equal(numEntry?.kind, 'union');
+  if (numEntry?.kind === 'union') {
+    const decoded = numEntry.union.decodeQuery({ version: '1', limit: '25' });
+    assert.deepEqual(decoded, { version: 1, limit: 25 });
+    assert.deepEqual(numEntry.union.fromWireFormat(decoded), { variant: 1, wire: { version: 1, limit: 25 } });
+  }
+
+  // Boolean @Query() union discriminator decoding & dispatch.
+  const boolEntry = getRunicRouteCodec(BaseController, 'booleanUnion')?.query?.[0];
+  assert.equal(boolEntry?.kind, 'union');
+  if (boolEntry?.kind === 'union') {
+    const decoded = boolEntry.union.decodeQuery({ enabled: 'true', count: '7' });
+    assert.deepEqual(decoded, { enabled: true, count: 7 });
+    assert.deepEqual(boolEntry.union.fromWireFormat(decoded), { variant: true, wire: { enabled: true, count: 7 } });
+  }
+
   // Fail closed on unregistered input codecs and missing union variants.
-  const missingInput = getRunicRouteCodec(BaseController, 'missingInput');
-  assert.equal(missingInput?.body?.kind, 'fault');
-  if (missingInput?.body?.kind === 'fault') {
-    assert.equal(missingInput.body.paramIndex, 0);
-    assert.match(missingInput.body.reason, /RunicUnregistered_aaaaaaaa/);
+  const missingInputEntry = getRunicRouteCodec(BaseController, 'missingInput')?.body?.[0];
+  assert.equal(missingInputEntry?.kind, 'fault');
+  if (missingInputEntry?.kind === 'fault') {
+    assert.equal(missingInputEntry.paramIndex, 0);
+    assert.match(missingInputEntry.reason, /RunicUnregistered_aaaaaaaa/);
   }
 
-  const missingUnion = getRunicRouteCodec(BaseController, 'missingUnion');
-  assert.equal(missingUnion?.body?.kind, 'fault');
-  if (missingUnion?.body?.kind === 'fault') {
-    assert.equal(missingUnion.body.paramIndex, 0);
-    assert.match(missingUnion.body.reason, /RunicUnregistered_bbbbbbbb/);
+  const missingUnionEntry = getRunicRouteCodec(BaseController, 'missingUnion')?.body?.[0];
+  assert.equal(missingUnionEntry?.kind, 'fault');
+  if (missingUnionEntry?.kind === 'fault') {
+    assert.equal(missingUnionEntry.paramIndex, 0);
+    assert.match(missingUnionEntry.reason, /RunicUnregistered_bbbbbbbb/);
   }
 
-  // Explicit fault spec is preserved.
+  // Explicit fault spec preserves field.
   assert.deepEqual(getRunicRouteCodec(BaseController, 'explicitFault'), {
-    body: { kind: 'fault', paramIndex: 0, reason: 'PlainBody is not a golem model' },
+    body: [{ kind: 'fault', paramIndex: 0, field: 'payload', reason: 'PlainBody is not a golem model' }],
   });
 
   // Unregistered return codec throws TypeError.
@@ -514,7 +644,6 @@ test('runic source and runtime modules contain zero @nestjs/common, @nestjs/swag
   const forbidden = [/@nestjs\/common/, /@nestjs\/swagger/, /\brxjs\b/, /Reflect\.defineMetadata/, /Reflect\.getMetadata/];
   for (const file of filesToAudit) {
     const content = fs.readFileSync(file, 'utf8');
-    // Strip comments so explanatory comments do not false-positive; verify actual code has zero forbidden imports/calls.
     const codeOnly = content.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
     for (const pattern of forbidden) {
       assert.doesNotMatch(codeOnly, pattern, `${path.relative(workspace, file)} must not reference ${pattern}`);
@@ -524,9 +653,9 @@ test('runic source and runtime modules contain zero @nestjs/common, @nestjs/swag
 
 test('plan.declare accepts extensions: { runic: {} }, sets framework: runic on docs jobs, and rejects enabling nest and runic together', () => {
   const baseContext = {
-    configFile: path.join(workspace, 'golem.yaml'),
     directory: workspace,
-    tsconfig: path.join(workspace, 'tsconfig.json'),
+    configFile: 'golem.yaml',
+    tsconfig: 'tsconfig.json',
     profile: resolveProfile({ validation: true }),
   };
 

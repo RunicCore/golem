@@ -1,6 +1,6 @@
 // Shared compile-time model/union/query/header binding analysis helpers used by both the `nest` and `runic` rewrite participants.
 import type * as ts from '@exprtlabs/golem/internal/ts';
-import type { RewriteCore } from '@exprtlabs/golem/generator-api';
+import type { GolemDiagnostic, GolemDiagnosticSeverity, RewriteCore } from '@exprtlabs/golem/generator-api';
 import type { RewriteEdit } from '@exprtlabs/golem/rewrite';
 import type { DiscriminatorValue } from '@exprtlabs/golem/internal/schema';
 import {
@@ -26,6 +26,8 @@ export const CODE_NO_CODEC = 'RUNM1071';
 export const CODE_NOT_A_MODEL = 'RUNM1081';
 /** A field of a `@Headers()` model whose name has an uppercase letter: Node lowercases header names and golem matches field names exactly, so no request carries it. */
 export const CODE_HEADER_FIELD_CASE = 'RUNM1092';
+/** An anonymous `export default class` controller cannot be registered by name with `registerRunicRouteCodec`. */
+export const CODE_ANONYMOUS_CONTROLLER = 'RUNM1094';
 
 /** Type names a controller parameter or return never carries a model codec for. */
 const PRIMITIVE_TYPES: ReadonlySet<string> = new Set([
@@ -291,6 +293,70 @@ export function resolveModelBinding(
   return { ...unbound, id: core.codecIdOf(symbol), golemModel: core.isGolemModel(symbol), name, defaultExport: symbol.name === 'default' };
 }
 
+/** Result of analyzing a whole `@Headers()` parameter's model binding and header field casing. */
+export type HeadersAnalysisResult =
+  | { readonly kind: 'skip' }
+  | { readonly kind: 'diagnostic'; readonly diagnostics: readonly GolemDiagnostic[] }
+  | { readonly kind: 'bound'; readonly id: string; readonly name?: ts.EntityName; readonly diagnostics: readonly GolemDiagnostic[] };
+
+/** Shared `@Headers()` binding and uppercase-field validation used by both `nest` and `runic` rewrite participants. */
+export function analyzeHeadersParameter(
+  scope: RewriteScope,
+  typeNode: ts.TypeNode,
+  interceptorName = 'NestModelInterceptor',
+): HeadersAnalysisResult {
+  const { checker, core } = scope;
+  const { id, golemModel, label, array, name, defaultExport } = resolveModelBinding(scope, typeNode, { kind: 'headers' }, interceptorName);
+  if (array) return { kind: 'skip' };
+  if (id === '') {
+    if (!golemModel) return { kind: 'skip' };
+    return {
+      kind: 'diagnostic',
+      diagnostics: [core.locate(typeNode, CODE_NO_CODEC, defaultExport
+        ? `@Headers() type ${label} is the default export of its file, which has no codec id; golem generate cannot add one. Export the class by name (export class ${label}) and import it by name.`
+        : `@Headers() type ${label} has no unique codec id; run golem generate`)],
+    };
+  }
+  const diagnostics = headerFields(scope, checker.getTypeFromTypeNode(typeNode))
+    .filter((field) => field !== field.toLowerCase())
+    .map((field) => core.locate(typeNode, CODE_HEADER_FIELD_CASE,
+      `The field "${field}" of the @Headers() model ${label} has an uppercase letter, so no request carries it: Node lowercases the name of each header, and golem matches field names exactly. Rename the field to "${field.toLowerCase()}".`));
+  return { kind: 'bound', id, ...(name === undefined ? {} : { name }), diagnostics };
+}
+
+/** Shared non-model / missing-codec diagnostic construction for `@Body()` and `@Query()` inputs. */
+export function diagnoseNonModelInput(
+  scope: RewriteScope,
+  typeNode: ts.TypeNode,
+  decorator: string,
+  binding: ModelBinding,
+  conversion: 'unsupported-union' | 'no-model',
+  interceptorName: string,
+  nonModelAdvice: string,
+  nonModelSeverity: GolemDiagnosticSeverity,
+): { readonly diagnostic: GolemDiagnostic; readonly faultReason?: string } {
+  const { core } = scope;
+  const { golemModel, label, defaultExport, unionFault } = binding;
+  const [reason, advice] = unionFault
+    ? unionFault
+    : conversion === 'unsupported-union'
+      ? [`is a union of golem models, which ${interceptorName} converts only as a whole input`, `Declare the parameter as the union itself in a whole @${decorator}(), or as one model.`]
+      : ['is not a golem model', 'Declare the input as a golem model (IModel or IObject), or bind one field of a model type.'];
+  if (golemModel && !unionFault && conversion === 'no-model') {
+    return {
+      diagnostic: core.locate(typeNode, CODE_NO_CODEC, defaultExport
+        ? `@${decorator}() type ${label} is the default export of its file, which has no codec id; golem generate cannot add one. Export the class by name (export class ${label}) and import it by name.`
+        : `@${decorator}() type ${label} has no unique codec id; run golem generate`),
+    };
+  }
+  return {
+    diagnostic: core.locate(typeNode, CODE_NOT_A_MODEL,
+      `${label} ${reason}, and ${interceptorName} answers HTTP 500 for a @${decorator}() parameter of that type. ${advice} ${nonModelAdvice}`,
+      nonModelSeverity),
+    faultReason: `${label} ${reason}`,
+  };
+}
+
 /** One `@Body()` or `@Query()` parameter of a handler that the interceptor converts to a model. */
 export interface HandlerInput {
   readonly parameter: ts.ParameterDeclaration;
@@ -324,6 +390,7 @@ export interface HandlerInputFault {
   readonly parameter: ts.ParameterDeclaration;
   readonly paramIndex: number;
   readonly decorator: string;
+  readonly field: string | undefined;
   readonly message: string;
 }
 
@@ -344,7 +411,7 @@ export function handlerInputFaults(
     const { parameter, paramIndex, decorator, field } = input;
     const lowered = decorator.toLowerCase();
     const earlier = inputs.slice(0, index).filter((other) => other.decorator === decorator);
-    const fault = (message: string): void => { faults.push({ parameter, paramIndex, decorator, message }); };
+    const fault = (message: string): void => { faults.push({ parameter, paramIndex, decorator, field, message }); };
     const optional = parameter.questionToken !== undefined || parameter.initializer !== undefined;
     if (optional && field !== undefined) {
       fault(`${written(input)} is an optional one-field model, and ${interceptorName} answers HTTP 400 for a request that omits the field. Make the parameter required, or declare the field optional in a whole @${decorator}() model.`);

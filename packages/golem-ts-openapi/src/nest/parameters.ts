@@ -420,7 +420,8 @@ export function parseParameters(
     }
     if (!location.location) {
       if (decorators.some(item => item.packageName !== undefined && context.catalog.httpPackages.includes(item.packageName))) {
-        throw new TsToOpenApiError(diagnostic(parameter.getSourceFile(), parameter, TsToOpenApiDiagnosticCode.UnrepresentableNestParameter, 'A Nest parameter decorator is not representable as an OpenAPI parameter.'));
+        const frameworkName = context.catalog.kind === 'runic' ? 'Runic' : 'Nest';
+        throw new TsToOpenApiError(diagnostic(parameter.getSourceFile(), parameter, TsToOpenApiDiagnosticCode.UnrepresentableNestParameter, `A ${frameworkName} parameter decorator is not representable as an OpenAPI parameter.`));
       }
       return;
     }

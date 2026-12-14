@@ -4,16 +4,17 @@ import type { CodecDataParticipant } from '@exprtlabs/golem-model/plan';
 import type * as ts from '@exprtlabs/golem/internal/ts';
 import { GolemDiagnosticSeverity } from '@exprtlabs/golem/generator-api';
 import type { GolemDiagnostic, GolemExtension, RewriteParticipantInput, RewriteParticipantResult } from '@exprtlabs/golem/generator-api';
+import { assertNever } from '@exprtlabs/golem/internal/generator-support';
 import { REWRITE_IMPORT_PREFIX, type RewriteEdit } from '@exprtlabs/golem/rewrite';
 import { literalPropertyName } from '@exprtlabs/golem/internal/static-value';
 import { decoratorIdentity, staticDecoratorKey } from '@exprtlabs/golem/internal/type-analysis';
 import {
-  CODE_HEADER_FIELD_CASE,
-  CODE_NO_CODEC,
+  analyzeHeadersParameter,
+  CODE_ANONYMOUS_CONTROLLER,
   CODE_NOT_A_MODEL,
+  diagnoseNonModelInput,
   handlerInputFaults,
   handlerInputModel,
-  headerFields,
   inputConversion,
   insertion,
   modelTypeNode,
@@ -57,9 +58,8 @@ function rewriteRunicFile(input: RewriteParticipantInput): RewriteParticipantRes
     resolveModelBinding(scope, typeNode, { kind: 'input', text: decorator === 'Query' }, INTERCEPTOR_NAME);
 
   const visitClass = (cls: ts.ClassDeclaration): void => {
-    if (cls.name === undefined) return;
     const isController = hasRunicDecorator(scope, cls, (name) => name === 'Controller');
-    const registrations: string[] = [];
+    const pending: { readonly methodName: string; readonly spec: RunicRouteCodecSpec }[] = [];
 
     for (const member of cls.members) {
       if (!ts.isMethodDeclaration(member) || !member.body) continue;
@@ -67,87 +67,83 @@ function rewriteRunicFile(input: RewriteParticipantInput): RewriteParticipantRes
       const methodName = literalPropertyName(member.name);
       if (methodName === undefined) continue;
 
-      let bodySpec: RunicInputSpec | undefined;
-      let querySpec: RunicInputSpec | undefined;
-      let headersSpec: RunicInputSpec | undefined;
+      const bodySpecs: RunicInputSpec[] = [];
+      const querySpecs: RunicInputSpec[] = [];
+      const headerSpecs: RunicInputSpec[] = [];
       let returnsSpec: RunicReturnSpec | undefined;
       const inputs: HandlerInput[] = [];
 
-      const setSlot = (decorator: string, spec: RunicInputSpec): void => {
-        if (decorator === 'Body') bodySpec = spec;
-        else if (decorator === 'Query') querySpec = spec;
+      const pushSlot = (decorator: string, spec: RunicInputSpec): void => {
+        if (decorator === 'Body') bodySpecs.push(spec);
+        else if (decorator === 'Query') querySpecs.push(spec);
       };
 
       member.parameters.forEach((parameter, paramIndex) => {
         const { type } = parameter;
         const headersDecorator = type === undefined ? undefined : wholeHeadersDecoratorOf(scope, parameter, RUNIC_CATALOG.httpPackages);
         if (type !== undefined && headersDecorator !== undefined) {
-          const { id, golemModel, label, array, name, defaultExport } = resolveModelBinding(scope, type, { kind: 'headers' }, INTERCEPTOR_NAME);
-          if (array) return;
-          if (id === '') {
-            if (golemModel) {
-              diagnostics.push(core.locate(type, CODE_NO_CODEC, defaultExport
-                ? `@Headers() type ${label} is the default export of its file, which has no codec id; golem generate cannot add one. Export the class by name (export class ${label}) and import it by name.`
-                : `@Headers() type ${label} has no unique codec id; run golem generate`));
-            }
-            return;
+          const result = analyzeHeadersParameter(scope, type, INTERCEPTOR_NAME);
+          switch (result.kind) {
+            case 'skip': return;
+            case 'diagnostic':
+              diagnostics.push(...result.diagnostics);
+              return;
+            case 'bound':
+              diagnostics.push(...result.diagnostics);
+              headerSpecs.push({ kind: 'codec', paramIndex, id: result.id, array: false });
+              if (cls.name !== undefined) core.loadCodecModule(result.id, result.name);
+              return;
+            default:
+              assertNever(result);
           }
-          for (const field of headerFields(scope, checker.getTypeFromTypeNode(type)).filter((field) => field !== field.toLowerCase())) {
-            diagnostics.push(core.locate(type, CODE_HEADER_FIELD_CASE,
-              `The field "${field}" of the @Headers() model ${label} has an uppercase letter, so no request carries it: Node lowercases the name of each header, and golem matches field names exactly. Rename the field to "${field.toLowerCase()}".`));
-          }
-          headersSpec = { kind: 'codec', paramIndex, id, array: false };
-          core.loadCodecModule(id, name);
-          return;
         }
 
         const found = parameterDecoratorOf(scope, parameter, RUNIC_CATALOG.httpPackages, RUNIC_PARAMETER_DECORATORS);
         if (!type || found === undefined) return;
         const { node: decoratorNode, name: decorator } = found;
         const binding = bindParameter(type, decorator);
-        const { id, golemModel, label, array, name, defaultExport, union, unionFault } = binding;
+        const { id, array, name, union } = binding;
         const field = staticDecoratorKey(checker, decoratorNode);
+        const fieldProp = field === undefined ? {} : { field };
         const conversion = inputConversion(binding, field);
         if (conversion !== 'converted') {
-          const [reason, advice] = unionFault
-            ? unionFault
-            : conversion === 'unsupported-union'
-              ? [`is a union of golem models, which ${INTERCEPTOR_NAME} converts only as a whole input`, `Declare the parameter as the union itself in a whole @${decorator}(), or as one model.`]
-              : ['is not a golem model', 'Declare the input as a golem model (IModel or IObject), or bind one field of a model type.'];
-          if (golemModel && !unionFault && conversion === 'no-model') {
-            diagnostics.push(core.locate(type, CODE_NO_CODEC, defaultExport
-              ? `@${decorator}() type ${label} is the default export of its file, which has no codec id; golem generate cannot add one. Export the class by name (export class ${label}) and import it by name.`
-              : `@${decorator}() type ${label} has no unique codec id; run golem generate`));
-          } else {
-            diagnostics.push(core.locate(type, CODE_NOT_A_MODEL,
-              `${label} ${reason}, and ${INTERCEPTOR_NAME} answers HTTP 500 for a @${decorator}() parameter of that type. ${advice} ${nonModelAdvice}`,
-              nonModelSeverity));
-            if (warn) {
-              setSlot(decorator, { kind: 'fault', paramIndex, reason: `${label} ${reason}` });
-            }
+          const { diagnostic, faultReason } = diagnoseNonModelInput(
+            scope, type, decorator, binding, conversion, INTERCEPTOR_NAME, nonModelAdvice, nonModelSeverity,
+          );
+          diagnostics.push(diagnostic);
+          if (warn && faultReason !== undefined) {
+            pushSlot(decorator, { kind: 'fault', paramIndex, ...fieldProp, reason: faultReason });
           }
           return;
         }
 
         inputs.push({ parameter, paramIndex, decorator, node: decoratorNode, field, array, model: handlerInputModel(binding) });
         if (union) {
-          setSlot(decorator, {
+          pushSlot(decorator, {
             kind: 'union',
             paramIndex,
+            ...fieldProp,
             property: union.property,
             variants: union.variants.map((variant) => [variant.values, variant.id]),
           });
-          for (const variant of union.variants) core.loadCodecModule(variant.id, variant.name);
+          if (cls.name !== undefined) {
+            for (const variant of union.variants) core.loadCodecModule(variant.id, variant.name);
+          }
         } else {
-          setSlot(decorator, { kind: 'codec', paramIndex, id, array });
-          core.loadCodecModule(id, name);
+          pushSlot(decorator, { kind: 'codec', paramIndex, ...fieldProp, id, array });
+          if (cls.name !== undefined) core.loadCodecModule(id, name);
         }
       });
 
-      for (const { parameter, paramIndex, decorator, message } of handlerInputFaults(file, inputs, INTERCEPTOR_NAME, 'Runic')) {
+      for (const { parameter, paramIndex, decorator, field, message } of handlerInputFaults(file, inputs, INTERCEPTOR_NAME, 'Runic')) {
         diagnostics.push(core.locate(parameter, CODE_NOT_A_MODEL, `${message} ${nonModelAdvice}`, nonModelSeverity));
         if (warn) {
-          setSlot(decorator, { kind: 'fault', paramIndex, reason: message });
+          pushSlot(decorator, {
+            kind: 'fault',
+            paramIndex,
+            ...(field === undefined ? {} : { field }),
+            reason: message,
+          });
         }
       }
 
@@ -159,25 +155,39 @@ function rewriteRunicFile(input: RewriteParticipantInput): RewriteParticipantRes
           const { id, primitive, name } = resolveModelBinding(scope, returned.model, { kind: 'return' }, INTERCEPTOR_NAME);
           if (!primitive && id !== '') {
             returnsSpec = { id, array: returned.array };
-            core.loadCodecModule(id, name);
+            if (cls.name !== undefined) core.loadCodecModule(id, name);
           }
         }
       }
 
-      if (bodySpec !== undefined || querySpec !== undefined || headersSpec !== undefined || returnsSpec !== undefined) {
+      if (bodySpecs.length > 0 || querySpecs.length > 0 || headerSpecs.length > 0 || returnsSpec !== undefined) {
         const spec: RunicRouteCodecSpec = {
-          ...(bodySpec === undefined ? {} : { body: bodySpec }),
-          ...(querySpec === undefined ? {} : { query: querySpec }),
-          ...(headersSpec === undefined ? {} : { headers: headersSpec }),
+          ...(bodySpecs.length === 0 ? {} : { body: bodySpecs }),
+          ...(querySpecs.length === 0 ? {} : { query: querySpecs }),
+          ...(headerSpecs.length === 0 ? {} : { headers: headerSpecs }),
           ...(returnsSpec === undefined ? {} : { returns: returnsSpec }),
         };
-        registrations.push(
-          `${REWRITE_IMPORT_PREFIX}${REGISTER_ROUTE_CODEC}(${cls.name.text}, ${JSON.stringify(methodName)}, ${JSON.stringify(spec)});`,
-        );
+        pending.push({ methodName, spec });
       }
     }
 
-    if (registrations.length > 0) {
+    if (cls.name === undefined) {
+      if (isController || pending.length > 0) {
+        diagnostics.push(core.locate(
+          cls,
+          CODE_ANONYMOUS_CONTROLLER,
+          'Anonymous export default class controllers cannot be registered with registerRunicRouteCodec. Give the controller class a name (e.g. export default class MyController).',
+          GolemDiagnosticSeverity.Error,
+        ));
+      }
+      return;
+    }
+
+    if (pending.length > 0) {
+      const className = cls.name.text;
+      const registrations = pending.map(({ methodName, spec }) =>
+        `${REWRITE_IMPORT_PREFIX}${REGISTER_ROUTE_CODEC}(${className}, ${JSON.stringify(methodName)}, ${JSON.stringify(spec)});`,
+      );
       edits.push(insertion(cls.end, `\n${registrations.join('\n')}`));
       core.importName(cls, REGISTER_ROUTE_CODEC, RUNIC_RUNTIME_MODULE);
     }

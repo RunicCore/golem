@@ -103,6 +103,43 @@ function isClassSymbol(ts: DiScope['ts'], symbol: ts.Symbol): boolean {
   return (symbol.declarations ?? []).some((decl) => ts.isClassLike(decl));
 }
 
+/** Filters out synthetic anonymous object literal symbols (`__type`). */
+function nonSyntheticSymbol(symbol: ts.Symbol | undefined): ts.Symbol | undefined {
+  return symbol !== undefined && symbol.getName() !== '__type' ? symbol : undefined;
+}
+
+/**
+ * Shared canonical token symbol resolver used by both `resolveBindTypeArgument` and `resolveParameterToken`
+ * so `export type ClockAlias = IClock` yields the exact same canonical symbol/key in `bind<ClockAlias>` and
+ * `constructor(c: ClockAlias)`.
+ */
+function resolveCanonicalTokenSymbol(
+  scope: DiScope,
+  type: ts.Type,
+  typeNode: ts.TypeNode | undefined,
+): ts.Symbol | undefined {
+  const { ts, checker } = scope;
+  const fromType = nonSyntheticSymbol(resolveSymbol(checker, type.aliasSymbol ?? type.getSymbol()));
+  if (fromType !== undefined) return fromType;
+  if (typeNode !== undefined && ts.isTypeReferenceNode(typeNode)) {
+    return nonSyntheticSymbol(resolvedSymbolAt(checker, typeNode.typeName));
+  }
+  return undefined;
+}
+
+/** Resolves a heritage interface or type alias entry, preferring `aliasSymbol` and ignoring synthetic `'__type'`. */
+function resolveHeritageInterfaceSymbol(
+  checker: ts.TypeChecker,
+  ifaceType: ts.Type,
+  target: ts.Node | undefined,
+): ts.Symbol | undefined {
+  return (
+    nonSyntheticSymbol(resolveSymbol(checker, ifaceType.aliasSymbol))
+    ?? nonSyntheticSymbol(target !== undefined ? resolvedSymbolAt(checker, target) : undefined)
+    ?? nonSyntheticSymbol(resolveSymbol(checker, ifaceType.getSymbol()))
+  );
+}
+
 /**
  * Formats a deterministic portable TypeId key `<portableRelPathFromRoot>:<TypeName>`
  * (with `<arg1,arg2>` for generic type arguments).
@@ -134,7 +171,7 @@ function formatTypeIdKey(
 function formatTypeArgument(scope: DiScope, type: ts.Type, seen: Set<ts.Type>): string {
   const { ts, checker } = scope;
   if (isPrimitiveType(ts, checker, type)) return checker.typeToString(type);
-  const sym = resolveSymbol(checker, type.aliasSymbol ?? type.getSymbol());
+  const sym = nonSyntheticSymbol(resolveSymbol(checker, type.aliasSymbol ?? type.getSymbol()));
   if (sym === undefined || isBuiltinValueSymbol(sym)) return checker.typeToString(type);
   const decl = sym.declarations?.[0];
   if (decl === undefined || isDefaultLibDeclaration(decl)) return checker.typeToString(type);
@@ -212,7 +249,7 @@ export function collectClassHierarchy(scope: DiScope, cls: ts.ClassDeclaration):
   const visitedInterfaceKeys = new Set<string>();
 
   const walkInterface = (ifaceType: ts.Type, sym: ts.Symbol | undefined): void => {
-    const resolved = resolveSymbol(checker, sym ?? ifaceType.getSymbol());
+    const resolved = nonSyntheticSymbol(resolveSymbol(checker, sym ?? ifaceType.aliasSymbol ?? ifaceType.getSymbol()));
     if (resolved === undefined) return;
 
     const visitKey = formatTypeIdKey(scope, ifaceType, resolved);
@@ -223,7 +260,7 @@ export function collectClassHierarchy(scope: DiScope, cls: ts.ClassDeclaration):
       core.readWrittenIn(decl);
     }
 
-    const lifecycle = matchLifecycleInterface(ts, resolved);
+    const lifecycle = matchLifecycleInterface(scope, resolved);
     if (lifecycle !== undefined) {
       lifecycleInterfaces.add(lifecycle.interfaceName);
       if (!seenLifecycle.has(lifecycle.interfaceName)) {
@@ -240,7 +277,7 @@ export function collectClassHierarchy(scope: DiScope, cls: ts.ClassDeclaration):
     // Walk transitive base interfaces via checker.getBaseTypes.
     const baseTypes = checker.getBaseTypes(ifaceType);
     for (const baseType of baseTypes) {
-      walkInterface(baseType, baseType.getSymbol());
+      walkInterface(baseType, resolveHeritageInterfaceSymbol(checker, baseType, undefined));
     }
 
     // Fallback: walk explicit `extends` clauses on InterfaceDeclaration if getBaseTypes missed any.
@@ -251,7 +288,7 @@ export function collectClassHierarchy(scope: DiScope, cls: ts.ClassDeclaration):
           const target = heritageTargetNode(base);
           if (target !== undefined) core.readAliasChain(target);
           const baseType = checker.getTypeAtLocation(base);
-          const baseSym = resolveSymbol(checker, baseType.getSymbol() ?? (target !== undefined ? resolvedSymbolAt(checker, target) : undefined));
+          const baseSym = resolveHeritageInterfaceSymbol(checker, baseType, target);
           walkInterface(baseType, baseSym);
         }
       }
@@ -265,7 +302,7 @@ export function collectClassHierarchy(scope: DiScope, cls: ts.ClassDeclaration):
         const target = heritageTargetNode(impl);
         if (target !== undefined) core.readAliasChain(target);
         const ifaceType = checker.getTypeAtLocation(impl);
-        const ifaceSym = resolveSymbol(checker, ifaceType.getSymbol() ?? (target !== undefined ? resolvedSymbolAt(checker, target) : undefined));
+        const ifaceSym = resolveHeritageInterfaceSymbol(checker, ifaceType, target);
         walkInterface(ifaceType, ifaceSym);
       }
     }
@@ -480,7 +517,7 @@ export function resolveParameterToken(
   }
 
   // 1. Concrete class type?
-  const classSym = resolveSymbol(checker, effectiveType.getSymbol());
+  const classSym = nonSyntheticSymbol(resolveSymbol(checker, effectiveType.getSymbol()));
   if (classSym !== undefined && isClassSymbol(ts, classSym) && !isBuiltinValueSymbol(classSym)) {
     for (const decl of classSym.declarations ?? []) {
       core.readWrittenIn(decl);
@@ -513,7 +550,7 @@ export function resolveParameterToken(
   }
 
   // 2. Named interface or type alias token (non-primitive, non-built-in)?
-  const namedSym = resolveSymbol(checker, effectiveType.aliasSymbol ?? effectiveType.getSymbol());
+  const namedSym = resolveCanonicalTokenSymbol(scope, effectiveType, effectiveNode);
   if (namedSym !== undefined && !isBuiltinValueSymbol(namedSym)) {
     const declarations = namedSym.declarations ?? [];
     const isNamedUserType = declarations.some(
@@ -554,8 +591,8 @@ export function resolveBindTypeArgument(scope: DiScope, call: ts.CallExpression)
     };
   }
 
-  const resolvedSym = resolvedSymbolAt(checker, typeNode.typeName);
   const type = checker.getTypeFromTypeNode(typeNode);
+  const resolvedSym = resolveCanonicalTokenSymbol(scope, type, typeNode);
 
   if (resolvedSym === undefined || isPrimitiveType(ts, checker, type) || isBuiltinValueSymbol(resolvedSym)) {
     return {

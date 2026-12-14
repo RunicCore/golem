@@ -2,7 +2,7 @@
 // Core runs it for each source file when `di: { extensions: { hyperts: {} } }` is enabled in golem.yaml.
 // It emits `describeClass(...)` metadata for DI target classes, promotes `import type` class bindings
 // used as constructor tokens, rewrites `bind<T>(Impl)` to `bindId(typeIdFor(...), Impl)`, and reports
-// compile-time diagnostics RUNDI1001–RUNDI1004.
+// compile-time diagnostics RUNDI1001–RUNDI1005.
 import type * as ts from '@exprtlabs/golem/internal/ts';
 import { GolemDiagnosticSeverity } from '@exprtlabs/golem/generator-api';
 import type {
@@ -14,6 +14,7 @@ import type {
 import { REWRITE_IMPORT_PREFIX, type RewriteEdit } from '@exprtlabs/golem/rewrite';
 import {
   assertNever,
+  CODE_ANONYMOUS_CLASS,
   CODE_INVALID_BIND_TYPE,
   CODE_LIFECYCLE_WITHOUT_IMPLEMENTS,
   CODE_MODULE_CTOR_PARAMS,
@@ -27,6 +28,7 @@ import {
   hasDeclareModifier,
   hasStaticModifier,
   isDiBindCall,
+  isDiDescribeClassCall,
   matchLifecycleMethod,
   staticMethodName,
   type DiScope,
@@ -45,7 +47,7 @@ function insertion(at: number, text: string): RewriteEdit {
   return { start: at, end: at, expect: '', text };
 }
 
-/** Whether `container` (a SourceFile or Block) already has a manual `describeClass(className, ...)` call. */
+/** Whether `container` (a SourceFile or Block) already has a manual `describeClass(className, ...)` call from a DI package. */
 function hasManualDescribeClassCall(scope: DiScope, container: ts.Node, className: string): boolean {
   const { ts } = scope;
   const statements = ts.isSourceFile(container)
@@ -59,13 +61,7 @@ function hasManualDescribeClassCall(scope: DiScope, container: ts.Node, classNam
     if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) continue;
     const call = statement.expression;
     if (call.arguments.length < 1) continue;
-    const callee = call.expression;
-    const calleeName = ts.isIdentifier(callee)
-      ? callee.text
-      : ts.isPropertyAccessExpression(callee)
-        ? callee.name.text
-        : undefined;
-    if (calleeName !== 'describeClass' && calleeName !== `${REWRITE_IMPORT_PREFIX}describeClass`) continue;
+    if (!isDiDescribeClassCall(scope, call.expression)) continue;
     const firstArg = call.arguments[0];
     if (ts.isIdentifier(firstArg) && firstArg.text === className) {
       return true;
@@ -154,8 +150,8 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
       }
     }
 
-    if (cls.name === undefined) return;
-    const className = cls.name.text;
+    const className = cls.name?.text;
+    const displayName = className ?? '<anonymous>';
     const ownCtor = findExplicitConstructor(ts, cls);
 
     // RUNDI1003: `@Module` class cannot declare constructor parameters.
@@ -164,13 +160,13 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
         core.locate(
           ownCtor,
           CODE_MODULE_CTOR_PARAMS,
-          `@Module() class "${className}" cannot declare constructor parameters.`,
+          `@Module() class "${displayName}" cannot declare constructor parameters.`,
           GolemDiagnosticSeverity.Error,
         ),
       );
     }
 
-    if (hasManualDescribeClassCall(scope, cls.parent, className)) return;
+    if (className !== undefined && hasManualDescribeClassCall(scope, cls.parent, className)) return;
 
     const hierarchy = collectClassHierarchy(scope, cls);
     if (!hierarchy.isDiTarget) return;
@@ -190,7 +186,7 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
           core.locate(
             member,
             CODE_LIFECYCLE_WITHOUT_IMPLEMENTS,
-            `Class "${className}" declares lifecycle hook "${lifecycle.methodName}()" without implementing "${lifecycle.interfaceName}". Add "implements ${lifecycle.interfaceName}" to "${className}" or a base class.`,
+            `Class "${displayName}" declares lifecycle hook "${lifecycle.methodName}()" without implementing "${lifecycle.interfaceName}". Add "implements ${lifecycle.interfaceName}" to "${displayName}" or a base class.`,
             GolemDiagnosticSeverity.Error,
           ),
         );
@@ -200,6 +196,18 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
         seenHooks.add(lifecycle.methodName);
         declaredHooks.push(lifecycle.methodName);
       }
+    }
+
+    if (className === undefined) {
+      diagnostics.push(
+        core.locate(
+          cls,
+          CODE_ANONYMOUS_CLASS,
+          'Anonymous export default class cannot be registered with describeClass. Give the class a name (e.g. export default class MyService).',
+          GolemDiagnosticSeverity.Error,
+        ),
+      );
+      return;
     }
 
     const fields: string[] = [];
@@ -247,11 +255,12 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
         core.importName(call, 'bindId', DI_INTERNAL_MODULE);
         core.importName(call, 'typeIdFor', DI_INTERNAL_MODULE);
         const start = call.getStart(file);
+        const argStart = implArg.getStart(file);
         edits.push({
           start,
-          end: call.end,
-          expect: file.text.slice(start, call.end),
-          text: `${REWRITE_IMPORT_PREFIX}bindId(${REWRITE_IMPORT_PREFIX}typeIdFor(${JSON.stringify(resolved.key)}), ${implArg.getText(file)})`,
+          end: argStart,
+          expect: file.text.slice(start, argStart),
+          text: `${REWRITE_IMPORT_PREFIX}bindId(${REWRITE_IMPORT_PREFIX}typeIdFor(${JSON.stringify(resolved.key)}), `,
         });
         return;
       }

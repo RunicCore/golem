@@ -17,9 +17,9 @@ export type RunicUnionVariantSpec = readonly [values: readonly DiscriminatorValu
 
 /** Compile-time input binding specification registered for one parameter slot of a Runic controller method. */
 export type RunicInputSpec =
-  | { readonly kind: 'codec'; readonly paramIndex: number; readonly id: string; readonly array: boolean }
-  | { readonly kind: 'union'; readonly paramIndex: number; readonly property: string; readonly variants: readonly RunicUnionVariantSpec[] }
-  | { readonly kind: 'fault'; readonly paramIndex: number; readonly reason: string };
+  | { readonly kind: 'codec'; readonly paramIndex: number; readonly id: string; readonly array: boolean; readonly field?: string }
+  | { readonly kind: 'union'; readonly paramIndex: number; readonly property: string; readonly variants: readonly RunicUnionVariantSpec[]; readonly field?: string }
+  | { readonly kind: 'fault'; readonly paramIndex: number; readonly reason: string; readonly field?: string };
 
 /** Compile-time return codec specification registered for a Runic controller method. */
 export interface RunicReturnSpec {
@@ -29,9 +29,9 @@ export interface RunicReturnSpec {
 
 /** Compile-time route codec specification registered per `(controller, methodName)` in the WeakMap. */
 export interface RunicRouteCodecSpec {
-  readonly body?: RunicInputSpec;
-  readonly query?: RunicInputSpec;
-  readonly headers?: RunicInputSpec;
+  readonly body?: readonly RunicInputSpec[];
+  readonly query?: readonly RunicInputSpec[];
+  readonly headers?: readonly RunicInputSpec[];
   readonly returns?: RunicReturnSpec;
 }
 
@@ -56,7 +56,7 @@ export function registerRunicRouteCodec(
 
 /**
  * Looks up the registered codec specification for `(controller, methodName)`, walking the constructor
- * prototype chain so inherited controller methods resolve cleanly.
+ * prototype chain so inherited controller methods resolve cleanly while stopping at subclass overrides.
  */
 export function getRunicRouteCodecSpec(
   controller: Function,
@@ -66,6 +66,9 @@ export function getRunicRouteCodecSpec(
   while (typeof current === 'function') {
     const spec = routeCodecs.get(current)?.get(methodName);
     if (spec !== undefined) return spec;
+    if (typeof current.prototype === 'object' && current.prototype !== null && Object.hasOwn(current.prototype, methodName)) {
+      return undefined;
+    }
     const proto: unknown = Object.getPrototypeOf(current);
     if (proto === null || proto === Function.prototype || proto === Object.prototype) break;
     current = proto;

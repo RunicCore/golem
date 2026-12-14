@@ -6,15 +6,15 @@ import type { CodecDataParticipant } from '@exprtlabs/golem-model/plan';
 import type * as ts from '@exprtlabs/golem/internal/ts';
 import { GolemDiagnosticSeverity } from '@exprtlabs/golem/generator-api';
 import type { GolemDiagnostic, GolemExtension, RewriteParticipantInput, RewriteParticipantResult } from '@exprtlabs/golem/generator-api';
+import { assertNever } from '@exprtlabs/golem/internal/generator-support';
 import { REWRITE_IMPORT_PREFIX, type RewriteEdit } from '@exprtlabs/golem/rewrite';
 import { decoratorIdentity, staticDecoratorKey } from '@exprtlabs/golem/internal/type-analysis';
 import {
-  CODE_HEADER_FIELD_CASE,
-  CODE_NO_CODEC,
+  analyzeHeadersParameter,
   CODE_NOT_A_MODEL,
+  diagnoseNonModelInput,
   handlerInputFaults,
   handlerInputModel,
-  headerFields,
   inputConversion,
   insertion,
   modelTypeNode,
@@ -36,6 +36,7 @@ const NEST_CODEC_DECORATOR = 'nestModelCodec';
 const NEST_UNION_DECORATOR = 'nestModelUnion';
 const NEST_RETURN_DECORATOR = 'nestModelReturn';
 const NEST_HEADERS_DECORATOR = 'nestModelHeaders';
+const INTERCEPTOR_NAME = 'NestModelInterceptor';
 
 /** Whether the node carries the decorator `name` of this package, plainly or under an alias; a decorator of that name from another package is not it. */
 function hasDecorator({ ts, checker }: RewriteScope, node: ts.Node, name: string): boolean {
@@ -83,21 +84,21 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
    * `@Headers('name')`, stay as written and report nothing.
    */
   const visitHeaders = (parameter: ts.ParameterDeclaration, decoratorNode: ts.Decorator, typeNode: ts.TypeNode): void => {
-    const { id, golemModel, label, array, name, defaultExport } = resolveModelBinding(scope, typeNode, { kind: 'headers' });
-    if (array) return;
-    if (id === '') {
-      if (golemModel) diagnostics.push(core.locate(typeNode, CODE_NO_CODEC, defaultExport
-        ? `@Headers() type ${label} is the default export of its file, which has no codec id; golem generate cannot add one. Export the class by name (export class ${label}) and import it by name.`
-        : `@Headers() type ${label} has no unique codec id; run golem generate`));
-      return;
+    const result = analyzeHeadersParameter(scope, typeNode, INTERCEPTOR_NAME);
+    switch (result.kind) {
+      case 'skip': return;
+      case 'diagnostic':
+        diagnostics.push(...result.diagnostics);
+        return;
+      case 'bound':
+        diagnostics.push(...result.diagnostics);
+        edits.push({ start: decoratorNode.getStart(file), end: decoratorNode.end, expect: decoratorNode.getText(file), text: `@${REWRITE_IMPORT_PREFIX}${NEST_HEADERS_DECORATOR}(${JSON.stringify(result.id)})` });
+        core.importName(parameter, NEST_HEADERS_DECORATOR, NEST_MODULE);
+        core.loadCodecModule(result.id, result.name);
+        return;
+      default:
+        assertNever(result);
     }
-    for (const field of headerFields(scope, checker.getTypeFromTypeNode(typeNode)).filter((field) => field !== field.toLowerCase())) {
-      diagnostics.push(core.locate(typeNode, CODE_HEADER_FIELD_CASE,
-        `The field "${field}" of the @Headers() model ${label} has an uppercase letter, so no request carries it: Node lowercases the name of each header, and golem matches field names exactly. Rename the field to "${field.toLowerCase()}".`));
-    }
-    edits.push({ start: decoratorNode.getStart(file), end: decoratorNode.end, expect: decoratorNode.getText(file), text: `@${REWRITE_IMPORT_PREFIX}${NEST_HEADERS_DECORATOR}(${JSON.stringify(id)})` });
-    core.importName(parameter, NEST_HEADERS_DECORATOR, NEST_MODULE);
-    core.loadCodecModule(id, name);
   };
 
   /** A `@Body()` or `@Query()` parameter of a model gets `@nestModelCodec(id)` before its name, and one of a tagged union of models `@nestModelUnion(tag, variants)`. */
@@ -110,21 +111,13 @@ function rewriteFile(input: RewriteParticipantInput): RewriteParticipantResult {
     const { node: decoratorNode, name: decorator } = found;
     const typeNode = parameter.type;
     const binding = bindParameter(typeNode, decorator);
-    const { id, golemModel, label, array, name, defaultExport, union, unionFault } = binding;
+    const { id, array, name, union } = binding;
     // A union converts as a whole input only; golem describes no array of a union and no one-field union.
     const conversion = inputConversion(binding, staticDecoratorKey(checker, decoratorNode));
     if (conversion !== 'converted') {
-      const [reason, advice] = unionFault
-        ? unionFault
-        : conversion === 'unsupported-union'
-          ? ['is a union of golem models, which NestModelInterceptor converts only as a whole input', `Declare the parameter as the union itself in a whole @${decorator}(), or as one model.`]
-          : ['is not a golem model', 'Declare the input as a golem model (IModel or IObject), or bind one field of a model type.'];
-      if (golemModel && !unionFault && conversion === 'no-model') diagnostics.push(core.locate(typeNode, CODE_NO_CODEC, defaultExport
-        ? `@${decorator}() type ${label} is the default export of its file, which has no codec id; golem generate cannot add one. Export the class by name (export class ${label}) and import it by name.`
-        : `@${decorator}() type ${label} has no unique codec id; run golem generate`));
-      else diagnostics.push(core.locate(typeNode, CODE_NOT_A_MODEL,
-        `${label} ${reason}, and NestModelInterceptor answers HTTP 500 for a @${decorator}() parameter of that type. ${advice} ${nonModelAdvice}`,
-        nonModelSeverity));
+      diagnostics.push(diagnoseNonModelInput(
+        scope, typeNode, decorator, binding, conversion, INTERCEPTOR_NAME, nonModelAdvice, nonModelSeverity,
+      ).diagnostic);
       return;
     }
     if (union) {
