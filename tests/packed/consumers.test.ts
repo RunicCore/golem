@@ -224,10 +224,10 @@ test('an app that installs golem and every generator package holds one golem cop
   // protects: T-783 golem is a peer of the generator packages, so an app holds one golem copy
   const root = registry().create(t, 'one-golem-copy');
   await npm(root, ['install', '--save-prod', packageSpec(registry(), '@exprtlabs/golem')]);
-  await npm(root, ['install', '--save-dev', ...['golem-model', 'golem-openapi-ts', 'golem-ts-openapi', 'golem-di'].map(name => packageSpec(registry(), `@exprtlabs/${name}`)), TYPESCRIPT]);
+  await npm(root, ['install', '--save-dev', ...['golem-model', 'golem-openapi-ts', 'golem-ts-openapi'].map(name => packageSpec(registry(), `@exprtlabs/${name}`)), TYPESCRIPT]);
   assert.deepEqual(installedGolemCopies(root), [path.join('node_modules', '@exprtlabs', 'golem')],
     'The app must hold exactly one @exprtlabs/golem. A second copy, for example node_modules/@exprtlabs/golem-openapi-ts/node_modules/@exprtlabs/golem, has its own codec registry: models from one copy fail the checks of the other.');
-  for (const name of ['golem-openapi-ts', 'golem-ts-openapi', 'golem-di']) {
+  for (const name of ['golem-openapi-ts', 'golem-ts-openapi']) {
     const manifest: { peerDependencies?: Record<string, string> } = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/@exprtlabs', name, 'package.json'), 'utf8'));
     assert.equal(manifest.peerDependencies?.['@exprtlabs/golem'], registry().workspaceVersion, `${name} takes golem as a peer`);
   }
@@ -236,16 +236,16 @@ test('an app that installs golem and every generator package holds one golem cop
 test('the plan entries and the run-time entries of every generator package import no TypeScript, no yaml and no generator code, and an extension entry imports no generator', async t => {
   // protects: page "Install and run time": run-time and plan entries stay light, so an app holds no generator code. yaml stays installed after a prune (golem depends on it), so the bundled module graph of each entry is the proof.
   const root = registry().create(t, 'light-entries');
-  await npm(root, ['install', '--save-prod', ...['golem', 'golem-model', 'golem-ts-openapi', 'golem-openapi-ts', 'golem-di'].map(name => packageSpec(registry(), `@exprtlabs/${name}`)), TYPESCRIPT]);
+  await npm(root, ['install', '--save-prod', ...['golem', 'golem-model', 'golem-ts-openapi', 'golem-openapi-ts'].map(name => packageSpec(registry(), `@exprtlabs/${name}`)), TYPESCRIPT]);
   const lightEntries = (name: string): string[] => {
     const folder = path.join(root, 'node_modules/@exprtlabs', name);
-    const manifest: { golem: { generator?: string; extensions?: Record<string, string | { entry: string }> }; exports: Record<string, { import: string }> } = JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8'));
+    const manifest: { golem: { generator: string; extensions?: Record<string, string | { entry: string }> }; exports: Record<string, { import: string }> } = JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8'));
     // Every export but the generator and the extension entries: the plan entry and the run-time entries.
     const extensions = Object.values(manifest.golem.extensions ?? {}).map(extension => typeof extension === 'string' ? extension : extension.entry);
     return Object.entries(manifest.exports).filter(([key]) => key !== manifest.golem.generator && !extensions.includes(key)).map(([, target]) => path.join(folder, target.import));
   };
-  const entries = ['golem-model', 'golem-ts-openapi', 'golem-openapi-ts', 'golem-di'].flatMap(lightEntries);
-  assert.equal(entries.length, 12);
+  const entries = ['golem-model', 'golem-ts-openapi', 'golem-openapi-ts'].flatMap(lightEntries);
+  assert.equal(entries.length, 11);
   const planHelpers = /\/@exprtlabs\/golem\/dist\/tooling\/(?:job-facts|plan-support|generated-paths)\.js$/;
   for (const entry of entries) {
     // The nest and mobx peers are not installed: they are run-time imports of the app.
@@ -255,7 +255,7 @@ test('the plan entries and the run-time entries of every generator package impor
     assert.deepEqual(forbidden, [], `${path.relative(root, entry)} imports TypeScript, yaml or generator code`);
   }
   // An extension entry loads in a host that holds TypeScript, but a block with only an extension never loads the generator of its package.
-  for (const name of ['golem-ts-openapi', 'golem-openapi-ts', 'golem-di']) {
+  for (const name of ['golem-ts-openapi', 'golem-openapi-ts']) {
     const folder = path.join(root, 'node_modules/@exprtlabs', name);
     const manifest: { golem: { extensions: Record<string, string | { entry: string }> }; exports: Record<string, { import: string }> } = JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8'));
     for (const extension of Object.values(manifest.golem.extensions)) {

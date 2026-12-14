@@ -11,7 +11,7 @@
     "node": ">=22.15.0"
   },
   "scripts": {
-    "build": "npm run build -w @exprtlabs/golem && tsc -p packages/golem-model/tsconfig.json && tsc -p packages/golem-openapi-ts/tsconfig.json && tsc -p packages/golem-ts-openapi/tsconfig.json && tsc -p packages/golem-di/tsconfig.json",
+    "build": "npm run build -w @exprtlabs/golem && tsc -p packages/golem-model/tsconfig.json && tsc -p packages/golem-openapi-ts/tsconfig.json && tsc -p packages/golem-ts-openapi/tsconfig.json",
     "build:tests": "npm run build && npm run build:scripts && node .build/scripts/clean-tests.js && tsc -p tsconfig.tests.json",
     "build:scripts": "tsc -p tsconfig.scripts.json",
     "vendor:openapi-schemas": "npm run build:scripts && node .build/scripts/vendor-openapi-schemas.js",
@@ -71,8 +71,7 @@
     "#golem/*": "./packages/golem/dist/tooling/*.js",
     "#openapi/*": "./packages/golem-openapi-ts/dist/*.js",
     "#model/*": "./packages/golem-model/dist/*.js",
-    "#ts-openapi/*": "./packages/golem-ts-openapi/dist/*.js",
-    "#di/*": "./packages/golem-di/dist/*.js"
+    "#ts-openapi/*": "./packages/golem-ts-openapi/dist/*.js"
   },
   "description": "Generate OpenAPI from TypeScript controllers and generate TypeScript models and API clients, with validation, serialization and optional MobX integration.",
   "license": "MIT",
@@ -163,7 +162,6 @@
       "packages/golem-model/src",
       "packages/golem-openapi-ts/src",
       "packages/golem-ts-openapi/src",
-      "packages/golem-di/src",
       "scripts",
       "tests",
       "examples"

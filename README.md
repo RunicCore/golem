@@ -49,7 +49,6 @@ run time, so it installs that package without `--save-dev`, with `mobx`
 | [`@exprtlabs/golem-model`](packages/golem-model) | Models from TypeScript `IModel` and `IObject` types |
 | [`@exprtlabs/golem-openapi-ts`](packages/golem-openapi-ts) | A typed SDK from an OpenAPI 3.1 or 3.2 document |
 | [`@exprtlabs/golem-ts-openapi`](packages/golem-ts-openapi) | An OpenAPI document and runtime route codecs from NestJS or Runic controllers |
-| [`@exprtlabs/golem-di`](packages/golem-di) | Compile-time dependency injection metadata and `bind<T>` rewrites for `@hyperts/di` and `@runic/core` |
 
 ## Documentation
 

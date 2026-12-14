@@ -22,7 +22,7 @@ const inOrder = (...steps: readonly Step[]): Group[] => steps.map(step => [[step
 
 // The public-source and release-version tests stay in this step: the Acceptance tier's "public source" step and the pack
 // step (test-pack, verify-package) run those scripts as release gates, and these tests hold their rejection cases.
-export const UNIT_FILES = ['.build/tests/*.test.js', '.build/tests/di/*.test.js', '.build/tests/openapi/*.test.js', '.build/tests/golem-ts-openapi/*.test.js'] as const;
+export const UNIT_FILES = ['.build/tests/*.test.js', '.build/tests/openapi/*.test.js', '.build/tests/golem-ts-openapi/*.test.js'] as const;
 export const PACKED_FILES = ['.build/tests/packed/consumers.test.js', '.build/tests/packed/nest-workflows.test.js'] as const;
 const SMOKE_FILE = '.build/tests/packed/model-only.test.js';
 // The docs tier checks the documentation: its prose rules and its page inventory read the markdown, not golem.

@@ -21,10 +21,5 @@
   ],
   "exclude": [
     "tests/fixtures/**"
-  ],
-  "references": [
-    {
-      "path": "./packages/golem-di/tsconfig.json"
-    }
   ]
 }
