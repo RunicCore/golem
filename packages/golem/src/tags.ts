@@ -61,14 +61,21 @@ export type TValidation<
 export type ModelSerializeFunction = (value: unknown) => unknown;
 export type ModelDeserializeFunction = (value: unknown) => unknown;
 
+export interface SerdeTagOptions {
+  /** Skip the project-level `model.stringGuard` on this field because this codec owns its string safety contract. */
+  readonly skipStringGuard?: boolean;
+}
+
 /** Attach synchronous model-to-wire and wire-to-model converters. */
 export type TSerde<
   Serialize extends (...arguments_: never[]) => unknown,
   Deserialize extends (...arguments_: never[]) => unknown,
+  Options extends SerdeTagOptions = {},
 > = {
   readonly [serdeTag]?: {
     readonly serialize: Serialize;
     readonly deserialize: Deserialize;
+    readonly options?: Options;
   };
 };
 

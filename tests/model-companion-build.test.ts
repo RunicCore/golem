@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test, { type TestContext } from 'node:test';
@@ -376,4 +377,48 @@ export const anyHole = run(() => stringify<TAny>({ values: ['x', , ] } as never)
   });
   const { loaded } = await buildAndImport(root, { validation: true }, []);
   assert.deepEqual({ ...loaded }, { undefinedItem: '{"names":["x",null]}', hole: 'Model validation failed.', anyHole: 'Model validation failed.' });
+});
+
+test('in-root build with excluded .golem and preserveSymlinks rewrites paths-aliased stringGuard in emitted models and executes in Node ESM', async t => {
+  // protects: T-1128 in-root .golem/models excluded from tsconfig rewrites paths aliases under preserveSymlinks
+  const { root, sourceRoot } = createModelProject(t, {
+    prefix: 'golem-inroot-excluded-paths-',
+    rootDir: '.',
+    outDir: 'dist',
+    linkTypescript: true,
+    include: ['src/**/*.ts', 'shared/**/*.ts'],
+    compilerOptions: {
+      module: 'ESNext',
+      moduleResolution: 'Bundler',
+      preserveSymlinks: true,
+      paths: { '@shared/*': ['./shared/*'] },
+    },
+  });
+  const tsconfigPath = path.join(root, 'tsconfig.json');
+  const tsconfig = requireRecord(JSON.parse(fs.readFileSync(tsconfigPath, 'utf8')), 'tsconfig.json');
+  fs.writeFileSync(tsconfigPath, JSON.stringify({ ...tsconfig, exclude: ['**/.golem'] }));
+
+  const externalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'golem-symlink-shared-'));
+  t.after(() => fs.rmSync(externalDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(externalDir, 'guard.ts'), 'export const assertPlainText = (value: string): boolean => !value.includes("<");\n');
+  fs.symlinkSync(externalDir, path.join(root, 'shared'), 'dir');
+
+  writeModelSources(sourceRoot, {
+    'note.model.ts': "import { model, type IModel } from '@exprtlabs/golem/model';\nexport type TNote = IModel<{ title: string }>;\nexport class Note extends model<TNote>() {}\n",
+  });
+  fs.writeFileSync(path.join(root, 'golem.yaml'), 'version: 1\nmodel:\n  stringGuard: "@shared/guard#assertPlainText"\n');
+
+  const built = await buildModelProject(root);
+  assert.equal(built.code, 0, built.stderr);
+
+  const validatorsJs = fs.readFileSync(path.join(root, 'dist/.golem/models/models.validators.generated.js'), 'utf8');
+  assert.match(validatorsJs, /from ['"]\.\.\/\.\.\/shared\/guard\.js['"]/);
+  assert.equal(validatorsJs.includes('@shared/guard'), false);
+
+  const loaded: unknown = await import(pathToFileURL(path.join(root, 'dist/src/note.model.js')).href);
+  const noteClass = requireFunction(requireRecord(loaded, 'note.model.js').Note, 'Note');
+  const parseNote = requireFunction(Reflect.get(noteClass, 'parse'), 'Note.parse').bind(noteClass);
+  const safe = requireRecord(parseNote('{"title":"safe"}'), 'parsed Note');
+  assert.equal(safe.title, 'safe');
+  assert.throws(() => parseNote('{"title":"<bad>"}'));
 });

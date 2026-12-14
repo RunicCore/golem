@@ -387,7 +387,7 @@ function referencedProject(
   throw new Error(`The solution tsconfig ${displayPath(canonicalFilename(solutionPath))} references no project that includes ${requested.map(displayPath).join(', ')}.`);
 }
 
-function parsedProject(
+export function parsedProject(
   root: string,
   sources: readonly string[],
   session: ts.ProgramSession,

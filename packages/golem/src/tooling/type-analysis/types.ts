@@ -854,6 +854,90 @@ function projectionReference(name: string): ModelConversionDescriptor {
   return { kind: 'reference', name, projection: true };
 }
 
+function isUnionOrParenUnion(node: ts.TypeNode | undefined): boolean {
+  while (node && ts.isParenthesizedTypeNode(node)) node = node.type;
+  return node !== undefined && ts.isUnionTypeNode(node);
+}
+
+function isStringType(type: ts.Type): boolean {
+  return (type.flags & ts.TypeFlags.String) !== 0
+    || (type.isIntersection() && type.types.some((member) => (member.flags & ts.TypeFlags.String) !== 0));
+}
+
+function collectSyntacticUnionArms(
+  checker: ts.TypeChecker,
+  root: ts.TypeNode,
+  substitutions: TypeSubstitutions,
+): readonly ts.TypeNode[] {
+  const arms: ts.TypeNode[] = [];
+  const visit = (
+    current: ts.TypeNode,
+    currentSubstitutions: TypeSubstitutions,
+    seenAliases: ReadonlySet<ts.TypeAliasDeclaration>,
+  ): void => {
+    const substituted = substituteTypeNode(checker, current, currentSubstitutions) ?? current;
+    if (ts.isParenthesizedTypeNode(substituted)) {
+      visit(substituted.type, currentSubstitutions, seenAliases);
+      return;
+    }
+    if (ts.isUnionTypeNode(substituted)) {
+      for (const member of substituted.types) {
+        visit(member, currentSubstitutions, seenAliases);
+      }
+      return;
+    }
+    if (ts.isTypeReferenceNode(substituted)) {
+      const symbol = resolveSymbol(checker, checker.getSymbolAtLocation(substituted.typeName));
+      const declaration = symbol?.declarations?.find(ts.isTypeAliasDeclaration);
+      if (declaration && !seenAliases.has(declaration)) {
+        const resolved = instantiatedTypeSource(checker, substituted, currentSubstitutions);
+        if (resolved.node && isUnionOrParenUnion(resolved.node)) {
+          const nextSeen = new Set(seenAliases);
+          nextSeen.add(declaration);
+          visit(resolved.node, resolved.substitutions, nextSeen);
+          return;
+        }
+      }
+    }
+    arms.push(substituted);
+  };
+  visit(root, substitutions, new Set());
+  return arms;
+}
+
+function assertNoCollapsedStringSerdeUnion(
+  checker: ts.TypeChecker,
+  context: TypeAnalysisContext,
+  node: ts.TypeNode | undefined,
+  inspectNode: ts.TypeNode | undefined,
+  substitutions: TypeSubstitutions,
+): void {
+  if (!inspectNode) return;
+  const arms = collectSyntacticUnionArms(checker, inspectNode, substitutions);
+  if (arms.length < 2) return;
+  let hasPlainString = false;
+  let taggedArm: ts.TypeNode | undefined;
+  for (const arm of arms) {
+    const armType = checker.getTypeFromTypeNode(arm);
+    const hasSerde = carriesSerdeTag(checker, armType);
+    if (!hasSerde && (armType.flags & ts.TypeFlags.String) !== 0) {
+      hasPlainString = true;
+    } else if (hasSerde && isStringType(armType)) {
+      taggedArm ??= arm;
+    }
+    if (hasPlainString && taggedArm) {
+      const at = node && node.getSourceFile() === context.sourceFile ? node : context.declaration;
+      const taggedName = taggedArm.getText(taggedArm.getSourceFile()).trim();
+      throw diagnostic(
+        context.sourceFile,
+        at,
+        '1095',
+        `Union string | ${taggedName} collapses to string and erases TSerde; use ${taggedName} directly or ${taggedName} | null.`,
+      );
+    }
+  }
+}
+
 /** Read the tags of the type once: the nodes and substitutions the children use, the tag metadata, and the type to describe. */
 function openDescribeCall(scope: DescribeScope, input: DescribeInput): DescribeCall {
   const { checker, modelSources, stableIdentityRoot, companionOf, describe, isDefaultLibraryFile, functionIndex } = scope;
@@ -862,6 +946,10 @@ function openDescribeCall(scope: DescribeScope, input: DescribeInput): DescribeC
   const instantiated = instantiatedTypeSource(checker, node ?? provenanceNode, substitutions);
   const childNode = instantiated.node;
   const childSubstitutions = instantiated.substitutions;
+  const inspectNode = childNode ?? node ?? provenanceNode;
+  if (inspectNode !== undefined) {
+    assertNoCollapsedStringSerdeUnion(checker, context, node, inspectNode, childSubstitutions);
+  }
   const tagContext = {
     checker,
     sourceFile: context.sourceFile,

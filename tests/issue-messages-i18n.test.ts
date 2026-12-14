@@ -100,6 +100,8 @@ test('default English output matches every SchemaIssueDetail and runtime error v
     [{ code: 'never' }, 'golem.never', 'No value is allowed here'],
     [{ code: 'custom' }, 'golem.custom', 'Invalid value'],
     [{ code: 'custom', reason: 'Must not be blank' }, 'golem.custom', 'Must not be blank'],
+    [{ code: 'string_guard' }, 'golem.string_guard', 'Must not contain HTML markup or unsafe text'],
+    [{ code: 'string_guard', reason: 'HTML not allowed' }, 'golem.string_guard', 'HTML not allowed'],
     [{ code: 'invalid_json' }, 'golem.invalid_json', 'The input is not valid JSON.'],
     [{ code: 'serialization' }, 'golem.serialization', 'Serialization failed.'],
     [{ code: 'deserialization' }, 'golem.deserialization', 'Deserialization failed.'],
@@ -257,17 +259,29 @@ test('final precedence: messages() override, TValidation reason, extend() reason
     IssueSource.Custom,
     IssueRepresentation.Model,
   );
+  const stringGuardWithReason = toIssue(
+    { path: ['name'], owner: 'User.name', code: 'string_guard', reason: 'HTML not allowed' },
+    IssueSource.Custom,
+    IssueRepresentation.Model,
+  );
+  const stringGuardWithoutReason = toIssue(
+    { path: ['name'], owner: 'User.name', code: 'string_guard' },
+    IssueSource.Custom,
+    IssueRepresentation.Model,
+  );
   validator.setErrors({ name: 'Already taken on server' });
   const externalIssue = validator.issues[0];
 
   const translated = translateIssues(
-    snapshotIssues([overridden, customWithReason, customWithoutReason, externalIssue]),
-    (key) => `TRANSLATED:${key}`,
+    snapshotIssues([overridden, customWithReason, customWithoutReason, stringGuardWithReason, stringGuardWithoutReason, externalIssue]),
+    (key) => (key === 'golem.string_guard' ? 'TRANSLATED:golem.string_guard' : key === 'User.name.string_guard' ? '' : `TRANSLATED:${key}`),
   );
   assert.equal(translated[0].message, 'Custom override message');
   assert.equal(translated[1].message, 'Must not be blank');
   assert.equal(translated[2].message, 'TRANSLATED:User.name.custom');
-  assert.equal(translated[3].message, 'Already taken on server');
+  assert.equal(translated[3].message, 'HTML not allowed');
+  assert.equal(translated[4].message, 'TRANSLATED:golem.string_guard');
+  assert.equal(translated[5].message, 'Already taken on server');
 });
 
 test('opt-in byte-identical validators when model.issueMessages is absent, and end-to-end owner stamping + scan file emission when enabled', async (t) => {

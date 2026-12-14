@@ -3,8 +3,8 @@ import { code, identifier as identifierCode, join, joinIndented, literal as lite
 import type { IrArray, IrCheck, IrClass, IrDiscriminator, IrFunction, IrInstance, IrNumber, IrObject, IrPatternProperty, IrSchema, IrString, IrTypeName, IrUnion, IrValidation } from './ir.js';
 import { rt, runtimeFunctionCode } from '../rt.js';
 import { VALUE, PATH, NEWLINE, COMMA, ISSUES, ALL, SANITY, INHERITED, EVALUATION, type CalleeSlot, type CallArguments } from './function-names.js';
-import { isTuple, keepsFormat } from './call-graph.js';
-import { JSON_TYPES, JSON_TYPE_NAMES, dispatchTest } from './json-types.js';
+import { branchTypesOf, isTuple, keepsFormat } from './call-graph.js';
+import { JSON_TYPES, JSON_TYPE_NAMES, dispatchImpliesType, dispatchTest } from './json-types.js';
 import { instanceFieldsOf, scaledDivisor, stateTest } from './local-helpers.js';
 import { patternExpression, type ModuleState } from './module-state.js';
 import { resolve, readSet, objectPresence, type Capture, type Lazy, type KeyList, type KeyTest, type RawKeys, type UnreadKeys, type WriterMode } from './modes.js';
@@ -554,13 +554,13 @@ export class FunctionWriter {
     // A function that reaches a validation function has no fast check, so the predicate runs once.
     if (!this.mode.records) throw new Error(`The validator compiler writes no fast check for the schema function ${this.fn.id}: it reaches a validation function.`);
     const runCalls = (): void => this.unlessSanity(() => {
-      for (const index of check.calls) {
+      for (const { importIndex, kind } of check.calls) {
         const result = this.fresh('result');
-        this.line(code`const ${result} = ${runtime.callValidation}(${this.state.validationFunction(index)}, ${value});`);
+        this.line(code`const ${result} = ${runtime.callValidation}(${this.state.validationFunction(importIndex)}, ${value});`);
         this.open(code`if (typeof ${result} !== 'boolean' && typeof ${result} !== 'string')`);
-        this.line(code`throw new TypeError(${literalCode(`Validation function ${this.state.validationExport(index)} must return boolean or string.`)});`);
+        this.line(code`throw new TypeError(${literalCode(`Validation function ${this.state.validationExport(importIndex)} must return boolean or string.`)});`);
         this.close();
-        this.leaf({ fails: code`${result} !== true`, issue: code`code: 'custom', ...(typeof ${result} === 'string' && ${result}.length > 0 ? { reason: ${result} } : {})` });
+        this.leaf({ fails: code`${result} !== true`, issue: code`code: ${literalCode(kind)}, ...(typeof ${result} === 'string' && ${result}.length > 0 ? { reason: ${result} } : {})` });
       }
     });
     if (check.fn === undefined) return runCalls();
@@ -1010,12 +1010,35 @@ export class FunctionWriter {
 
   private unionCheck(check: IrUnion, value: Code): void {
     if (this.record !== undefined) return this.recordingUnionCheck(check, value);
-    const attempt = (fn: number): Code => this.call(fn, { value, issues: code`[]`, all: code`false` });
-    if (!check.exactlyOne) return this.leaf({ fails: code`!(${this.typeDispatch(check.branches, value, attempt) ?? join(check.branches.map(attempt), code` || `)})`, issue: code`code: 'union', matched: 0` });
+    const scratch: { issues: Code | undefined } = { issues: undefined };
+    const discardIssues = (): Code => (scratch.issues ??= this.state.discardIssues());
+    const attempt = (fn: number): Code => this.call(fn, { value, issues: this.mode.fail.leaves ? code`[]` : discardIssues(), all: code`false` });
+    if (!check.exactlyOne) {
+      const dispatched = this.typeDispatch(check.branches, value, attempt);
+      const test = dispatched?.code ?? join(check.branches.map(attempt), code` || `);
+      const multiBranchGroup = dispatched === undefined ? check.branches.length > 1 : dispatched.hasMultiBranchGroup;
+      const discard = scratch.issues;
+      if (discard === undefined) {
+        return this.leaf({ fails: code`!(${test})`, issue: code`code: 'union', matched: 0` });
+      }
+      if (multiBranchGroup) {
+        const passed = this.fresh('passed');
+        this.line(code`const ${passed} = ${test};`);
+        this.line(code`if (${discard}.length !== 0) ${discard}.length = 0;`);
+        return this.leaf({ fails: code`!${passed}`, issue: code`code: 'union', matched: 0` });
+      }
+      this.open(code`if (!(${test}))`);
+      this.line(code`if (${discard}.length !== 0) ${discard}.length = 0;`);
+      this.issue(code`code: 'union', matched: 0`);
+      this.close();
+      return;
+    }
     const matched = this.fresh('matched');
     this.line(code`let ${matched} = 0;`);
     // Two matches already decide the outcome, so later branches are not run.
     check.branches.forEach((fn, position) => this.line(code`if (${position === 0 ? code`` : code`${matched} < 2 && `}${attempt(fn)}) ${matched}++;`));
+    const discard = scratch.issues;
+    if (discard !== undefined) this.line(code`if (${discard}.length !== 0) ${discard}.length = 0;`);
     this.leaf({ fails: this.unionFails(check, matched), issue: code`code: 'union', matched: ${matched}` });
   }
 
@@ -1025,27 +1048,41 @@ export class FunctionWriter {
     return this.relaxes(check.branches) ? code`${SANITY} ? ${matched} === 0 : ${matched} !== 1` : code`${matched} !== 1`;
   }
 
+  /** True when `fnId` only checks that the value has JSON type `dispatchedName` and `dispatchTest(dispatchedName, v)` already proves it (never `'number'` or `'integer'`). */
+  private isExactTypeOnlyBranch(fnId: number, dispatchedName: IrTypeName): boolean {
+    if (!dispatchImpliesType(dispatchedName)) return false;
+    const body = this.functions[this.target(fnId)].body;
+    return body.kind === 'checks'
+      && body.checks.length === 1
+      && body.checks[0].kind === 'type'
+      && body.checks[0].names.includes(dispatchedName);
+  }
+
   /**
    * The test of an `anyOf` that picks the branches by the JSON type of the value: the first test that holds selects the
    * branches whose type list names that type, tried in order. A branch that cannot pass a value of another type is not
    * run for it, so the issues do not change. Undefined when a branch states no type, or when one type holds every
    * branch: the branches are then tried in order.
    */
-  private typeDispatch(branches: readonly number[], value: Code, attempt: (fn: number) => Code): Code | undefined {
+  private typeDispatch(
+    branches: readonly number[],
+    value: Code,
+    attempt: (fn: number) => Code,
+  ): { readonly code: Code; readonly hasMultiBranchGroup: boolean } | undefined {
     const typesOf = branches.map(id => this.branchTypes(id));
     if (typesOf.some(types => types === undefined)) return undefined;
     const groups = JSON_TYPE_NAMES
       .map(name => ({ name, group: branches.filter((_, position) => typesOf[position]?.includes(name)) }))
       .filter(({ group }) => group.length > 0);
     if (groups.length < 2 || groups.some(({ group }) => group.length === branches.length)) return undefined;
-    return code`${join(groups.map(({ name, group }) => code`${dispatchTest(name, value)} ? ${join(group.map(attempt), code` || `)} : `), code``)}false`;
+    const dispatched = code`${join(groups.map(({ name, group }) => code`${dispatchTest(name, value)} ? ${group.some(fn => this.isExactTypeOnlyBranch(fn, name)) ? code`true` : join(group.map(attempt), code` || `)} : `), code``)}false`;
+    const hasMultiBranchGroup = groups.some(({ name, group }) => group.length > 1 && !group.some(fn => this.isExactTypeOnlyBranch(fn, name)));
+    return { code: dispatched, hasMultiBranchGroup };
   }
 
-  /** The JSON types a value must have to pass the function `id` (after forwarding): those of its first `type` check, `integer` as `number`; undefined when it has none. */
+  /** The JSON types a value must have to pass the function `id` (after forwarding and structural unwrapping), `integer` as `number`; undefined when it has none. */
   private branchTypes(id: number): readonly IrTypeName[] | undefined {
-    const body = this.functions[this.target(id)].body;
-    const type = body.kind === 'checks' ? body.checks.find(check => check.kind === 'type') : undefined;
-    return type?.names.map(name => (name === 'integer' ? 'number' : name));
+    return branchTypesOf(this.functions, this.target, id);
   }
 
   /** Every branch that passes marks what it evaluated, so `anyOf` runs all of its branches here. */

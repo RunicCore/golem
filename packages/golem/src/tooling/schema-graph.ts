@@ -18,7 +18,7 @@ import {
   type ModelConstraint,
 } from './schema.js';
 import { canonicalSchemaKey } from './canonical-schema-key.js';
-import { compareText, type GolemProfile } from './generator-core.js';
+import { compareText, type GolemProfile, type StringGuardApplyOn } from './generator-core.js';
 
 export type SchemaNodeKind = 'object' | 'array' | 'tuple' | 'union' | 'intersection' | 'scalar' | 'reference';
 
@@ -75,6 +75,8 @@ export function patternSchemas(object: Extract<ModelTypeDescriptor, { readonly k
 
 export interface SchemaGraph {
   readonly nodes: ReadonlyMap<string, SchemaNode>;
+  readonly stringGuardId?: string;
+  readonly stringGuardApplyOn?: StringGuardApplyOn;
   intern(
     descriptor: ModelTypeDescriptor,
     name?: string,
@@ -124,6 +126,8 @@ export interface SchemaGraphOptions {
    * An unnamed type is one codec for every holder, so it validates when any holder does, whichever holder is interned first.
    */
   readonly validatedShapes?: ReadonlySet<string>;
+  readonly stringGuardId?: string;
+  readonly stringGuardApplyOn?: StringGuardApplyOn;
 }
 
 /**
@@ -627,6 +631,11 @@ export function createSchemaGraph(
   const byRawName = new Map<string, string>();
   const byPublicId = new Map<string, string>();
   const codecSource = options.codecSource ?? 'typescript';
+  const stringGuardId = options.stringGuardId;
+  const stringGuardApplyOn = options.stringGuardApplyOn;
+  const stringGuardOptions = stringGuardId === undefined
+    ? {}
+    : { stringGuardId, ...(stringGuardApplyOn === undefined ? {} : { stringGuardApplyOn }) };
   let anonymous = 0;
   let sealed = false;
 
@@ -888,6 +897,7 @@ export function createSchemaGraph(
         definitions: definitionsMap,
         executableBindings: node.validation !== false,
         opaqueReferenceIds,
+        ...(node.validation === false ? {} : stringGuardOptions),
       } as const;
       const jsonSchema = schemaForDescriptor(rewritten, { ...options, representation: 'wire' });
       const modelJsonSchema = schemaForDescriptor(rewritten, { ...options, representation: 'model' });
@@ -936,14 +946,17 @@ export function createSchemaGraph(
       wireOnly: new Set<string>(options.externalResidualIds?.wireOnly ?? []),
     };
     // External codecs (another module or an SDK) publish their own residual schemas.
+    // Under ingress-only `stringGuard`, a model whose fields are all scalar string `TSerde`s has identical
+    // wire and model JSON schemas (`sameSchema === true`), yet still needs `#model-only` post-decode guarding.
     const residualCandidates = [...nodes.entries()].filter(([, node]) =>
-      !node.sameSchema && node.validation !== false && !node.siblingCodec
+      (!node.sameSchema || stringGuardId !== undefined) && node.validation !== false && !node.siblingCodec
       && node.kind !== 'reference' && node.descriptor.kind !== 'generated-model' && node.descriptor.kind !== 'reference');
     const derive = (id: string, node: SchemaNode, plane: 'model-only' | 'wire-only'): JsonSchema =>
       schemaForDescriptor(rewrittenNodes.get(id) ?? node.descriptor, {
         definitions: definitionsMap,
         executableBindings: true,
         opaqueReferenceIds,
+        ...stringGuardOptions,
         representation: plane,
         residualReferences: residualIds,
         referencePrefix: GENERATED_MODEL_SCHEMA_REF_PREFIX,
@@ -951,7 +964,9 @@ export function createSchemaGraph(
     for (let changed = true; changed;) {
       changed = false;
       for (const [id, node] of residualCandidates) {
-        for (const plane of ['model-only', 'wire-only'] as const) {
+        const checkWireOnly = !node.sameSchema || stringGuardApplyOn === 'both';
+        const planes: readonly ('model-only' | 'wire-only')[] = checkWireOnly ? ['model-only', 'wire-only'] : ['model-only'];
+        for (const plane of planes) {
           const found = plane === 'model-only' ? residualIds.modelOnly : residualIds.wireOnly;
           if (found.has(node.codecId) || derive(id, node, plane) === true) continue;
           for (const alias of [node.codecId, node.name, node.id]) found.add(alias);
@@ -961,9 +976,11 @@ export function createSchemaGraph(
     }
     for (const [id, node] of residualCandidates) {
       const modelOnly = derive(id, node, 'model-only');
-      const wireOnly = derive(id, node, 'wire-only');
+      const wireOnly = !node.sameSchema || stringGuardApplyOn === 'both' ? derive(id, node, 'wire-only') : true;
+      const hasResidual = modelOnly !== true || wireOnly !== true;
       setNode(id, {
         ...node,
+        ...(hasResidual ? { sameSchema: false } : {}),
         ...(modelOnly === true ? {} : { modelOnlyJsonSchema: modelOnly }),
         ...(wireOnly === true ? {} : { wireOnlyJsonSchema: wireOnly }),
       });
@@ -986,6 +1003,8 @@ export function createSchemaGraph(
 
   return {
     nodes,
+    ...(stringGuardId === undefined ? {} : { stringGuardId }),
+    ...(stringGuardApplyOn === undefined ? {} : { stringGuardApplyOn }),
     intern,
     nodeFor,
     nodeByCodecId,

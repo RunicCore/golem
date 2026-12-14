@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { bindInput, code, helperName, identifier, inputOf, inputSlot, join, literal, localCode, readShape, render, sameCode, selfPlacedHelper, type Code, type Helper, type InputSlot } from './code.js';
 import { rt } from './rt.js';
 import { serdeWireDescriptor } from './schema.js';
+import { patternSchemas } from './schema-graph.js';
 import {
   emitArrayItems,
   emitTupleItems,
@@ -938,7 +939,8 @@ export function descriptorNeedsConversion(
   }
   if (descriptor.kind === 'object') {
     return Object.values(descriptor.properties).some(needs)
-      || (typeof descriptor.additionalProperties === 'object' && needs(descriptor.additionalProperties));
+      || (typeof descriptor.additionalProperties === 'object' && needs(descriptor.additionalProperties))
+      || patternSchemas(descriptor).some(({ schema }) => schema !== undefined && needs(schema));
   }
   if (descriptor.kind === 'union' || descriptor.kind === 'intersection') {
     return descriptor.variants.some(needs);

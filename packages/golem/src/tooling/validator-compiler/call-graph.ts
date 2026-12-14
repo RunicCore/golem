@@ -1,5 +1,5 @@
 import { assertNever } from '../../assert-never.js';
-import { ALWAYS, type IrArray, type IrCheck, type IrFunction, type IrModule, type IrObject, type IrSchema } from './ir.js';
+import { ALWAYS, type IrArray, type IrCheck, type IrFunction, type IrModule, type IrObject, type IrSchema, type IrTypeName, type IrUnion } from './ir.js';
 
 /**
  * The function that stands for `id`: a function whose body only passes the value to another one (a `$ref`, or a
@@ -172,19 +172,90 @@ export function markSanity(functions: readonly IrFunction[]): readonly IrFunctio
   return functions.map(fn => (reached.has(fn.id) ? { ...fn, sanity: true } : fn));
 }
 
-/** The edge of a check that judges the value of its function together with the function's other checks: a reference, or the structure under a validation. */
-function conjunctiveCallee(check: IrCheck): number | undefined {
-  return check.kind === 'call' || (check.kind === 'validation' && check.fn !== undefined) ? calledFunctions(check)[0] : undefined;
+/**
+ * Walks the conjunctive structural spine from `target(id)` (through `call` and `validation.fn` steps) to find the
+ * first `type` check's raw type names; undefined when none exists or a cycle is reached.
+ */
+function branchTypeNames(
+  functions: readonly IrFunction[],
+  target: (id: number) => number,
+  id: number,
+): readonly IrTypeName[] | undefined {
+  const seen = new Set<number>();
+  let current = target(id);
+  while (!seen.has(current)) {
+    seen.add(current);
+    const fn = functions[current];
+    if (fn === undefined || fn.body.kind !== 'checks') return undefined;
+    const type = fn.body.checks.find(check => check.kind === 'type');
+    if (type !== undefined) return type.names;
+    const next = fn.body.checks.find(
+      (check): check is Extract<IrCheck, { kind: 'call' | 'validation' }> =>
+        check.kind === 'call' || (check.kind === 'validation' && check.fn !== undefined),
+    );
+    if (next === undefined || next.fn === undefined) return undefined;
+    current = target(next.fn);
+  }
+  return undefined;
+}
+
+/** The JSON types a value must have to pass `id` (after forwarding and structural unwrapping), `integer` normalized to `number`. */
+export function branchTypesOf(
+  functions: readonly IrFunction[],
+  target: (id: number) => number,
+  id: number,
+): readonly IrTypeName[] | undefined {
+  return branchTypeNames(functions, target, id)?.map(name => (name === 'integer' ? 'number' : name));
+}
+
+/** True when `check` is an untagged `anyOf` whose branches are record-free and have pairwise disjoint JSON types. */
+function isDisjointTypeUnion(
+  check: IrCheck,
+  functions: readonly IrFunction[],
+  target: (id: number) => number,
+): check is IrUnion {
+  if (check.kind !== 'union' || check.exactlyOne || check.discriminator !== undefined || check.branches.length < 2) {
+    return false;
+  }
+  const seenTypes = new Set<IrTypeName>();
+  for (const branch of check.branches) {
+    const fn = functions[branch];
+    const resolved = functions[target(branch)];
+    if (fn === undefined || resolved === undefined || fn.collects || fn.receives || resolved.collects || resolved.receives) {
+      return false;
+    }
+    const types = branchTypesOf(functions, target, branch);
+    if (types === undefined || types.length === 0) return false;
+    for (const typeName of new Set(types)) {
+      if (seenTypes.has(typeName)) return false;
+      seenTypes.add(typeName);
+    }
+  }
+  return true;
+}
+
+/** The edges of a check that judge the value of its function together with the function's other checks. */
+function conjunctiveCalleesOf(
+  check: IrCheck,
+  functions: readonly IrFunction[],
+  target: (id: number) => number,
+): readonly number[] {
+  if (check.kind === 'call') return [check.fn];
+  if (check.kind === 'validation' && check.fn !== undefined) return [check.fn];
+  if (isDisjointTypeUnion(check, functions, target)) return check.branches;
+  return [];
 }
 
 /**
  * The one rule of conjunctive reach: the functions that reach a validation function, and every path to it is
- * conjunctive. A path is conjunctive when each step is a reference, the structure under a validation, an array item, a
- * declared property or an `allOf` branch, so the predicate judges the value whatever else passes. A predicate under a
- * union, `not`, `if`, `dependentSchemas`, `contains`, `propertyNames`, a pattern, `additionalProperties` or `unevaluated*`
- * is not conjunctive, and neither is one in a function that keeps or receives an evaluation record.
+ * conjunctive. A path is conjunctive when each step is a reference, the structure under a validation, a disjoint-type
+ * `anyOf` union, an array item, a declared property or an `allOf` branch, so the predicate judges the value whatever
+ * else passes. A predicate under an overlapping union, `not`, `if`, `dependentSchemas`, `contains`, `propertyNames`,
+ * a pattern, `additionalProperties` or `unevaluated*` is not conjunctive, and neither is one in a function that keeps
+ * or receives an evaluation record.
  */
 function conjunctiveValidation(functions: readonly IrFunction[]): ReadonlySet<number> {
+  const target = forwardingTarget(functions);
   const reaching = reachingValidation(functions);
   const callers = new Map<number, number[]>();
   const spoiled = new Set<number>();
@@ -193,9 +264,9 @@ function conjunctiveValidation(functions: readonly IrFunction[]): ReadonlySet<nu
     if (fn.collects || fn.receives) spoiled.add(fn.id);
     visitChecks(fn.body, (check, conjunctive) => {
       if (check.kind === 'validation' && !conjunctive) spoiled.add(fn.id);
-      const conjunctiveTarget = conjunctive ? conjunctiveCallee(check) : undefined;
+      const conjunctiveTargets = new Set(conjunctive ? conjunctiveCalleesOf(check, functions, target) : []);
       for (const callee of calledFunctions(check).filter(id => reaching.has(id))) {
-        if (callee === conjunctiveTarget) addCaller(callers, callee, fn.id);
+        if (conjunctiveTargets.has(callee)) addCaller(callers, callee, fn.id);
         else spoiled.add(fn.id);
       }
     });
@@ -220,12 +291,15 @@ interface PassFunctions {
  * and the path to them in the order of the full validator, so the full validator's writer reports the same issues.
  */
 export function projectPasses(functions: readonly IrFunction[], roots: Iterable<number>): PassFunctions {
+  const target = forwardingTarget(functions);
   const eligible = conjunctiveValidation(functions);
   const conjunctiveCallees = (id: number): number[] => {
     const callees: number[] = [];
     visitChecks(functions[id].body, (check, conjunctive) => {
-      const callee = conjunctive ? conjunctiveCallee(check) : undefined;
-      if (callee !== undefined && eligible.has(callee)) callees.push(callee);
+      if (!conjunctive) return;
+      for (const callee of conjunctiveCalleesOf(check, functions, target)) {
+        if (eligible.has(callee)) callees.push(callee);
+      }
     });
     return callees;
   };
@@ -234,6 +308,7 @@ export function projectPasses(functions: readonly IrFunction[], roots: Iterable<
   const added = covered.map((id, index) => ({ id, structure: functions.length + 2 * index, predicates: functions.length + 2 * index + 1 }));
   const structure = new Map(added.map(entry => [entry.id, entry.structure] as const));
   const predicates = new Map(added.map(entry => [entry.id, entry.predicates] as const));
+  const extraFunctions: IrFunction[] = [];
 
   const structureSchema = (schema: IrSchema): IrSchema => schema.kind !== 'checks' ? schema : { kind: 'checks', checks: schema.checks.flatMap(structureCheck) };
   const nested = (schema: IrSchema): IrSchema => {
@@ -247,7 +322,11 @@ export function projectPasses(functions: readonly IrFunction[], roots: Iterable<
       case 'allOf': return [{ ...check, branches: check.branches.map(nested) }];
       case 'array': return [{ ...check, prefixItems: check.prefixItems.map(nested), ...(check.items === undefined ? {} : { items: nested(check.items) }) }];
       case 'object': return [{ ...check, properties: check.properties.map(property => ({ ...property, schema: nested(property.schema) })) }];
-      case 'type': case 'literal': case 'format': case 'string': case 'number': case 'class': case 'instance': case 'union':
+      case 'union':
+        return isDisjointTypeUnion(check, functions, target)
+          ? [{ ...check, branches: check.branches.map(b => structure.get(b) ?? b) }]
+          : [check];
+      case 'type': case 'literal': case 'format': case 'string': case 'number': case 'class': case 'instance':
       case 'not': case 'conditional': case 'dependentSchemas': case 'unevaluatedProperties': case 'unevaluatedItems':
         return [check];
       default: return assertNever(check);
@@ -295,7 +374,25 @@ export function projectPasses(functions: readonly IrFunction[], roots: Iterable<
           ...(check.ownerPrefix === undefined ? {} : { ownerPrefix: check.ownerPrefix }),
         }];
       }
-      case 'type': case 'literal': case 'format': case 'string': case 'number': case 'class': case 'instance': case 'union':
+      case 'union': {
+        if (!isDisjointTypeUnion(check, functions, target) || !check.branches.some(b => predicates.has(b))) {
+          return [];
+        }
+        const helperIds: number[] = [];
+        for (const branch of check.branches) {
+          const names = branchTypeNames(functions, target, branch);
+          if (names === undefined) return [];
+          const predFn = predicates.get(branch);
+          const helperId = functions.length + 2 * covered.length + extraFunctions.length;
+          const checks: IrCheck[] = predFn === undefined
+            ? [{ kind: 'type', names }]
+            : [{ kind: 'type', names }, { kind: 'call', fn: predFn }];
+          extraFunctions.push({ id: helperId, body: { kind: 'checks', checks }, collects: false, receives: false });
+          helperIds.push(helperId);
+        }
+        return [{ kind: 'union', exactlyOne: false, branches: helperIds }];
+      }
+      case 'type': case 'literal': case 'format': case 'string': case 'number': case 'class': case 'instance':
       case 'not': case 'conditional': case 'dependentSchemas': case 'unevaluatedProperties': case 'unevaluatedItems':
         return [];
       default: return assertNever(check);
@@ -310,7 +407,7 @@ export function projectPasses(functions: readonly IrFunction[], roots: Iterable<
       { id: entry.predicates, ...named, body: predicateSchema(body) ?? { kind: 'checks', checks: [] }, collects: false, receives: false },
     ];
   });
-  return { functions: [...functions, ...passFunctions], structure, predicates };
+  return { functions: [...functions, ...passFunctions, ...extraFunctions], structure, predicates };
 }
 
 /**

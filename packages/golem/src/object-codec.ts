@@ -230,6 +230,7 @@ export interface ModelBaseDefinition {
   readonly profile: { readonly validation: boolean | 'sanity' };
   readonly enhanceValidator?: GeneratedModelValidatorEnhancer;
   readonly additionalProperties?: boolean;
+  readonly patternProperties?: readonly string[];
 }
 
 const modelBases = new Map<string, GeneratedModelConstructor>();
@@ -269,6 +270,7 @@ export function registerModelBase(id: string, definition: ModelBaseDefinition): 
     profile: definition.profile,
     ...(definition.enhanceValidator === undefined ? {} : { enhanceValidator: definition.enhanceValidator }),
     ...(definition.additionalProperties === undefined ? {} : { additionalProperties: definition.additionalProperties }),
+    ...(definition.patternProperties === undefined ? {} : { patternProperties: definition.patternProperties }),
   });
   modelBases.set(id, GolemModelBase);
   if (multiClassIds.has(id)) {
@@ -429,7 +431,7 @@ function modelValueIssues(
 ): readonly Issue[] {
   // A rule of a TValidation function is the application's, whatever generated the validator.
   return runModelValidator(value, options, validator, reference, defaultLevel, cap)
-    .map((issue) => toIssue(issue, issue.code === 'custom' ? IssueSource.Custom : source, representation));
+    .map((issue) => toIssue(issue, issue.code === 'custom' || issue.code === 'string_guard' ? IssueSource.Custom : source, representation));
 }
 
 /** The body of a generated assert function: throws the validation error when the value fails. */

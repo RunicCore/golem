@@ -97,3 +97,11 @@ export function checkedSuffixes(value: unknown, label: string): readonly string[
   }
   return value;
 }
+
+/**
+ * Whether a module specifier is a relative path: `.`, `..`, or one that starts with `./` or `../`. A name that merely starts
+ * with a dot, such as `.shared/m.js`, is a bare package specifier.
+ */
+export function isRelativeSpecifier(specifier: string): boolean {
+  return specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../');
+}

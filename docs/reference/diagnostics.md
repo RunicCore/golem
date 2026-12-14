@@ -745,9 +745,9 @@ Golem reads relative imports (`./sdk/index.js`) for this rule, and reads them th
 
 ### RUNM1089
 
-**Model option is invalid or above the project.** The `validation` option of a model is none of `true`, `false` and `'sanity'`, or it is above the validation level of the project. The order is `false` < `'sanity'` < `true`. A model may lower the level of its project, never raise it. The `exact` or `allowAny` option of a model is a wide `boolean`, or another type that is no `true` or `false`. An optional property, such as `exact?: false`, counts as its literal. For a model above its project, the message names the model, its level and the project level. For another value, it names the model, the option and the allowed values.
+**Model option is invalid or above the project.** The `validation` option of a model is none of `true`, `false` and `'sanity'`, or it is above the validation level of the project. The order is `false` < `'sanity'` < `true`. A model may lower the level of its project, never raise it. The `exact` or `allowAny` option of a model is a wide `boolean`, or another type that is no `true` or `false`. An optional property, such as `exact?: false`, counts as its literal. `TSerde`'s optional third options argument also stops with `RUNM1089` when it is not an object literal type, contains an index signature or an unknown key, or sets `skipStringGuard` to a non-literal type such as wide `boolean`. For a model above its project, the message names the model, its level and the project level. For another value, it names the model, the option and the allowed values.
 
-**Fix:** Set `validation` to `true`, `false` or `'sanity'`, at or below the project level, or raise `validation` in `golem.yaml`. Set `exact` and `allowAny` to `true` or `false`, or leave them out.
+**Fix:** Set `validation` to `true`, `false` or `'sanity'`, at or below the project level, or raise `validation` in `golem.yaml`. Set `exact` and `allowAny` to `true` or `false`, or leave them out. For `TSerde` options, pass an object literal type containing only `skipStringGuard: true` or `skipStringGuard: false`, or omit the third type argument.
 
 ### RUNM1091
 
@@ -769,6 +769,26 @@ Golem reads relative imports (`./sdk/index.js`) for this rule, and reads them th
 **Duplicate model declaration name with `model.issueMessages`.** Two compiled `IModel` or `IObject` declarations in different files share the same name while [`model.issueMessages`](/reference/config#issue-messages) is enabled. Field translation keys use `<Declaration>.<field>.<code>`, so two declarations with one name would collide in the scan file. The message names both source files.
 
 **Fix:** Rename one of the model declarations so every compiled model has a unique name.
+
+### RUNM1094
+
+**Invalid `model.stringGuard` target or signature.** Generation or `golem build` could not use the predicate configured in [`model.stringGuard`](/reference/config#string-guard). Cases:
+
+- The module specifier cannot be resolved from the project.
+- The named export is missing from the resolved module, or is not a single callable synchronous function accepting a `string` (at most one required parameter) and returning `boolean | string`.
+- A relative guard file resolves to a declaration file (`.d.ts`) or lies outside the emitted TypeScript sources included by `tsconfig`.
+
+**Fix:**
+
+- Check that the module specifier resolves from `golem.yaml` and exports the named function.
+- Give the exported guard a single synchronous call signature accepting `string` (with at most one required parameter) and returning `boolean | string`.
+- Move a relative guard module inside the emitted TypeScript sources included by `tsconfig`, or reference it through an installed package specifier.
+
+### RUNM1095
+
+**Union of `string` and a `TSerde`-tagged string collapses to `string`.** A field or type alias writes a union such as `string | SafeHtml` where one branch is plain `string` and another is a `string & TSerde<...>` subtype. TypeScript collapses that union to `string`, erasing the `TSerde` codec and any `{ skipStringGuard: true }` option.
+
+**Fix:** Use the `TSerde` type directly (for example `SafeHtml` or `SafeHtml | null`) instead of unioning it with plain `string`.
 
 ### GOLEM_SDK_JOB_MISSING
 

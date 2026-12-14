@@ -32,8 +32,9 @@ const ORDER = {
   allOf: [{ properties: { extra: even } }],
   $defs: { Nested: { type: 'object', properties: { tag: short } } },
 };
-// The same rules under a union and under `contains`: today's path.
+// A disjoint-type union gets two-pass fast checks; an overlapping union and `contains` keep today's path.
 const UNION = { type: 'object', properties: { value: { anyOf: [even, { type: 'string' }] } } };
+const OVERLAPPING_UNION = { type: 'object', properties: { value: { anyOf: [short, { type: 'string', minLength: 5 }] } } };
 const CONTAINS = { type: 'array', contains: even };
 
 function passCalls(): string[] {
@@ -48,7 +49,7 @@ function resetCalls(): void {
 }
 
 async function compileOrder() {
-  const module = await compileValidatorModule({ roots: { order: ORDER, union: UNION, contains: CONTAINS }, validations: VALIDATIONS, modules: { 'rules.mjs': RULES }, fastPath: true });
+  const module = await compileValidatorModule({ roots: { order: ORDER, union: UNION, overlapping: OVERLAPPING_UNION, contains: CONTAINS }, validations: VALIDATIONS, modules: { 'rules.mjs': RULES }, fastPath: true });
   return module;
 }
 
@@ -137,10 +138,21 @@ test('a root with a predicate under not, if, dependentSchemas, propertyNames, a 
   assert.deepEqual({ passes: Object.keys(module.passByRoot), validators: module.exportNames.filter(name => name.startsWith('validate_')).length }, { passes: [], validators: 7 });
 });
 
-test('a root with a predicate under a union or contains gets no structure check and no predicates-only pass', async () => {
-  // protects: T-468 non-conjunctive roots keep today's path
+test('a disjoint-type union gets two-pass checks while an overlapping union or contains gets none', async () => {
+  // protects: T-468 non-conjunctive roots keep today's path; T-1125 disjoint-type unions get two-pass checks
   const module = await compileOrder();
-  assert.deepEqual(Object.keys(module.passByRoot), ['order']);
-  assert.deepEqual(module.exportNames.filter(name => name.includes('union') || name.includes('contains')), ['validate_contains', 'validate_union']);
+  assert.deepEqual(Object.keys(module.passByRoot).sort(), ['order', 'union']);
+  assert.deepEqual(module.exportNames.filter(name => name.includes('overlapping') || name.includes('contains')), ['validate_contains', 'validate_overlapping']);
   assert.deepEqual(module.fastByRoot, {});
+  const { structure, predicates } = module.passByRoot.union;
+  resetCalls();
+  assert.equal(structure({ value: 'hello' }), true);
+  assert.equal(structure({ value: 2 }), true);
+  assert.equal(structure({ value: true }), false);
+  assert.deepEqual(passCalls(), []);
+  assert.deepEqual(predicates({ value: 'hello' }, false), []);
+  assert.deepEqual(passCalls(), []);
+  assert.deepEqual(predicates({ value: 2 }, false), []);
+  assert.deepEqual(passCalls(), ['isEven']);
+  assert.deepEqual(predicates({ value: 3 }, false), module.byRoot.union({ value: 3 }, false));
 });

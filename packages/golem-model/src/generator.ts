@@ -13,7 +13,8 @@ import { compileGraphValidators, compiledGraphRootIds, compileLevel, type CodecS
 import { compiledGraphCodecIds } from '@exprtlabs/golem/internal/validator-compiler';
 import { GolemDiagnosticSeverity, compareText, isInsideDirectory, resolveProfile, type GolemDiagnostic, type ResolvedGolemProfile } from '@exprtlabs/golem/generator-api';
 import { canonicalPath, displayPath } from '@exprtlabs/golem/internal/generator-support';
-import { CODEC_DATA_HOOK, DEFAULT_MODEL_SUFFIXES, defaultModelOutput, MODEL_BLOCK, outsideModelsRootMessage, VALIDATOR_ENHANCER_HOOK, type CodecDataParticipant, type IssueMessagesConfig, type ModelContext, type ValidatorEnhancerParticipant } from './plan.js';
+import { CODEC_DATA_HOOK, DEFAULT_MODEL_SUFFIXES, defaultModelOutput, MODEL_BLOCK, outsideModelsRootMessage, STRING_GUARD_EXPORT_PATTERN, VALIDATOR_ENHANCER_HOOK, type CodecDataParticipant, type IssueMessagesConfig, type ModelContext, type StringGuardConfig, type ValidatorEnhancerParticipant } from './plan.js';
+import type { ImportedFunction, StringGuardApplyOn } from '@exprtlabs/golem/internal/schema';
 import { buildModelOwners, emitIssueMessageScanFiles } from './issue-messages-emit.js';
 import { codecKeysPath } from '@exprtlabs/golem/internal/generated-paths';
 import { AmbiguousUnionConversionError, ObjectUnionDiscriminatorError, reachesRecursiveNode, siblingWireWrite, type Code, type SiblingWireWrite } from '@exprtlabs/golem/internal/emitter';
@@ -53,12 +54,16 @@ import {
   ignoredSharedFileWarnings,
   includedModelSources,
   programFilenames,
+  isModelFileName,
   isModelSource,
   isOwnModelFile,
+  isRelativeSpecifier,
   modelBoundary,
   nestedJobsOfBlock,
+  parsedProject,
   portableRelativeFilename,
   projectWatchInputs,
+  resolveStringGuardBinding,
   retainedProgramSession,
   type ModelBoundary,
   type ProgramInfo,
@@ -91,6 +96,7 @@ interface NormalizedContext {
   readonly profile: ResolvedGolemProfile;
   readonly exact: boolean | undefined;
   readonly issueMessages: IssueMessagesConfig | undefined;
+  readonly stringGuard: StringGuardConfig | undefined;
   readonly manifestInputs: readonly string[];
   readonly sdkOutputs: readonly string[];
   readonly onInput?: InputObserver;
@@ -156,6 +162,22 @@ function validateContext(context: GolemModelContext): NormalizedContext {
       output: assertAbsolute(context.issueMessages.output, 'context.issueMessages.output'),
       packages: context.issueMessages.packages.map((entry) => assertAbsolute(entry, 'context.issueMessages.packages entry')),
     },
+    stringGuard: context.stringGuard === undefined ? undefined : (() => {
+      const sg = context.stringGuard;
+      if (!sg || typeof sg !== 'object' || Array.isArray(sg)) {
+        throw new TypeError('context.stringGuard must be an object with module, exportName, and applyOn.');
+      }
+      if (typeof sg.module !== 'string' || !sg.module.trim()) {
+        throw new TypeError('context.stringGuard.module must be a nonempty string.');
+      }
+      if (typeof sg.exportName !== 'string' || !STRING_GUARD_EXPORT_PATTERN.test(sg.exportName)) {
+        throw new TypeError('context.stringGuard.exportName must be a valid JavaScript identifier.');
+      }
+      if (sg.applyOn !== 'ingress' && sg.applyOn !== 'both') {
+        throw new TypeError(`context.stringGuard.applyOn must be "ingress" or "both"; got ${JSON.stringify(sg.applyOn)}.`);
+      }
+      return { module: sg.module, exportName: sg.exportName, applyOn: sg.applyOn };
+    })(),
     manifestInputs,
     sdkOutputs,
     onInput: context.onInput,
@@ -302,6 +324,7 @@ function internJobSchemaGraphs(
   graphs: readonly SourceModelGraph[],
   defaultValidation: GolemProfile['validation'],
   closure: readonly CodecSchemaClosureEntry[] = [],
+  stringGuard?: { readonly id: string; readonly applyOn: StringGuardApplyOn },
 ): SourceSchemaGraph[] {
   const codecIds = new Map<ModelSpecification, string>();
   const siblingWire = new Map<string, SiblingWireWrite>();
@@ -351,6 +374,9 @@ function internJobSchemaGraphs(
   };
   for (const component of sourceComponents(graphs)) {
     const members = new Set(component);
+    const stringGuardOptions = stringGuard === undefined
+      ? {}
+      : { stringGuardId: stringGuard.id, stringGuardApplyOn: stringGuard.applyOn };
     if (component.length === 1) {
       const [graph] = component;
       const schemaGraph = internSourceDefinitions(graph.definitions, graph.emitted, {
@@ -361,6 +387,7 @@ function internJobSchemaGraphs(
         validatedShapes,
         externalResidualIds: residualIds,
         externalWireIds: wirePlanes,
+        ...stringGuardOptions,
       });
       record(graph, schemaGraph);
       byGraph.set(graph, { graph, schemaGraph, siblingWire, siblingRecursion: recursion, cyclicSiblings: new Set() });
@@ -397,6 +424,7 @@ function internJobSchemaGraphs(
       validatedShapes,
       externalResidualIds: residualIds,
       externalWireIds: wirePlanes,
+      ...stringGuardOptions,
     });
     for (const graph of component) record(graph, shared);
     for (const graph of component) {
@@ -414,6 +442,7 @@ function internJobSchemaGraphs(
         validatedShapes,
         externalResidualIds: residualIds,
         externalWireIds: wirePlanes,
+        ...stringGuardOptions,
       });
       const cyclicSiblings = new Set(graph.siblings
         .filter((sibling) => component.some((member) => member !== graph
@@ -507,15 +536,65 @@ export function generate(context: GolemModelContext): GolemModelResult {
   const extraOwnSources = normalized.extraSources.filter((source) => existsSync(source) && statSync(source).isFile() && isModelSource(source));
   for (const source of extraOwnSources) normalized.onInput?.(source);
   const initialSources = [...new Set([...discovered, ...extraOwnSources])].sort();
-  const programInfo = createProgram(
-    initialSources,
-    normalized.root,
-    normalized.onInput,
-    retainedProgramSession(normalized.session, normalized.tsconfig === undefined ? normalized.root : dirname(normalized.tsconfig)),
-    normalized.tsconfig,
-    [normalized.output],
-  );
+  const sessionRoot = normalized.tsconfig === undefined ? normalized.root : dirname(normalized.tsconfig);
+  const retained = retainedProgramSession(normalized.session, sessionRoot);
+  let resolvedGuardFile: string | undefined;
+  let canonicalGuardFile: string | undefined;
+  let programInfo: ProgramInfo;
+  if (normalized.stringGuard !== undefined) {
+    const guardSession = retained ?? new ts.ProgramSession({ cwd: sessionRoot, closeWhenIdle: true });
+    try {
+      const parsed = parsedProject(normalized.root, initialSources, guardSession, normalized.onInput, normalized.tsconfig);
+      const effectiveConfigForGuard = parsed.referencedConfigPath ?? parsed.configPath;
+      const containingFile = join(normalized.directory, 'golem.yaml');
+      const resolution = guardSession.resolveModuleName(normalized.stringGuard.module, containingFile, parsed.options);
+      resolvedGuardFile = resolution.resolvedModule?.resolvedFileName;
+      if (resolvedGuardFile === undefined) {
+        throw new Error(`RUNM1094: model.stringGuard module ${JSON.stringify(normalized.stringGuard.module)} could not be resolved from ${displayPath(containingFile)}.`);
+      }
+      canonicalGuardFile = canonicalPath(resolvedGuardFile);
+      if (isRelativeSpecifier(normalized.stringGuard.module)) {
+        normalized.onInput?.(canonicalGuardFile);
+        if (/\.d\.[cm]?ts$/i.test(canonicalGuardFile)) {
+          throw new Error(`RUNM1094: relative model.stringGuard ${JSON.stringify(normalized.stringGuard.module)} (${displayPath(canonicalGuardFile)}) is not an emitted project source${effectiveConfigForGuard === undefined ? '' : ` included by ${displayPath(effectiveConfigForGuard)}`}.`);
+        }
+      }
+      const programSources = initialSources.includes(resolvedGuardFile)
+        ? initialSources
+        : [...initialSources, resolvedGuardFile];
+      programInfo = createProgram(
+        programSources,
+        normalized.root,
+        normalized.onInput,
+        guardSession,
+        normalized.tsconfig,
+        [normalized.output],
+      );
+    } catch (error) {
+      if (retained === undefined) guardSession[Symbol.dispose]();
+      throw error;
+    }
+  } else {
+    programInfo = createProgram(
+      initialSources,
+      normalized.root,
+      normalized.onInput,
+      retained,
+      normalized.tsconfig,
+      [normalized.output],
+    );
+  }
   using program = programInfo.program;
+  if (
+    normalized.stringGuard !== undefined
+    && canonicalGuardFile !== undefined
+    && isRelativeSpecifier(normalized.stringGuard.module)
+  ) {
+    const effectiveConfig = programInfo.referencedConfigPath ?? programInfo.configPath;
+    if (effectiveConfig !== undefined && !programInfo.projectFiles.some((file) => canonicalPath(file) === canonicalGuardFile)) {
+      throw new Error(`RUNM1094: relative model.stringGuard ${JSON.stringify(normalized.stringGuard.module)} (${displayPath(canonicalGuardFile)}) is not an emitted project source included by ${displayPath(effectiveConfig)}.`);
+    }
+  }
   // The program holds the files the tsconfig includes and the files they import. A model file is the job's own only when its
   // real path is inside the golem.yaml folder and it is not a declaration file; any other model file, whether a shared folder, a linked
   // workspace package or an installed package holds it, is shared: its aliases are models of this app.
@@ -607,11 +686,42 @@ export function generate(context: GolemModelContext): GolemModelResult {
       job,
     ))
     .filter((graph): graph is NonNullable<typeof graph> => graph !== undefined);
+  const validatorsOutput = join(normalized.output, 'models.validators.generated.ts');
+  let stringGuardBinding: ImportedFunction | undefined;
+  if (normalized.stringGuard !== undefined && resolvedGuardFile !== undefined) {
+    const guardSourceFile = program.getSourceFile(resolvedGuardFile)
+      ?? (canonicalGuardFile === undefined ? undefined : program.getSourceFile(canonicalGuardFile));
+    if (!guardSourceFile) {
+      throw new Error(`RUNM1094: model.stringGuard module ${JSON.stringify(normalized.stringGuard.module)} could not be loaded by TypeScript.`);
+    }
+    const modelSourceSet = new Set(sources.map(canonicalFilename));
+    stringGuardBinding = resolveStringGuardBinding({
+      checker,
+      sourceFile: guardSourceFile,
+      moduleSpecifier: normalized.stringGuard.module,
+      exportName: normalized.stringGuard.exportName,
+      identityRoot: normalized.root,
+      importer: validatorsOutput,
+      isModelSource: (filename) => modelSourceSet.has(canonicalFilename(filename))
+        || (isModelFileName(boundary, filename) && isOwnModelFile(boundary, filename)),
+    });
+  }
+  const watchSources = canonicalGuardFile !== undefined && normalized.stringGuard !== undefined && isRelativeSpecifier(normalized.stringGuard.module)
+    ? [...sources, canonicalGuardFile]
+    : sources;
   // An SDK in golem mode writes no validators: its types are nodes of this job's graphs, compiled with the models in one set.
   const sdks = golemSdks(manifestIndex, normalized);
-  const graphSchemaPairs = internJobSchemaGraphs(graphs, normalized.profile.validation, [
-    ...sdks.flatMap(({ graph }) => sdkNodeClosure(graph)),
-  ]);
+  const anyDeclValidation = normalized.profile.validation !== false
+    && graphs.some((graph) => graph.emitted.some((specification) => specification.validation !== false));
+  const activeStringGuard = anyDeclValidation && stringGuardBinding !== undefined && normalized.stringGuard !== undefined
+    ? { id: stringGuardBinding.id, applyOn: normalized.stringGuard.applyOn }
+    : undefined;
+  const graphSchemaPairs = internJobSchemaGraphs(
+    graphs,
+    normalized.profile.validation,
+    [...sdks.flatMap(({ graph }) => sdkNodeClosure(graph))],
+    activeStringGuard,
+  );
   const schemaGraphs = [...graphSchemaPairs.map(({ schemaGraph }) => schemaGraph), ...sdks.map(({ graph }) => graph)];
   const schemaEntries = deduplicateTagSchemas(
     graphs.flatMap((graph) => graph.schemas)
@@ -623,7 +733,6 @@ export function generate(context: GolemModelContext): GolemModelResult {
     ? undefined
     : buildModelOwners(graphSchemaPairs, compiledCodecIds);
   const tagSchemaIds = new Set(schemaEntries.map((compilation) => compilation.id));
-  const validatorsOutput = join(normalized.output, 'models.validators.generated.ts');
   // A model never validates above its project, so a project that does not validate has no validators: its SDKs have no operation roots.
   // A project whose models all stay off has no codec that calls a validator, so it writes no file.
   const sdkOperations = normalized.profile.validation !== false ? sdkValidatorOperations(sdks) : [];
@@ -642,7 +751,7 @@ export function generate(context: GolemModelContext): GolemModelResult {
         owner: '@exprtlabs/golem-model',
         unknownFormats: normalized.profile.unknownFormats,
         level: compileLevel(normalized.profile.validation),
-        validations: validatorImports(graphs, normalized.profile, validatorsOutput),
+        validations: validatorImports(graphs, normalized.profile, validatorsOutput, anyDeclValidation ? stringGuardBinding : undefined),
         documentName: 'the model schemas',
         // A tag schema is compiled for its diagnostics only: no codec calls its validator, so the module holds none.
         emitRoots: new Set([
@@ -661,7 +770,7 @@ export function generate(context: GolemModelContext): GolemModelResult {
     return {
       artifacts: [],
       manifestPaths: [],
-      watchInputs: projectWatchInputs(programInfo, programInfo.program, sources, referencedManifestFiles(manifestIndex)),
+      watchInputs: projectWatchInputs(programInfo, programInfo.program, watchSources, referencedManifestFiles(manifestIndex)),
       diagnostics: [...ignoredWarnings, ...validatorDiagnostics],
     };
   }
@@ -748,7 +857,7 @@ export function generate(context: GolemModelContext): GolemModelResult {
     watchInputs: projectWatchInputs(
       programInfo,
       prospective,
-      sources,
+      watchSources,
       referencedManifestFiles(manifestIndex),
     ),
     ...(ignoredWarnings.length + validatorDiagnostics.length > 0 ? { diagnostics: [...ignoredWarnings, ...validatorDiagnostics] } : {}),

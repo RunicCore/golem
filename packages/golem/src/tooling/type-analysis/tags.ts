@@ -4,6 +4,7 @@ import { hasLocalForm, localFormMessage } from '../names.js';
 import { isParameterProperty } from '../parameter-property.js';
 import * as ts from '../typescript-ns.js';
 import { canonicalFilename, portableRelativeFilename } from './project.js';
+import { isRelativeSpecifier } from '../path-identity.js';
 import { nearestManifest, packageSpecifier } from '../package-specifier.js';
 import { ManifestError } from '../package-specifier.js';
 import type { PackageManifest } from '../package-specifier.js';
@@ -36,6 +37,7 @@ export interface SerdeBinding {
   /** The output types used to verify the pair at the model boundary. */
   readonly serializeType: ts.Type;
   readonly deserializeType: ts.Type;
+  readonly skipStringGuard?: true;
 }
 
 export interface TagMetadata {
@@ -139,6 +141,17 @@ function mergeMetadata(context: TagAnalysisContext, at: ts.Node, first: TagMetad
   }
   if (first.serde && second.serde) {
     if (first.serde.id !== second.serde.id) {
+      if (
+        first.serde.serialize.id === second.serde.serialize.id
+        && first.serde.deserialize.id === second.serde.deserialize.id
+      ) {
+        throw context.diagnostic(
+          at,
+          '1042',
+          `Conflicting TSerde options (skipStringGuard) for ${first.serde.serialize.id} / ${first.serde.deserialize.id}. `
+          + 'All TSerde tags on a model value must agree on skipStringGuard.',
+        );
+      }
       throw context.diagnostic(
         at,
         '1042',
@@ -789,6 +802,17 @@ function walkSources(context: TagAnalysisContext, sources: readonly ts.Node[]): 
   return walk;
 }
 
+function isThenableType(candidate: ts.Type): boolean {
+  if (candidate.isUnion() || candidate.isIntersection()) return candidate.types.some(isThenableType);
+  return candidate.getProperty('then') !== undefined;
+}
+
+function isBooleanOrStringType(candidate: ts.Type): boolean {
+  if ((candidate.flags & (ts.TypeFlags.BooleanLike | ts.TypeFlags.StringLike)) !== 0) return true;
+  if (candidate.isUnion()) return candidate.types.every(isBooleanOrStringType);
+  return false;
+}
+
 function validateSynchronousSignature(
   context: TagAnalysisContext,
   type: ts.Type,
@@ -808,11 +832,7 @@ function validateSynchronousSignature(
     throw context.diagnostic(node, '1046', `${kind} must accept exactly one required parameter.`);
   }
   const returnType = context.checker.getReturnTypeOfSignature(signature);
-  const isThenable = (candidate: ts.Type): boolean => {
-    if (candidate.isUnion() || candidate.isIntersection()) return candidate.types.some(isThenable);
-    return candidate.getProperty('then') !== undefined;
-  };
-  if (isThenable(returnType)) {
+  if (isThenableType(returnType)) {
     throw context.diagnostic(node, '1047', `${kind} must be synchronous.`);
   }
   return signature;
@@ -843,15 +863,84 @@ function validationSignature(
 ): ts.Signature {
   const signature = validateSynchronousSignature(context, fn.type, fn.owner, 'validation');
   const returnType = context.checker.getReturnTypeOfSignature(signature);
-  const allowed = (candidate: ts.Type): boolean => {
-    if ((candidate.flags & (ts.TypeFlags.BooleanLike | ts.TypeFlags.StringLike)) !== 0) return true;
-    if (candidate.isUnion()) return candidate.types.every(allowed);
-    return false;
-  };
-  if (!allowed(returnType)) {
+  if (!isBooleanOrStringType(returnType)) {
     throw context.diagnostic(fn.owner, '1048', 'validation must return boolean or string synchronously.');
   }
   return signature;
+}
+
+export interface ResolveStringGuardInput {
+  readonly checker: ts.TypeChecker;
+  readonly sourceFile: ts.SourceFile;
+  readonly moduleSpecifier: string;
+  readonly exportName: string;
+  readonly identityRoot: string;
+  readonly importer: string;
+  readonly isModelSource: (filename: string) => boolean;
+}
+
+/** Resolve and validate a project-level `model.stringGuard` predicate export. */
+export function resolveStringGuardBinding(input: ResolveStringGuardInput): ImportedFunction {
+  const { checker, sourceFile, moduleSpecifier, exportName, identityRoot, importer, isModelSource } = input;
+  if (hasLocalForm(exportName)) {
+    throw new Error(`RUNM1088: ${localFormMessage(exportName, 'The stringGuard function')}`);
+  }
+  const file = canonicalFilename(sourceFile.fileName);
+  if (isModelSource(file)) {
+    throw new Error(
+      `RUNM1065: stringGuard function ${exportName} is declared in the model file ${path.basename(sourceFile.fileName)}. Move it to its own module and import it from there.`,
+    );
+  }
+  const moduleSymbol = checker.getSymbolAtLocation(sourceFile);
+  const exports = moduleSymbol ? checker.getExportsOfModule(moduleSymbol) : [];
+  const exportSymbol = exports.find((candidate) => candidate.getName() === exportName);
+  if (!exportSymbol) {
+    throw new Error(`RUNM1094: model.stringGuard export '${exportName}' was not found in ${JSON.stringify(moduleSpecifier)}.`);
+  }
+  const target = targetSymbol(checker, exportSymbol) ?? exportSymbol;
+  const declaration = target.valueDeclaration ?? target.declarations?.[0] ?? exportSymbol.valueDeclaration ?? exportSymbol.declarations?.[0];
+  if (
+    declaration !== undefined
+    && isModelSource(canonicalFilename(declaration.getSourceFile().fileName))
+  ) {
+    throw new Error(
+      `RUNM1065: stringGuard function ${exportName} is declared in the model file ${path.basename(declaration.getSourceFile().fileName)}. Move it to its own module and import it from there.`,
+    );
+  }
+  const fnType = checker.getTypeOfSymbolAtLocation(exportSymbol, declaration ?? sourceFile);
+  const signatures = fnType.getCallSignatures();
+  const signature = signatures[0];
+  if (!signature || signatures.length !== 1) {
+    throw new Error(`RUNM1094: model.stringGuard '${moduleSpecifier}#${exportName}' must be a single callable function.`);
+  }
+  const hasRequiredAfterFirst = signature.parameters.slice(1).some((parameter) => {
+    const decl = parameter.valueDeclaration ?? parameter.declarations?.[0];
+    return !decl || !ts.isParameter(decl) || (decl.dotDotDotToken === undefined && decl.questionToken === undefined && decl.initializer === undefined);
+  });
+  if (hasRequiredAfterFirst) {
+    throw new Error(`RUNM1094: model.stringGuard '${moduleSpecifier}#${exportName}' must accept at most one required parameter.`);
+  }
+  if (signature.parameters.length >= 1) {
+    const paramType = parameterType(checker, signature, declaration ?? sourceFile);
+    if (!checker.isTypeAssignableTo(checker.getStringType(), paramType)) {
+      throw new Error(`RUNM1094: model.stringGuard '${moduleSpecifier}#${exportName}' parameter must accept string, got ${checker.typeToString(paramType)}.`);
+    }
+  }
+  const returnType = checker.getReturnTypeOfSignature(signature);
+  if (isThenableType(returnType)) {
+    throw new Error(`RUNM1094: model.stringGuard '${moduleSpecifier}#${exportName}' must be synchronous.`);
+  }
+  if (!isBooleanOrStringType(returnType)) {
+    throw new Error(`RUNM1094: model.stringGuard '${moduleSpecifier}#${exportName}' must return boolean or string synchronously, got ${checker.typeToString(returnType)}.`);
+  }
+  if (!isRelativeSpecifier(moduleSpecifier)) {
+    return { id: `${moduleSpecifier}#${exportName}`, module: file, exportName, specifier: moduleSpecifier };
+  }
+  const pkg = packageSpecifier(file, importer, identityRoot);
+  if (pkg.kind === 'package') {
+    return { id: `${pkg.specifier}#${exportName}`, module: file, exportName, specifier: pkg.specifier };
+  }
+  return { id: `${portableRelativeFilename(file, identityRoot)}#${exportName}`, module: file, exportName };
 }
 
 function schemaArgument(
@@ -1042,6 +1131,53 @@ function readValidation(context: TagAnalysisContext, _name: string, args: readon
   };
 }
 
+function readSerdeOptions(
+  context: TagAnalysisContext,
+  arg: TagArgument | undefined,
+  at: ts.Node,
+): { readonly skipStringGuard?: true } {
+  if (arg === undefined) return {};
+  const rawType = argumentType(context.checker, arg);
+  if (!rawType) return {};
+  const nonUndefined = (rawType.isUnion() ? rawType.types : [rawType])
+    .filter((member) => (member.flags & ts.TypeFlags.Undefined) === 0);
+  if (nonUndefined.length === 0) return {};
+  const type = nonUndefined[0];
+  if (
+    nonUndefined.length > 1
+    || (type.flags & ts.TypeFlags.Object) === 0
+    || type.getCallSignatures().length > 0
+    || type.getConstructSignatures().length > 0
+    || context.checker.isArrayType(type)
+    || context.checker.isTupleType(type)
+    || context.checker.getIndexInfosOfType(type).length > 0
+  ) {
+    throw context.diagnostic(at, '1089', 'TSerde options must be an object literal type with optional skipStringGuard: true | false.');
+  }
+  let skipStringGuard: true | undefined;
+  for (const prop of context.checker.getPropertiesOfType(type)) {
+    const propName = prop.getName();
+    if (propName !== 'skipStringGuard') {
+      throw context.diagnostic(at, '1089', `Unknown TSerde option '${propName}'. Supported options: skipStringGuard.`);
+    }
+    const propType = context.checker.getTypeOfSymbolAtLocation(prop, arg.node ?? at);
+    const members = (propType.isUnion() ? propType.types : [propType])
+      .filter((member) => (member.flags & ts.TypeFlags.Undefined) === 0);
+    if (members.length === 0) continue;
+    if (members.length !== 1 || (members[0].flags & ts.TypeFlags.BooleanLiteral) === 0) {
+      throw context.diagnostic(
+        at,
+        '1089',
+        `TSerde option 'skipStringGuard' must be the literal true or false, not ${members.map((m) => context.checker.typeToString(m)).join(' | ')}.`,
+      );
+    }
+    if (context.checker.typeToString(members[0]) === 'true') {
+      skipStringGuard = true;
+    }
+  }
+  return skipStringGuard ? { skipStringGuard: true } : {};
+}
+
 function readSerde(context: TagAnalysisContext, _name: string, args: readonly TagArgument[], at: ts.Node): TagMetadata {
   const message = 'TSerde requires typeof serialize and typeof deserialize functions.';
   const serializeFunction = functionArgument(context, args[0], at, '1042', message);
@@ -1050,11 +1186,12 @@ function readSerde(context: TagAnalysisContext, _name: string, args: readonly Ta
   const deserializeSignature = validateSynchronousSignature(context, deserializeFunction.type, deserializeFunction.owner, 'deserialize');
   const serialize = functionBinding(context, serializeFunction, 'serialize');
   const deserialize = functionBinding(context, deserializeFunction, 'deserialize');
+  const options = readSerdeOptions(context, args[2], at);
   return {
     validations: [],
     serde: {
       kind: 'serde',
-      id: `${serialize.id}\0${deserialize.id}`,
+      id: `${serialize.id}\0${deserialize.id}${options.skipStringGuard ? '\0skipStringGuard' : ''}`,
       serialize,
       deserialize,
       modelType: parameterType(context.checker, serializeSignature, at),
@@ -1062,6 +1199,7 @@ function readSerde(context: TagAnalysisContext, _name: string, args: readonly Ta
       wireNodes: parameterTypeNodes(deserializeSignature),
       serializeType: context.checker.getReturnTypeOfSignature(serializeSignature),
       deserializeType: context.checker.getReturnTypeOfSignature(deserializeSignature),
+      ...(options.skipStringGuard ? { skipStringGuard: true as const } : {}),
     },
     constraints: [],
   };
@@ -1243,7 +1381,8 @@ function parseTag(
   const arguments_ = node.typeArguments ?? [];
   const useSite = context.aliasUseSite;
   if (useSite !== undefined && arguments_.some((argument) => dependsOnAliasParameter(context, argument))) {
-    if (tag.name === 'TValidation' || tag.name === 'TSerde') {
+    const fnRoleCount = TAG_FUNCTION_ROLES.get(tag.name)?.length ?? 0;
+    if (fnRoleCount > 0 && arguments_.slice(0, fnRoleCount).some((argument) => dependsOnAliasParameter(context, argument))) {
       throw context.diagnostic(useSite.node, '1061', `${tag.name} in ${useSite.node.getText()} must name exported functions with typeof, not a type parameter.`);
     }
     return instantiatedTag(context, useSite, tag.name);

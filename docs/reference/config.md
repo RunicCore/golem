@@ -292,6 +292,7 @@ Install `@exprtlabs/golem-model` to use the `model` block. The block declares on
 | `suffixes` | array of strings | No | `[".model.ts", ".models.ts"]` | File-name endings that make a file a model source. Each entry starts with `.`, ends in `.ts`, `.mts` or `.cts`, appears once, and does not end in `.generated.<ext>`. A suffix does not end in `.d.ts`, `.d.mts` or `.d.cts`, because the declaration form of each suffix is a model source already. |
 | `output` | path | No | `.golem/models` | The folder that holds all generated model files: local models, controller DTOs, shared models, golem-mode SDK codecs and `models.validators.generated.ts`. It must lie inside the tsconfig directory and must not overlap another job. |
 | `issueMessages` | object | No | — | Turns on field-owner stamping in generated validators and emits scan-only TypeScript files for i18n key extractors ([`issueMessages`](#issue-messages)). Omitted leaves validators without field owners and writes no scan file. |
+| `stringGuard` | `false`, string or object | No | — | Project-level synchronous predicate run on authored string fields ([`stringGuard`](#string-guard)). Omitted or `false` runs no string guard. |
 
 All generated model files are emitted inside `model.output` (default `.golem/models`), so zero `*.generated.ts` files are written beside source files in `src/`. When `ts-openapi` (`docs` or `extensions.nest`) is configured beside `model`, Golem automatically discovers inline `IObject` and `IModel` declarations in NestJS controller files (`*.controller.ts` or configured controller `sources`/`suffixes`) and emits their codecs into `.golem/models/`; you do not need to add `.controller.ts` to `model.suffixes`. Explicit `sources` must be non-empty and must not repeat a path. A source file may be one that an earlier job writes.
 
@@ -326,6 +327,38 @@ model:
 ```
 
 Two compiled models with the same declaration name stop generation with [`RUNM1093`](/reference/diagnostics#runm1093) when `issueMessages` is enabled.
+
+### `stringGuard` {#string-guard}
+
+`stringGuard` attaches one project-level synchronous predicate to authored string fields without tagging each field individually. Omitting `stringGuard` or setting `stringGuard: false` turns it off.
+
+```yaml
+version: 1
+model:
+  # Shorthand: equivalent to { fn: ..., applyOn: ingress }
+  stringGuard: ./src/guards#assertPlainText
+```
+
+```yaml
+version: 1
+model:
+  stringGuard:
+    fn: '@scope/pkg/text#assertPlainText'
+    applyOn: both
+```
+
+| Key | Type | Required | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `fn` | string | Yes | — | Module specifier and exported function name in `<module>#<export>` form. |
+| `applyOn` | `'ingress'` or `'both'` | No | `'ingress'` | When the guard runs: `'ingress'` checks `parse<T>()` and `fromWireFormat<T>()` only; `'both'` also checks `validate<T>()`, `assert<T>()`, `stringify<T>()`, and `toWireFormat<T>()`. |
+
+- **When it runs (`applyOn`)**:
+  - `'ingress'` (default) runs during `parse<T>()` and `fromWireFormat<T>()`, including after a `TSerde` deserializer decodes to a string. It does not run during `stringify<T>()`, `toWireFormat<T>()`, `validate<T>()`, or `assert<T>()`.
+  - `'both'` runs on ingress and on `validate<T>()`, `assert<T>()`, `stringify<T>()`, and `toWireFormat<T>()`.
+- **Predicate contract**: Export a single callable synchronous function accepting a `string` (at most one required parameter) and returning `boolean | string`. Returning `true` passes; returning `false` reports a `string_guard` issue under the shared key `golem.string_guard`; returning a non-empty string supplies that message directly.
+- **Module specifiers**: Use either a bare package specifier (such as `@scope/pkg/text#assertPlainText`) or a path relative to `golem.yaml` (such as `./src/guards#assertPlainText`). A relative guard file must be an emitted non-declaration TypeScript source included by `tsconfig` ([`RUNM1094`](/reference/diagnostics#runm1094)). The guard cannot live in a model source file ([`RUNM1065`](/reference/diagnostics#runm1065)) or use a reserved generated local name ([`RUNM1088`](/reference/diagnostics#runm1088)).
+- **Per-field opt-out**: Pass `{ skipStringGuard: true }` as the optional third type argument to `TSerde`: `string & TSerde<typeof encode, typeof decode, { skipStringGuard: true }>`. Combining plain `string` with a `TSerde`-tagged string subtype in a union collapses to `string` in TypeScript and stops generation with [`RUNM1095`](/reference/diagnostics#runm1095).
+- **Scope**: `stringGuard` applies only to authored models in the project when `validation: true` is active. It is skipped at `validation: 'sanity'` and `validation: false`, and it is never emitted into OpenAPI documents or applied to consumed SDKs.
 
 Models from a [shared folder or package](/guide/shared-models) are generated in the `model.output` of each app.
 

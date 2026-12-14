@@ -43,6 +43,30 @@
         }
       },
       "additionalProperties": false
+    },
+    "stringGuard": {
+      "description": "Project-level synchronous string predicate (\"<module>#<export>\" or { fn, applyOn }) run on authored string fields, or false to opt out explicitly.",
+      "oneOf": [
+        { "const": false },
+        { "type": "string", "pattern": "^[^#\\s]+#[A-Za-z_$][A-Za-z0-9_$]*$" },
+        {
+          "type": "object",
+          "properties": {
+            "fn": {
+              "description": "Exported synchronous predicate as \"<moduleSpecifier>#<exportName>\".",
+              "type": "string",
+              "pattern": "^[^#\\s]+#[A-Za-z_$][A-Za-z0-9_$]*$"
+            },
+            "applyOn": {
+              "description": "Planes where the string guard runs: \"ingress\" (default: parse/fromWireFormat) or \"both\" (ingress + validate/assert/stringify/toWireFormat).",
+              "type": "string",
+              "enum": ["ingress", "both"]
+            }
+          },
+          "required": ["fn"],
+          "additionalProperties": false
+        }
+      ]
     }
   },
   "additionalProperties": false

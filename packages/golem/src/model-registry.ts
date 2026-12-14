@@ -3,6 +3,7 @@
  * its conversion hooks. The registry is internal; generated code reaches it through `@exprtlabs/golem/internal/model-runtime`.
  */
 
+import { registerFieldPatterns } from './presence.js';
 import { MODEL_FIELDS_KEY } from './schema-keywords.js';
 import type { GeneratedModel, GeneratedModelConstructor, ModelField } from './model.js';
 import type { ModelValidator } from './validation.js';
@@ -68,6 +69,7 @@ export interface SerdeFunctions {
   /** The wire form of the value: `wireDescriptor` in a descriptor a generator reads from source, `wire` in a generated one. Read it with `serdeWireDescriptor`. */
   readonly wire?: ModelTypeDescriptor;
   readonly wireDescriptor?: ModelTypeDescriptor;
+  readonly skipStringGuard?: true;
 }
 
 /**
@@ -200,6 +202,8 @@ export interface GeneratedModelDefinition<Model extends object, Wire = unknown> 
   readonly codecId?: string;
   /** Whether unlisted own keys are part of this model's dynamic map. */
   readonly additionalProperties?: boolean;
+  /** Regular-expression patterns whose matched keys are data on a closed model (`patternProperties`). */
+  readonly patternProperties?: readonly string[];
   /** Optional integration hook applied when a stateful validator is created. */
   readonly enhanceValidator?: GeneratedModelValidatorEnhancer;
 }
@@ -212,6 +216,7 @@ export interface RegisteredGeneratedModelDefinition {
   readonly profile?: { readonly validation: GeneratedModelValidation };
   readonly codecId?: string;
   readonly additionalProperties?: boolean;
+  readonly patternProperties?: readonly string[];
   readonly enhanceValidator?: GeneratedModelValidatorEnhancer;
 }
 
@@ -223,9 +228,10 @@ export function registerGeneratedModel<Model extends object, Wire = unknown>(
   definition: GeneratedModelDefinition<Model, Wire>,
 ): void {
   const conversion = definition.conversion;
+  const frozenFields = Object.freeze([...definition.fields]);
   const registered: RegisteredGeneratedModelDefinition = {
     constructor,
-    fields: definition.fields,
+    fields: frozenFields,
     conversion: conversion
       ? {
         decode: (value, requestedConstructor) => conversion.decode(value, requestedConstructor),
@@ -234,6 +240,7 @@ export function registerGeneratedModel<Model extends object, Wire = unknown>(
     profile: definition.profile,
     codecId: definition.codecId,
     additionalProperties: definition.additionalProperties,
+    patternProperties: definition.patternProperties,
     enhanceValidator: definition.enhanceValidator,
   };
   // The same descriptor is attached to the constructor and its prototype.
@@ -275,8 +282,12 @@ export function registerGeneratedModel<Model extends object, Wire = unknown>(
     });
     // The declared names, so a key outside them is program state of an instance (`isStateKey`); a model that
     // allows additional keys has none.
+    const prototypeFields = definition.additionalProperties ? null : frozenFields;
+    if (prototypeFields !== null && definition.patternProperties !== undefined && definition.patternProperties.length > 0) {
+      registerFieldPatterns(prototypeFields, definition.patternProperties);
+    }
     Object.defineProperty(prototype, fieldsKey, {
-      value: definition.additionalProperties ? null : Object.freeze([...registered.fields]),
+      value: prototypeFields,
       configurable: true,
       enumerable: false,
       writable: false,

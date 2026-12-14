@@ -6,7 +6,7 @@ import { isKnownFormat } from '../../validation-formats.js';
 import { isRuntimeFunction } from '../rt.js';
 import { GolemDiagnosticSeverity, isRecord, type GolemDiagnostic } from '../generator-core.js';
 import type { CompileInput, CompileOptions } from './options.js';
-import { ALWAYS, type IrAdditional, type IrCheck, type IrContains, type IrDiscriminator, type IrClass, type IrFunction, type IrInstance, type IrModule, type IrSchema, type IrValidationImport } from './ir.js';
+import { ALWAYS, type IrAdditional, type IrCheck, type IrContains, type IrDiscriminator, type IrClass, type IrFunction, type IrInstance, type IrModule, type IrSchema, type IrValidationCall, type IrValidationImport } from './ir.js';
 import { JSON_TYPES, TYPE_NAMES, isTypeName } from './json-types.js';
 import { applyModelOwners } from './owner.js';
 import { baseInside, pointerSegment, SchemaResolver, type SchemaLocation } from './resolve.js';
@@ -398,11 +398,11 @@ class Lowering {
   }
 
   /**
-   * The indexes of the functions the binding ids name, in order, each once. An id that `input.validations` does not
+   * The validation calls the binding ids name, in order, each once. An id that `input.validations` does not
    * hold is an error. `inside` is the path from the keyword to the list.
    */
-  private bindingCalls(ids: readonly unknown[], location: SchemaLocation, ...inside: readonly string[]): number[] {
-    const calls: number[] = [];
+  private bindingCalls(ids: readonly unknown[], kind: IrValidationCall['kind'], location: SchemaLocation, ...inside: readonly string[]): IrValidationCall[] {
+    const calls: IrValidationCall[] = [];
     const seen = new Set<string>();
     ids.forEach((id, position) => {
       if (typeof id !== 'string' || seen.has(id)) return;
@@ -411,7 +411,7 @@ class Lowering {
       if (entry === undefined) {
         this.report(VALIDATE_UNKNOWN_VALIDATION, GolemDiagnosticSeverity.Error, location, VALIDATION_KEYWORD, `the validation function ${JSON.stringify(id)} is not among the functions to import`, ...inside, String(position));
       } else {
-        calls.push(this.importIndex(entry));
+        calls.push({ importIndex: this.importIndex(entry), kind });
       }
     });
     return calls;
@@ -697,23 +697,41 @@ class Lowering {
     }
   }
 
-  /** `{ schema, bindings }`, or the bindings alone: the functions run once the structural schema has passed, and the schema marks what it evaluates. */
+  /** `{ schema, bindings?, stringGuard? }`, or the bindings alone: the functions run once the structural schema has passed, and the schema marks what it evaluates. */
   private lowerValidation({ node, here, checks, sameValueFunction, malformed }: RecordContext): void {
     if (!Object.hasOwn(node, VALIDATION_KEYWORD)) return;
     const validation = node[VALIDATION_KEYWORD];
-    const ids: unknown = isRecord(validation) ? validation.bindings : validation;
-    if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) {
-      malformed(VALIDATION_KEYWORD, 'expected a list of validation function identifiers, or an object with such a list as "bindings"');
-    } else if (Array.isArray(validation)) {
-      const calls = this.bindingCalls(ids, here);
+    if (Array.isArray(validation)) {
+      if (!validation.every(id => typeof id === 'string')) {
+        malformed(VALIDATION_KEYWORD, 'expected a list of validation function identifiers, or an object with "bindings" and/or "stringGuard"');
+        return;
+      }
+      const calls = this.bindingCalls(validation, 'custom', here);
       if (calls.length > 0) checks.push({ kind: 'validation', calls });
-    } else if (isRecord(validation) && validation.schema !== undefined && typeof validation.schema !== 'boolean' && !isRecord(validation.schema)) {
-      malformed(VALIDATION_KEYWORD, 'expected "schema" to be a boolean or a schema object');
-    } else if (isRecord(validation)) {
-      const calls = this.bindingCalls(ids, here, 'bindings');
-      const fn = validation.schema === undefined || validation.schema === true ? undefined : sameValueFunction(VALIDATION_KEYWORD, validation.schema, 'schema');
-      if (calls.length > 0 || fn !== undefined) checks.push({ kind: 'validation', fn, calls });
+      return;
     }
+    if (!isRecord(validation)) {
+      malformed(VALIDATION_KEYWORD, 'expected a list of validation function identifiers, or an object with "bindings" and/or "stringGuard"');
+      return;
+    }
+    const hasBindings = validation.bindings !== undefined;
+    const hasStringGuard = validation.stringGuard !== undefined;
+    const validBindings = !hasBindings || (Array.isArray(validation.bindings) && validation.bindings.every(id => typeof id === 'string'));
+    const validStringGuard = !hasStringGuard || (typeof validation.stringGuard === 'string' && validation.stringGuard.length > 0);
+    if ((!hasBindings && !hasStringGuard) || !validBindings || !validStringGuard) {
+      malformed(VALIDATION_KEYWORD, 'expected a list of validation function identifiers, or an object with "bindings" and/or "stringGuard"');
+      return;
+    }
+    if (validation.schema !== undefined && typeof validation.schema !== 'boolean' && !isRecord(validation.schema)) {
+      malformed(VALIDATION_KEYWORD, 'expected "schema" to be a boolean or a schema object');
+      return;
+    }
+    const calls: IrValidationCall[] = [
+      ...(Array.isArray(validation.bindings) ? this.bindingCalls(validation.bindings, 'custom', here, 'bindings') : []),
+      ...(typeof validation.stringGuard === 'string' ? this.bindingCalls([validation.stringGuard], 'string_guard', here, 'stringGuard') : []),
+    ];
+    const fn = validation.schema === undefined || validation.schema === true ? undefined : sameValueFunction(VALIDATION_KEYWORD, validation.schema, 'schema');
+    if (calls.length > 0 || fn !== undefined) checks.push({ kind: 'validation', fn, calls });
   }
 
   /** These two read what every check before them evaluated, so they come last. */

@@ -3,7 +3,7 @@ import { LibError, LibErrorKind, type IssuePath } from './errors.js';
 import { activeConversionPath, conversionError } from './conversion-error.js';
 import { type GeneratedModelConstructor, type GeneratedModelResult } from './model.js';
 import { findGeneratedModelDefinition, findGeneratedModelDefinitionForConstructor, isGeneratedModel } from './model-registry.js';
-import { instanceFields, isStateKey, presentValue } from './presence.js';
+import { hasFieldPatterns, instanceFields, isStateKey, presentValue } from './presence.js';
 import { isDateTime } from './rfc3339.js';
 
 /** The tag as JSON text. A tag comes from a request, so any value can arrive: `String` throws for an object whose `toString` is not a function. */
@@ -129,7 +129,11 @@ export function readRootFields(value: unknown, fields: readonly string[], strip:
  * declared fields it holds, so its program state is never sent or judged as an unknown key. A plain object stays as it is and
  * an extra key of it is an error. A getter or accessor of the class supplies its value; a field named like an `Object.prototype` member (`constructor`) or `__proto__` reads and writes as data.
  */
-export function withDeclaredFields(value: unknown, fields: readonly string[]): unknown {
+export function withDeclaredFields(
+  value: unknown,
+  fields: readonly string[],
+  patterns?: readonly RegExp[],
+): unknown {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
   const prototype: unknown = Object.getPrototypeOf(value);
   if (prototype === Object.prototype || prototype === null) return value;
@@ -137,6 +141,13 @@ export function withDeclaredFields(value: unknown, fields: readonly string[]): u
   for (const name of fields) {
     const read = declaredFieldValue(value, name);
     if (read !== undefined) defineModelProperty(declared, name, read);
+  }
+  if (patterns !== undefined && patterns.length > 0) {
+    for (const key of Object.keys(value)) {
+      if (Object.hasOwn(declared, key) || !patterns.some((pattern) => pattern.test(key))) continue;
+      const read = Reflect.get(value, key);
+      if (read !== undefined) defineModelProperty(declared, key, read);
+    }
   }
   return declared;
 }
@@ -396,20 +407,45 @@ function stripKeys(value: object, plan: ObjectStripPlan, depth: number, walk: St
  * property. A getter of the class counts only with `allowGetter`, which makes the codec read it into an own property first.
  */
 function stripInstance(value: object, plan: ObjectStripPlan, depth: number, walk: StripWalk): unknown {
-  const keepsData = !plan.closed && (plan.values !== undefined || plan.patterns.length > 0);
-  const names = keepsData ? Object.keys(value) : Object.keys(plan.fields);
+  const hasDynamicData = (!plan.closed && plan.values !== undefined) || plan.patterns.length > 0;
+  if (!hasDynamicData) {
+    let changed: PropertyDescriptorMap | undefined;
+    for (const name of Object.keys(plan.fields)) {
+      if (!Object.prototype.propertyIsEnumerable.call(value, name)) continue;
+      const member: unknown = Reflect.get(value, name);
+      const next = stripEntry(name, member, plan, depth, walk);
+      if (next === member) continue;
+      // A sealed or frozen instance holds its keys as non-configurable properties, which a copy cannot redefine, so the copy takes the new value in its own descriptor. The map has no prototype, so a key called `__proto__` stays a key.
+      (changed ??= Object.create(null) as PropertyDescriptorMap)[name] = { value: next, enumerable: true, configurable: true, writable: true };
+    }
+    if (changed === undefined) return value;
+    // The copy is read by the encoder only and is never returned to the caller, so it is not frozen again.
+    return Object.create(Object.getPrototypeOf(value), { ...Object.getOwnPropertyDescriptors(value), ...changed }) as object;
+  }
+  const fields = instanceFields(value);
   let changed: PropertyDescriptorMap | undefined;
-  // A name here is a declared field or a key of a model that keeps other keys as data, so `removesKey` is false for it.
-  for (const name of names) {
-    if (!Object.prototype.propertyIsEnumerable.call(value, name)) continue;
+  let removedAny = false;
+  const kept: [string, unknown][] = [];
+  for (const name of Object.keys(value)) {
+    if (fields !== undefined && isStateKey(fields, name)) continue;
+    if (removesKey(name, plan)) {
+      removedAny = true;
+      continue;
+    }
     const member: unknown = Reflect.get(value, name);
     const next = stripEntry(name, member, plan, depth, walk);
+    kept.push([name, next]);
     if (next === member) continue;
-    // A sealed or frozen instance holds its keys as non-configurable properties, which a copy cannot redefine, so the copy takes the new value in its own descriptor. The map has no prototype, so a key called `__proto__` stays a key.
     (changed ??= Object.create(null) as PropertyDescriptorMap)[name] = { value: next, enumerable: true, configurable: true, writable: true };
   }
+  if (removedAny) {
+    const descriptors: PropertyDescriptorMap = Object.create(null) as PropertyDescriptorMap;
+    for (const [name, entryValue] of kept) {
+      descriptors[name] = { value: entryValue, enumerable: true, configurable: true, writable: true };
+    }
+    return Object.create(Object.getPrototypeOf(value), descriptors) as object;
+  }
   if (changed === undefined) return value;
-  // The copy is read by the encoder only and is never returned to the caller, so it is not frozen again.
   return Object.create(Object.getPrototypeOf(value), { ...Object.getOwnPropertyDescriptors(value), ...changed }) as object;
 }
 
@@ -518,7 +554,15 @@ let plainWalkBudget = 0;
 function levelValues(level: object): readonly unknown[] {
   if (Array.isArray(level)) return level;
   const declared = instanceFields(level);
-  return declared === undefined ? Object.values(level) : declared.map((name) => presentValue(level, name));
+  if (declared === undefined) return Object.values(level);
+  const values = declared.map((name) => presentValue(level, name));
+  if (hasFieldPatterns(declared)) {
+    const known = cachedFieldSet(declared);
+    for (const key of Object.keys(level)) {
+      if (!known.has(key) && !isStateKey(declared, key)) values.push(Reflect.get(level, key));
+    }
+  }
+  return values;
 }
 
 /**
@@ -540,6 +584,14 @@ function fitsPlainWalk(level: object, levels: number): boolean {
     for (let index = 0; index < declared.length; index++) {
       const item = presentValue(level, declared[index] as string);
       if (typeof item === 'object' && item !== null && isDepthLevel(item) && !fitsPlainWalk(item, levels - 1)) return false;
+    }
+    if (hasFieldPatterns(declared)) {
+      const known = cachedFieldSet(declared);
+      for (const key in level) {
+        if (!Object.hasOwn(level, key) || known.has(key) || isStateKey(declared, key)) continue;
+        const item: unknown = Reflect.get(level, key);
+        if (typeof item === 'object' && item !== null && isDepthLevel(item) && !fitsPlainWalk(item, levels - 1)) return false;
+      }
     }
     return true;
   }
@@ -891,10 +943,11 @@ function walkConversionInput(
   const keysOf = (node: object): readonly string[] => {
     const definition = findGeneratedModelDefinition(node);
     if (definition) {
-      if (!definition.additionalProperties) return definition.fields;
-      const known = cachedFieldSet(definition.fields);
-      const extras = Object.keys(node).filter((name) => !known.has(name));
-      return extras.length === 0 ? definition.fields : [...definition.fields, ...extras];
+      if (!definition.additionalProperties && !definition.patternProperties?.length) return definition.fields;
+      const fields = instanceFields(node) ?? definition.fields;
+      const known = cachedFieldSet(fields);
+      const extras = Object.keys(node).filter((name) => !known.has(name) && (definition.additionalProperties || !isStateKey(fields, name)));
+      return extras.length === 0 ? fields : [...fields, ...extras];
     }
     const prototype = Object.getPrototypeOf(node);
     if (options.walkCustomPrototypes ? !isOpaqueLeaf(node) : (prototype === Object.prototype || prototype === null)) {

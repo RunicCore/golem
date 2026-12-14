@@ -12,12 +12,14 @@ export interface InputFiles {
   readonly stat: (filename: string) => fs.Stats | undefined;
   readonly list: (directory: string) => fs.Dirent[];
   readonly watch: (folder: string, listener: (event: string, name: string | null) => void) => fs.FSWatcher;
+  readonly realPath?: (folder: string) => string | undefined;
 }
 
 export const realInputFiles: InputFiles = {
   stat: filename => fs.statSync(filename, { throwIfNoEntry: false }),
   list: directory => fs.readdirSync(directory, { withFileTypes: true }),
   watch: (folder, listener) => fs.watch(folder, listener),
+  realPath: folder => realPath(folder),
 };
 
 /** The signature of a path that does not exist. */
@@ -100,21 +102,22 @@ function foldersAbove(root: string, input: string): string[] {
   return found;
 }
 
-/** The directories above each input up to the root, and the outside directories. */
-function watchedDirectories(root: string, inputs: readonly string[], outsideDirectories: ReadonlySet<string>): Set<string> {
-  const directories = new Set<string>(outsideDirectories);
-  for (const input of inputs) {
-    for (const directory of foldersAbove(root, input)) {
-      if (directories.has(directory)) break;
-      directories.add(directory);
-    }
-  }
-  return directories;
-}
-
 function pathKey(filename: string): string {
   const resolved = path.resolve(filename);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/** The directories above each input up to the root, and the outside directories. */
+function watchedDirectories(root: string, inputs: readonly string[], outsideDirectories: ReadonlySet<string>): Set<string> {
+  const directories = new Set<string>([...outsideDirectories].map(pathKey));
+  for (const input of inputs) {
+    for (const directory of foldersAbove(root, input)) {
+      const key = pathKey(directory);
+      if (directories.has(key)) break;
+      directories.add(key);
+    }
+  }
+  return directories;
 }
 
 /**
@@ -149,10 +152,10 @@ export class OwnedOutputIndex {
  * `node_modules`. A path that does not exist counts too, as a file that may be created, unless its folder holds the root: the
  * probes for a `package.json` in every folder above the project would watch a whole monorepo, or the temporary folder.
  */
-export function outsideFolder(root: string, input: string): string | undefined {
+export function outsideFolder(root: string, input: string, files: Pick<InputFiles, 'stat'> = realInputFiles): string | undefined {
   if (isInsideDirectory(root, input) || inNodeModules(input)) return undefined;
   const folder = path.dirname(input);
-  return fs.existsSync(input) || !isInsideDirectory(folder, root) ? folder : undefined;
+  return files.stat(input) !== undefined || !isInsideDirectory(folder, root) ? folder : undefined;
 }
 
 /**
@@ -171,47 +174,55 @@ export class InputScan {
 
   constructor(inputs: Iterable<string>, private readonly scope: ScanScope, private readonly reader: InputFiles) {
     const files: string[] = [];
+    const seenFiles = new Set<string>();
     const linked = new Set<string>();
     const realFolders = new Map<string, string | undefined>();
+    const resolveRealPath = this.reader.realPath ?? realPath;
     const realFolder = (folder: string): string | undefined => {
-      if (!realFolders.has(folder)) realFolders.set(folder, realPath(folder));
-      return realFolders.get(folder);
+      const key = pathKey(folder);
+      if (!realFolders.has(key)) realFolders.set(key, resolveRealPath(folder));
+      return realFolders.get(key);
     };
-    for (const input of new Set(inputs)) {
+    for (const input of inputs) {
+      const key = pathKey(input);
+      if (seenFiles.has(key)) continue;
       if (!inNodeModules(input)) {
+        seenFiles.add(key);
         files.push(input);
         continue;
       }
       const folder = realFolder(path.dirname(input));
       if (folder === undefined || inNodeModules(folder)) continue;
+      seenFiles.add(key);
       files.push(input);
-      linked.add(folder);
+      linked.add(pathKey(folder));
     }
     this.files = files;
-    this.fileSet = new Set(files);
+    this.fileSet = seenFiles;
     this.linkedFolders = linked;
     const outside = new Set<string>();
     for (const file of files) {
-      const folder = outsideFolder(scope.root, file);
-      if (folder !== undefined) outside.add(folder);
+      const folder = outsideFolder(scope.root, file, this.reader);
+      if (folder !== undefined) outside.add(pathKey(folder));
     }
-    this.directories = new Set([...watchedDirectories(scope.root, files, outside), ...scope.descend ?? []]);
+    this.directories = new Set([...watchedDirectories(scope.root, files, outside), ...(scope.descend ?? []).map(pathKey)]);
   }
 
   /** Whether the file is one of the inputs it stats. */
   has(file: string): boolean {
-    return this.fileSet.has(file);
+    return this.fileSet.has(pathKey(file));
   }
 
   snapshot(): InputSnapshot {
     const files = new Map<string, string>();
-    for (const file of this.files) files.set(file, fileSignature(file, this.reader));
+    for (const file of this.files) files.set(pathKey(file), fileSignature(file, this.reader));
     const folders = new Map<string, readonly string[]>();
     const visit = (directory: string): void => {
-      if (folders.has(directory)) return;
+      const key = pathKey(directory);
+      if (folders.has(key)) return;
       const listed = readFolder(directory, this.reader);
       if (listed === undefined) return;
-      folders.set(directory, listed.names);
+      folders.set(key, listed.names);
       if (!this.descends(directory)) return;
       for (const subfolder of listed.directories) visit(subfolder);
     };
@@ -244,8 +255,8 @@ function sameNames(left: readonly string[], right: readonly string[]): boolean {
  */
 export function changedPaths(previous: InputSnapshot, current: InputSnapshot, owns: (filename: string) => boolean = () => false): string[] {
   const changed = new Set<string>();
-  for (const [file, value] of current.files) if (previous.files.get(file) !== value) changed.add(file);
-  for (const file of previous.files.keys()) if (!current.files.has(file)) changed.add(file);
+  for (const [file, value] of current.files) if (previous.files.get(file) !== value) changed.add(pathKey(file));
+  for (const file of previous.files.keys()) if (!current.files.has(file)) changed.add(pathKey(file));
   const folderChanges = (directory: string): void => {
     const before = previous.folders.get(directory) ?? [];
     const after = current.folders.get(directory) ?? [];
@@ -253,7 +264,7 @@ export function changedPaths(previous: InputSnapshot, current: InputSnapshot, ow
     const beforeNames = new Set(before);
     const afterNames = new Set(after);
     for (const name of [...after.filter((candidate) => !beforeNames.has(candidate)), ...before.filter((candidate) => !afterNames.has(candidate))]) {
-      const filename = path.join(directory, name);
+      const filename = pathKey(path.join(directory, name));
       if (!owns(filename)) changed.add(filename);
     }
   };
@@ -276,35 +287,39 @@ export class RunBaseline {
 
   /** Records an input the run reads, and the folders on the way up to the root, unless the scan before the run already holds them. */
   observe(filename: string): void {
-    if (!this.before.files.has(filename) && !this.firstFiles.has(filename)) this.firstFiles.set(filename, fileSignature(filename, this.reader));
+    const key = pathKey(filename);
+    if (!this.before.files.has(key) && !this.firstFiles.has(key)) this.firstFiles.set(key, fileSignature(filename, this.reader));
     for (const directory of foldersAbove(this.root, filename)) {
-      if (this.firstFolders.has(directory)) break;
+      if (this.firstFolders.has(pathKey(directory))) break;
       this.observeFolder(directory);
     }
   }
 
   /** Records the folder of a source outside the root. */
   observeFolder(directory: string): void {
-    if (!this.before.folders.has(directory) && !this.firstFolders.has(directory)) this.recordFolder(directory);
+    const key = pathKey(directory);
+    if (!this.before.folders.has(key) && !this.firstFolders.has(key)) this.recordFolder(directory, key);
   }
 
   /** The snapshot to scan against after the run: `current` is the scan taken when the run ended, and `owned` says which files the run wrote. */
   settle(current: InputSnapshot, owned: (filename: string) => boolean = () => false): InputSnapshot {
     const files = new Map<string, string>();
     for (const [file, value] of current.files) {
-      files.set(file, owned(file) ? value : this.before.files.get(file) ?? this.firstFiles.get(file) ?? MISSING);
+      const key = pathKey(file);
+      files.set(key, owned(file) ? value : this.before.files.get(key) ?? this.firstFiles.get(key) ?? MISSING);
     }
     const folders = new Map<string, readonly string[]>();
     for (const directory of current.folders.keys()) {
-      const names = this.before.folders.get(directory) ?? this.firstFolders.get(directory);
-      if (names !== undefined) folders.set(directory, names);
+      const key = pathKey(directory);
+      const names = this.before.folders.get(key) ?? this.firstFolders.get(key);
+      if (names !== undefined) folders.set(key, names);
     }
     return { files, folders };
   }
 
-  private recordFolder(directory: string): void {
+  private recordFolder(directory: string, key: string): void {
     // A folder that does not exist yet had no names: every name it has later is new.
-    this.firstFolders.set(directory, readFolder(directory, this.reader)?.names ?? []);
+    this.firstFolders.set(key, readFolder(directory, this.reader)?.names ?? []);
   }
 }
 
@@ -327,8 +342,8 @@ export interface InputWatcherOptions {
   readonly onError: (error: Error) => void;
   /** Called once when not one folder can be watched: nothing will wake the loop, so it must end. */
   readonly onUnwatchable: () => void;
-  /** The folder watches; a test passes a fault here. */
-  readonly files?: Pick<InputFiles, 'watch'>;
+  /** File-system overrides; a test passes a fault or counter here. */
+  readonly files?: Partial<InputFiles>;
 }
 
 /**
@@ -338,9 +353,10 @@ export interface InputWatcherOptions {
  * Events carry no meaning of their own: one marks the loop dirty, and a tick works out from the scan what changed. Ticks never overlap.
  */
 export class InputWatcher {
-  /** The watcher of each folder, and whether it is a `node_modules` folder watched only for the install markers. */
+  /** The watcher of each folder (keyed by `pathKey`), and whether it is a `node_modules` folder watched only for the install markers. */
   private readonly folders = new Map<string, { readonly watcher: fs.FSWatcher; readonly markers: boolean }>();
   private readonly reported = new Set<string>();
+  private readonly files: InputFiles;
   private installed = false;
   private dirty = false;
   private running = false;
@@ -351,7 +367,9 @@ export class InputWatcher {
   private reads: { readonly scan: InputScan; readonly also: ReadonlySet<string> } | undefined;
   private timer: NodeJS.Timeout | undefined;
 
-  constructor(private readonly options: InputWatcherOptions) {}
+  constructor(private readonly options: InputWatcherOptions) {
+    this.files = { ...realInputFiles, ...options.files };
+  }
 
   /**
    * Watches exactly `folders` besides the install markers, and returns whether it opened a watcher. A change that happens before a
@@ -359,19 +377,20 @@ export class InputWatcher {
    */
   sync(folders: Iterable<string>): boolean {
     if (this.closed) return false;
-    const wanted = new Map<string, boolean>();
-    for (const folder of folders) wanted.set(folder, false);
+    const wanted = new Map<string, { readonly path: string; readonly markers: boolean }>();
+    for (const folder of folders) wanted.set(pathKey(folder), { path: folder, markers: false });
     for (let directory = this.options.root(); ; directory = path.dirname(directory)) {
-      wanted.set(path.join(directory, NODE_MODULES), true);
+      const modules = path.join(directory, NODE_MODULES);
+      wanted.set(pathKey(modules), { path: modules, markers: true });
       if (path.dirname(directory) === directory) break;
     }
-    for (const folder of [...this.folders.keys()]) if (!wanted.has(folder)) this.drop(folder);
+    for (const key of [...this.folders.keys()]) if (!wanted.has(key)) this.drop(key);
     let opened = false;
-    for (const [folder, markers] of wanted) {
-      if (this.folders.has(folder) || !fs.existsSync(folder)) continue;
-      const watcher = this.open(folder, markers);
+    for (const [key, { path: folder, markers }] of wanted) {
+      if (this.folders.has(key) || !this.folderExists(folder)) continue;
+      const watcher = this.open(folder, key, markers);
       if (watcher === undefined) continue;
-      this.folders.set(folder, { watcher, markers });
+      this.folders.set(key, { watcher, markers });
       opened = true;
     }
     this.checkWatchable();
@@ -381,7 +400,7 @@ export class InputWatcher {
   /** Scans, watching every folder the scan lists first (and the `also` folders), so that nothing changes unseen between the scan and its watchers. */
   snapshotWatching(scan: InputScan, also: Iterable<string> = []): InputSnapshot {
     const extra = [this.options.root(), ...scan.linkedFolders, ...also];
-    this.reads = { scan, also: new Set(extra) };
+    this.reads = { scan, also: new Set(extra.map(pathKey)) };
     let snapshot = scan.snapshot();
     for (let round = 0; round < SETTLE_ROUNDS && this.sync([...extra, ...snapshot.folders.keys()]); round += 1) snapshot = scan.snapshot();
     return snapshot;
@@ -396,21 +415,39 @@ export class InputWatcher {
     this.closed = true;
     clearTimeout(this.timer);
     this.timer = undefined;
-    for (const folder of [...this.folders.keys()]) this.drop(folder);
+    for (const key of [...this.folders.keys()]) this.drop(key);
   }
 
-  private drop(folder: string): void {
-    this.folders.get(folder)?.watcher.close();
-    this.folders.delete(folder);
-  }
-
-  private open(folder: string, markers: boolean): fs.FSWatcher | undefined {
+  private folderExists(folder: string): boolean {
     try {
-      const watcher = (this.options.files ?? realInputFiles).watch(folder, (event, name) => { this.seen(folder, markers, event, name === null ? undefined : String(name)); });
+      return this.files.stat(folder) !== undefined;
+    } catch (error) {
+      if (hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'ENOTDIR')) return false;
+      this.cannotWatch(folder, error);
+      return false;
+    }
+  }
+
+  private isFolderMissing(folder: string): boolean {
+    try {
+      return this.files.stat(folder) === undefined;
+    } catch (error) {
+      return hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'ENOTDIR');
+    }
+  }
+
+  private drop(key: string): void {
+    this.folders.get(key)?.watcher.close();
+    this.folders.delete(key);
+  }
+
+  private open(folder: string, key: string, markers: boolean): fs.FSWatcher | undefined {
+    try {
+      const watcher = this.files.watch(folder, (event, name) => { this.seen(folder, key, markers, event, name === null ? undefined : String(name)); });
       watcher.on('error', (error) => {
-        this.drop(folder);
+        this.drop(key);
         // Windows reports a deleted folder as an error of its watcher: the folder is gone, and the next sync finds out whether it came back.
-        if ((hasErrorCode(error, 'EPERM') || hasErrorCode(error, 'ENOENT')) && !fs.existsSync(folder)) this.request(false);
+        if ((hasErrorCode(error, 'EPERM') || hasErrorCode(error, 'ENOENT')) && this.isFolderMissing(folder)) this.request(false);
         else {
           this.cannotWatch(folder, error);
           this.checkWatchable();
@@ -444,7 +481,7 @@ export class InputWatcher {
   }
 
   /** An event in a watched folder. A hidden file or an editor's temporary file is no input, and the markers are the only names that count in a `node_modules` folder. */
-  private seen(folder: string, markers: boolean, event: string, name: string | undefined): void {
+  private seen(folder: string, key: string, markers: boolean, event: string, name: string | undefined): void {
     if (markers) {
       // A platform that reports no name for a change cannot say which file an install wrote, so it counts as the marker.
       if (name === undefined || INSTALL_MARKERS.has(name)) this.request(true);
@@ -457,9 +494,10 @@ export class InputWatcher {
     // A folder deleted and created again is a new folder, and the watcher of the old one no longer sees it: the next sync opens another.
     // The folder says so itself, by its own name, and so does the folder above it.
     const child = path.join(folder, name);
-    const gone = event === 'rename' ? [child, ...name === path.basename(folder) ? [folder] : []].filter((candidate) => this.folders.has(candidate)) : [];
+    const childKey = pathKey(child);
+    const gone = event === 'rename' ? [childKey, ...name === path.basename(folder) ? [key] : []].filter((candidate) => this.folders.has(candidate)) : [];
     for (const candidate of gone) this.drop(candidate);
-    if (gone.length > 0 || !isIgnoredName(name) || this.reads?.scan.has(child) || this.reads?.also.has(child)) this.request(false);
+    if (gone.length > 0 || !isIgnoredName(name) || this.reads?.scan.has(child) || this.reads?.also.has(childKey)) this.request(false);
   }
 
   /** Asks for a tick after the debounce, or after the tick that runs. */

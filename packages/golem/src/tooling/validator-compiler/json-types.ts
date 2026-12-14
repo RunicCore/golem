@@ -36,3 +36,8 @@ export const JSON_TYPE_NAMES: readonly IrTypeName[] = TYPE_NAMES.filter(name => 
 export function dispatchTest(name: IrTypeName, value: Code): Code {
   return name === 'number' ? code`typeof ${value} === 'number'` : JSON_TYPES[name].code(value);
 }
+
+/** True when `dispatchTest(name, v)` already implies `JSON_TYPES[name].code(v)` without further checks. */
+export function dispatchImpliesType(name: IrTypeName): boolean {
+  return name !== 'number' && name !== 'integer';
+}

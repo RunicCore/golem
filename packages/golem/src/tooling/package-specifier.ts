@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { canonicalPath, displayPath, isInsideDirectory, isRecord, recordOrUndefined } from './generator-core.js';
-import { isRelativeSpecifier } from './path-identity.js';
+import { canonicalFilename, isRelativeSpecifier, runtimeExtensionOf } from './path-identity.js';
+import { matchStarPattern } from './star-pattern.js';
 
 type PackageSpecifierResult =
   | { readonly kind: 'same-package' }
@@ -11,7 +12,7 @@ type PackageSpecifierResult =
 export interface PackageManifest { readonly root: string; readonly name: string; readonly exports?: unknown }
 
 /** Parsed package.json files, re-read when the file changes (watch mode keeps this process alive). */
-const manifests = new Map<string, { readonly mtimeMs: number; readonly name?: string; readonly exports?: unknown }>();
+const manifests = new Map<string, { readonly ino: number; readonly ctimeMs: number; readonly mtimeMs: number; readonly size: number; readonly name?: string; readonly exports?: unknown }>();
 
 /** A package.json that cannot be read or is no JSON object. The message names the file; the cause is the read or parse error. */
 export class ManifestError extends Error {}
@@ -27,13 +28,41 @@ function parseManifest(filename: string): Record<string, unknown> {
 }
 
 export function readManifest(filename: string): { readonly name?: string; readonly exports?: unknown } | undefined {
-  let mtimeMs: number;
-  try { mtimeMs = fs.statSync(filename).mtimeMs; } catch { return undefined; }
-  const cached = manifests.get(filename);
-  if (cached?.mtimeMs === mtimeMs) return cached;
+  let stat: fs.Stats | undefined;
+  try {
+    stat = fs.statSync(filename, { throwIfNoEntry: false });
+  } catch (error) {
+    const code = isRecord(error) && typeof error.code === 'string' ? error.code : undefined;
+    if (code === 'ELOOP' || code === 'ENOTDIR') {
+      manifests.delete(canonicalFilename(filename));
+      return undefined;
+    }
+    throw error;
+  }
+  if (stat === undefined) {
+    manifests.delete(canonicalFilename(filename));
+    try {
+      manifests.delete(canonicalPath(filename));
+    } catch {
+      // Ignore symlink-loop / non-directory errors when evicting a missing manifest.
+    }
+    return undefined;
+  }
+  const key = canonicalPath(filename);
+  const cached = manifests.get(key);
+  if (cached !== undefined && cached.ino === stat.ino && cached.ctimeMs === stat.ctimeMs && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached;
+  }
   const json = parseManifest(filename);
-  const manifest = { mtimeMs, name: typeof json.name === 'string' ? json.name : undefined, exports: json.exports };
-  manifests.set(filename, manifest);
+  const manifest = {
+    ino: stat.ino,
+    ctimeMs: stat.ctimeMs,
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    name: typeof json.name === 'string' ? json.name : undefined,
+    exports: json.exports,
+  };
+  manifests.set(key, manifest);
   return manifest;
 }
 
@@ -131,11 +160,11 @@ function resolveSubpath(map: Readonly<Record<string, unknown>>, subpath: string)
   for (const key of Object.keys(map)) {
     const star = key.indexOf('*');
     if (star === -1 || star !== key.lastIndexOf('*')) continue;
+    const capture = matchStarPattern(key, subpath);
+    if (capture === undefined) continue;
     const base = key.slice(0, star);
-    const trailer = key.slice(star + 1);
-    if (subpath.length < key.length || !subpath.startsWith(base) || !subpath.endsWith(trailer)) continue;
     if (best && (best.base.length > base.length || (best.base.length === base.length && best.key.length >= key.length))) continue;
-    best = { key, base, capture: subpath.slice(base.length, subpath.length - trailer.length) };
+    best = { key, base, capture };
   }
   return best ? resolveTarget(map[best.key], best.capture, IMPORT_CONDITIONS) : undefined;
 }
@@ -158,10 +187,23 @@ function targetStrings(entry: unknown): string[] {
 
 /** The file an exports target names for `file`: itself, or the runtime file beside its declaration or source. */
 function exportCandidates(relativeFile: string): readonly string[] {
-  const runtime = relativeFile
-    .replace(/\.d\.(m|c)?ts$/, (_match, kind: string | undefined) => `.${kind ?? ''}js`)
-    .replace(/\.(m|c)?ts$/, (_match, kind: string | undefined) => `.${kind ?? ''}js`);
+  const runtimeExt = runtimeExtensionOf(relativeFile);
+  if (runtimeExt === undefined) return [relativeFile];
+  const match = /(?:\.d)?\.[cm]?ts$/.exec(relativeFile);
+  if (!match) return [relativeFile];
+  const runtime = `${relativeFile.slice(0, match.index)}${runtimeExt}`;
   return runtime === relativeFile ? [relativeFile] : [relativeFile, runtime];
+}
+
+function matchRepeatedStarTarget(pattern: string, candidate: string): string | undefined {
+  const parts = pattern.split('*');
+  const stars = parts.length - 1;
+  if (stars === 0) return candidate === pattern ? '' : undefined;
+  const remaining = candidate.length - (pattern.length - stars);
+  if (remaining < 0 || remaining % stars !== 0) return undefined;
+  const captureLen = remaining / stars;
+  const capture = candidate.slice(parts[0].length, parts[0].length + captureLen);
+  return parts.join(capture) === candidate ? capture : undefined;
 }
 
 /**
@@ -181,11 +223,8 @@ function subpathFor(exportsField: unknown, relativeFile: string): string | undef
         if (!normalized.includes('*')) {
           if (normalized === candidate && !key.includes('*')) subpath = key;
         } else if (key.indexOf('*') !== -1 && key.indexOf('*') === key.lastIndexOf('*')) {
-          const prefix = normalized.slice(0, normalized.indexOf('*'));
-          const suffix = normalized.slice(normalized.lastIndexOf('*') + 1);
-          if (candidate.startsWith(prefix) && candidate.endsWith(suffix) && candidate.length >= prefix.length + suffix.length) {
-            subpath = key.replace('*', candidate.slice(prefix.length, candidate.length - suffix.length));
-          }
+          const capture = matchRepeatedStarTarget(normalized, candidate);
+          if (capture !== undefined) subpath = key.replace('*', capture);
         }
         if (subpath === undefined) continue;
         const resolved = resolveSubpath(map, subpath);
@@ -215,7 +254,10 @@ function installedAt(consumerRoot: string, name: string, packageRoot: string): b
 export function packageSpecifier(file: string, fromFile: string, consumerRoot: string): PackageSpecifierResult {
   const owner = nearestManifest(file);
   const consumer = nearestManifest(fromFile);
-  if (!owner || owner.root === consumer?.root || isInsideDirectory(canonicalPath(owner.root), canonicalPath(consumerRoot))) return { kind: 'same-package' };
+  const canonicalOwnerRoot = owner === undefined ? undefined : canonicalPath(owner.root);
+  if (!owner || canonicalOwnerRoot === undefined || (consumer !== undefined && canonicalOwnerRoot === canonicalPath(consumer.root)) || isInsideDirectory(canonicalOwnerRoot, canonicalPath(consumerRoot))) {
+    return { kind: 'same-package' };
+  }
   const relativeFile = path.relative(owner.root, file).replace(/\\/g, '/');
   if (owner.exports === undefined || owner.exports === null) {
     // Without an `exports` field Node serves every file by its path, so the runtime file's path is the subpath. That

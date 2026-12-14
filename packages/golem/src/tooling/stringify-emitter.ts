@@ -588,7 +588,8 @@ function emitObjectInline(
   const value = expression;
   const required = new Set(descriptor.required);
   const properties = Object.entries(descriptor.properties);
-  const hasExtras = extraKeyValues(descriptor) !== undefined;
+  const patterns = patternSchemas(descriptor);
+  const hasExtras = extraKeyValues(descriptor) !== undefined || patterns.length > 0;
   // An object with no declared field writes `{}`, unless it declares its other names as data.
   if (properties.length === 0 && !hasExtras) return code`'{}'`;
   if (isPlainDataMap(descriptor)) {
@@ -663,7 +664,9 @@ function onCastValue(build: (cast: Code) => Code, value: Code = code`value`): Co
 
 /** The schema of the values of a map with no declared field, or undefined for any other object. */
 function fieldlessMapValues(descriptor: Extract<ModelTypeDescriptor, { kind: 'object' }>): ModelTypeDescriptor | undefined {
-  return Object.keys(descriptor.properties).length === 0 && typeof descriptor.additionalProperties === 'object'
+  return Object.keys(descriptor.properties).length === 0
+    && patternSchemas(descriptor).length === 0
+    && typeof descriptor.additionalProperties === 'object'
     ? descriptor.additionalProperties
     : undefined;
 }
@@ -762,16 +765,18 @@ function emitObjectStringify(
   const required = new Set(ctx.lenientRoot ? [] : descriptor.required);
   const properties = Object.entries(descriptor.properties);
   const additional = extraKeyValues(descriptor);
+  const patterns = patternSchemas(descriptor);
+  const hasDynamic = additional !== undefined || patterns.length > 0;
   const name = identifier(fn);
-  if (properties.length === 0 && !additional) {
+  if (properties.length === 0 && !hasDynamic) {
     return stringifyFunction(stringifyHeader(name, code`Record<string, unknown>`, ctx), [code`  return '{}';`], guard, valueSlot);
   }
   const header = stringifyHeader(name, code`Record<string, unknown>`, ctx);
-  if (!additional && properties.every(([property]) => required.has(property))) {
+  if (!hasDynamic && properties.every(([property]) => required.has(property))) {
     const concatenated = emitRequiredObjectConcat(properties, value, ctx);
     return stringifyFunction(header, [...inlineLocalLines(ctx), code`  return '{' + ${concatenated};`], guard, valueSlot);
   }
-  if (ctx.lenientRoot && !additional && properties.some(([property]) => descriptor.required.includes(property))) return emitLenientObjectStringify(fn, descriptor, ctx, guard, valueSlot);
+  if (ctx.lenientRoot && !hasDynamic && properties.some(([property]) => descriptor.required.includes(property))) return emitLenientObjectStringify(fn, descriptor, ctx, guard, valueSlot);
   const lines: Code[] = [
     // The native writer calls a `toJSON` of the value, which the per-entry writer below never does: a value that has one takes that writer.
     ...(isPlainDataMap(descriptor) ? [
@@ -815,19 +820,39 @@ function emitObjectStringify(
       );
     }
   }
-  if (additional) {
-    // A schema for the other names: they are written after the listed names, each by that schema. Without one, a declared
-    // `additionalProperties: true` makes them data of unknown type.
+  if (additional || patterns.length > 0) {
+    // Pattern-matched keys and any declared additional properties are written after the listed names.
     lines.push(
       code`  for (const key of Object.keys(${value})) {`,
       ...(properties.length === 0 ? [] : [code`    if (${keyIsListed(identifier('key'), properties.map(([property]) => property))}) continue;`]),
-      code`    const ${EXTRA_VALUE} = ${value}[key];`,
-      code`    if (${EXTRA_VALUE} === undefined) continue;`,
-      code`    if (sep) out += ",";`,
-      code`    out += ${rt.serde.stringifyJsonString}(key) + ":" + ${emitValue(additional, EXTRA_VALUE, ctx)};`,
-      code`    sep = true;`,
-      code`  }`,
+      ...(additional ? [
+        code`    const ${EXTRA_VALUE} = ${value}[key];`,
+        code`    if (${EXTRA_VALUE} === undefined) continue;`,
+      ] : []),
     );
+    for (const { pattern, schema } of patterns) {
+      const written = schema ? emitValue(schema, EXTRA_VALUE, ctx) : code`${rt.serde.stringifyJsonScalar}(${EXTRA_VALUE} as never)`;
+      lines.push(
+        code`    if (${patternConstant(ctx, pattern)}.test(key)) {`,
+        ...(additional ? [] : [
+          code`      const ${EXTRA_VALUE} = ${value}[key];`,
+          code`      if (${EXTRA_VALUE} === undefined) continue;`,
+        ]),
+        code`      if (sep) out += ",";`,
+        code`      out += ${rt.serde.stringifyJsonString}(key) + ":" + ${written};`,
+        code`      sep = true;`,
+        code`      continue;`,
+        code`    }`,
+      );
+    }
+    if (additional) {
+      lines.push(
+        code`    if (sep) out += ",";`,
+        code`    out += ${rt.serde.stringifyJsonString}(key) + ":" + ${emitValue(additional, EXTRA_VALUE, ctx)};`,
+        code`    sep = true;`,
+      );
+    }
+    lines.push(code`  }`);
   }
   lines.push(code`  return out + '}';`);
   return stringifyFunction(header, [...inlineLocalLines(ctx), ...lines], guard, valueSlot);
@@ -858,6 +883,7 @@ export function emitStringifyFunction(
     trustedOptions: extra.trustedOptions,
     withoutOptions: extra.withoutOptions,
     modelBases: extra.modelBases,
+    patternConstants: extra.patternConstants,
     wireInlining: extra.wireIdentity ? new Set([node.id]) : undefined,
     inlineLocals: new Set(),
     guardInline: !extra.wireIdentity && node.descriptor.kind === 'union' && reachesNode(node.descriptor, node.id, { graph }),
@@ -970,6 +996,7 @@ function emitClosedIdentityObject(
   expression: Code,
   ctx: EmitCtx,
 ): Code | undefined {
+  if (patternSchemas(descriptor).length > 0) return undefined;
   const required = new Set(descriptor.required);
   const names = Object.keys(descriptor.properties);
   if (names.length === 0) return undefined;
@@ -1331,7 +1358,7 @@ function emitTaggedVariantUnion(
         const node = ctx.graph.nodeFor(variant);
         const constant = direction === 'encode-json' && node !== undefined && ctx.strictCoreIds?.has(node.id) === true && !ctx.lenientRoot
           && object.required.includes(dispatch.property) && object.properties[dispatch.property]?.kind === 'literal'
-          && extraKeyValues(object) === undefined;
+          && extraKeyValues(object) === undefined && patternSchemas(object).length === 0;
         return constant ? 'always' : object.properties[dispatch.property] !== undefined;
       })(),
     })),
@@ -1996,18 +2023,40 @@ function emitEncodedRecordStatements(
   // A schema for the other names: they are kept and encoded by it. Without one, a declared `additionalProperties: true`
   // keeps them as they are. Any other object writes its listed names only.
   const additional = extraKeyValues(descriptor);
-  if (additional) {
+  const patterns = patternSchemas(descriptor);
+  if (additional || patterns.length > 0) {
     const extra = inputSlot('extra', 'name');
     const sourceRecord = bare ? expression : asRecordCode(expression);
     const extraKey = localCode('key');
     lines.push(
       code`${indentation(indent)}for (const ${extraKey} of Object.keys(${sourceRecord})) {`,
       ...(fields.length === 0 ? [] : [code`${indentation(indent + 2)}if (${keyIsListed(extraKey, fields.map(([name]) => name))}) continue;`]),
-      code`${indentation(indent + 2)}const ${EXTRA_VALUE} = ${sourceRecord}[${extraKey}];`,
-      code`${indentation(indent + 2)}if (${EXTRA_VALUE} === undefined) continue;`,
-      code`${indentation(indent + 2)}${rt.conversion.defineModelProperty}(${out}, ${extraKey}, ${bindInput(emitEncodeValue(additional, inputOf(extra), ctx), extra, EXTRA_VALUE)});`,
-      code`${indentation(indent)}}`,
+      ...(additional ? [
+        code`${indentation(indent + 2)}const ${EXTRA_VALUE} = ${sourceRecord}[${extraKey}];`,
+        code`${indentation(indent + 2)}if (${EXTRA_VALUE} === undefined) continue;`,
+      ] : []),
     );
+    for (const { pattern, schema } of patterns) {
+      const encoded = schema
+        ? bindInput(emitEncodeValue(schema, inputOf(extra), ctx), extra, EXTRA_VALUE)
+        : code`${rt.serde.withoutInstanceState}(${EXTRA_VALUE})`;
+      lines.push(
+        code`${indentation(indent + 2)}if (${patternConstant(ctx, pattern)}.test(${extraKey})) {`,
+        ...(additional ? [] : [
+          code`${indentation(indent + 4)}const ${EXTRA_VALUE} = ${sourceRecord}[${extraKey}];`,
+          code`${indentation(indent + 4)}if (${EXTRA_VALUE} === undefined) continue;`,
+        ]),
+        code`${indentation(indent + 4)}${rt.conversion.defineModelProperty}(${out}, ${extraKey}, ${encoded});`,
+        code`${indentation(indent + 4)}continue;`,
+        code`${indentation(indent + 2)}}`,
+      );
+    }
+    if (additional) {
+      lines.push(
+        code`${indentation(indent + 2)}${rt.conversion.defineModelProperty}(${out}, ${extraKey}, ${bindInput(emitEncodeValue(additional, inputOf(extra), ctx), extra, EXTRA_VALUE)});`,
+      );
+    }
+    lines.push(code`${indentation(indent)}}`);
   }
   return lines;
 }
@@ -2021,8 +2070,9 @@ function emitEncodedRecord(
   const fields = Object.entries(descriptor.properties);
   const required = new Set(descriptor.required);
   const additional = extraKeyValues(descriptor);
+  const patterns = patternSchemas(descriptor);
   const hasOptional = fields.some(([name, property]) => !required.has(name) || admitsUndefined(property));
-  if (hasOptional || additional !== undefined) {
+  if (hasOptional || additional !== undefined || patterns.length > 0) {
     const out = localCode('wire');
     const innerCtx: EmitCtx = { ...ctx, inlineLocals: undefined };
     if (isRecordExpression(value) && readShape(value) === 'name') {
@@ -2598,7 +2648,13 @@ function emitToWireSection(runtime: NodeRuntime): Code {
     code`${exported}function ${names.toWire}(value: ${fieldsOrUnknown}, options?: ${ENCODE_OPTIONS}): ${wireOrUnknown} {`,
     ...stripModelLines(runtime, fieldsOrUnknown),
     ...(ctx.projectsInstanceState && objectDescriptor?.additionalProperties === false
-      ? [code`  value = ${rt.conversion.withDeclaredFields}(value, ${literal(Object.keys(objectDescriptor.properties))}) as ${fieldsOrUnknown};`]
+      ? (() => {
+        const patterns = patternSchemas(objectDescriptor);
+        const patternArg = patterns.length > 0
+          ? code`, [${join(patterns.map(({ pattern }) => patternConstant(ctx, pattern)), code`, `)}]`
+          : code``;
+        return [code`  value = ${rt.conversion.withDeclaredFields}(value, ${literal(Object.keys(objectDescriptor.properties))}${patternArg}) as ${fieldsOrUnknown};`];
+      })()
       : []),
     emitSerdeValidates(runtime.levels),
     ...(validationEnabled ? [

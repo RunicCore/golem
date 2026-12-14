@@ -226,6 +226,9 @@ export interface GeneratorHostContext {
  */
 export type GolemGeneratorEntry<Options = unknown> = GolemProvider<Options & GeneratorHostContext>;
 
+/** Planes where a project-level `model.stringGuard` runs: `'ingress'` (default: wire and post-decode model-only) or `'both'` (also model and object-wire wire-only). */
+export type StringGuardApplyOn = 'ingress' | 'both';
+
 /**
  * The value of the `ModelBoundary` contract: the inputs of the app's model boundary, which core's rewrite and the jobs that read models
  * need. The one job that provides the contract owns this value.
@@ -239,6 +242,8 @@ export interface ModelBoundaryValue {
   readonly output: string;
   /** The file-name endings of a model file. */
   readonly suffixes: readonly string[];
+  /** Relative `model.stringGuard` module specifier (relative to `directory`) when configured as a relative file path, so `golem build` verifies it belongs to emitted project sources. */
+  readonly stringGuardSpecifier?: string;
 }
 
 /**

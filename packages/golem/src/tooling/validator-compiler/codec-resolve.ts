@@ -1,9 +1,10 @@
 import { unescapeJsonPointerToken } from '../../json-pointer.js';
+import type { ModelTypeDescriptor } from '../../model-registry.js';
 import { GENERATED_MODEL_SCHEMA_REF_PREFIX, MODEL_INSTANCE_KEYWORD } from '../../schema-keywords.js';
 import { canonicalSchemaKey } from '../canonical-schema-key.js';
 import { compareText, isRecord, type GolemProfile } from '../generator-core.js';
 import { codecShortName, type SchemaGraph, type SchemaNode } from '../schema-graph.js';
-import type { JsonSchema } from '../schema.js';
+import { schemaForDescriptor, type JsonSchema } from '../schema.js';
 
 export interface GraphNodeEntry {
   readonly graph: SchemaGraph;
@@ -330,4 +331,124 @@ export function rewriteSchemaReferences(
     }
   };
   return visit(value, true);
+}
+
+type SynthesizedGuardPlane = '#model-guarded' | '#model-unguarded' | '#wire-unguarded';
+
+interface SynthesizedSchemaEntry {
+  readonly schema: JsonSchema;
+  readonly graph: SchemaGraph;
+  readonly node: SchemaNode;
+  readonly plane: SynthesizedGuardPlane;
+}
+
+const SYNTHESIZED_GUARD_PLANES: readonly SynthesizedGuardPlane[] = [
+  '#model-guarded',
+  '#model-unguarded',
+  '#wire-unguarded',
+];
+
+function parseSynthesizedGuardRef(ref: string): { readonly name: string; readonly plane: SynthesizedGuardPlane } | undefined {
+  if (!ref.startsWith(GENERATED_MODEL_SCHEMA_REF_PREFIX)) return undefined;
+  const body = ref.slice(GENERATED_MODEL_SCHEMA_REF_PREFIX.length);
+  for (const plane of SYNTHESIZED_GUARD_PLANES) {
+    if (body.endsWith(plane)) {
+      return { name: body.slice(0, -plane.length), plane };
+    }
+  }
+  return undefined;
+}
+
+function collectSynthesizedGuardRefs(
+  value: unknown,
+  out: Array<{ readonly name: string; readonly plane: SynthesizedGuardPlane }>,
+  seen: Set<object> = new Set(),
+): void {
+  if (typeof value !== 'object' || value === null || seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) collectSynthesizedGuardRefs(item, out, seen);
+    return;
+  }
+  if (!isRecord(value)) return;
+  if (typeof value.$ref === 'string') {
+    const parsed = parseSynthesizedGuardRef(value.$ref);
+    if (parsed !== undefined) out.push(parsed);
+  }
+  for (const child of Object.values(value)) collectSynthesizedGuardRefs(child, out, seen);
+}
+
+/**
+ * Transitively synthesize `#model-guarded`, `#model-unguarded`, and `#wire-unguarded` schemas
+ * for every compiled graph node referenced with one of those suffixes across `initialSchemas`.
+ */
+export function synthesizeGuardedModelSchemas(
+  initialSchemas: Iterable<{ readonly schema: unknown; readonly graph?: SchemaGraph }>,
+  index: CodecAliasIndex,
+  graphs: readonly SchemaGraph[],
+): ReadonlyMap<string, SynthesizedSchemaEntry> {
+  const synthesized = new Map<string, SynthesizedSchemaEntry>();
+  const allDefinitions: Record<string, ModelTypeDescriptor> = Object.create(null) as Record<string, ModelTypeDescriptor>;
+  for (const [codecId, entry] of index.compiledNodes) {
+    allDefinitions[codecId] = entry.node.descriptor;
+  }
+  for (const graph of graphs) {
+    for (const node of graph.nodes.values()) {
+      if (Object.hasOwn(allDefinitions, node.codecId)) continue;
+      allDefinitions[node.codecId] = node.siblingCodec
+        ? { kind: 'generated-model', id: node.codecId }
+        : node.descriptor;
+    }
+  }
+  const guardGraph = graphs.find(graph => graph.stringGuardId !== undefined);
+  const defaultStringGuardId = guardGraph?.stringGuardId;
+  const defaultStringGuardApplyOn = guardGraph?.stringGuardApplyOn;
+
+  const queue: Array<{ readonly schema: unknown; readonly graph?: SchemaGraph }> = [...initialSchemas];
+  for (let i = 0; i < queue.length; i += 1) {
+    const item = queue[i];
+    const refs: Array<{ readonly name: string; readonly plane: SynthesizedGuardPlane }> = [];
+    collectSynthesizedGuardRefs(item.schema, refs);
+    for (const { name, plane } of refs) {
+      const targetCodecId = resolveCodecId(name, {
+        hasExact: id => index.compiledNodes.has(id),
+        preferredAliases: item.graph === undefined ? undefined : index.localAliases.get(item.graph),
+        globalAliases: index.globalAliases,
+        place: 'generated model schema reference',
+      });
+      if (targetCodecId === undefined) continue;
+      const targetEntry = index.compiledNodes.get(targetCodecId);
+      if (targetEntry === undefined) continue;
+      const synthesizedId = `${targetCodecId}${plane}`;
+      if (synthesized.has(synthesizedId)) continue;
+      const stringGuardId = targetEntry.graph.stringGuardId ?? defaultStringGuardId;
+      const stringGuardApplyOn = targetEntry.graph.stringGuardApplyOn ?? defaultStringGuardApplyOn;
+      const representation = plane === '#wire-unguarded' ? 'wire' : 'model';
+      const guardMode = plane === '#model-guarded' ? 'all' : 'off';
+      const schema = schemaForDescriptor(targetEntry.node.descriptor, {
+        definitions: allDefinitions,
+        resolveReference: (refName) => {
+          if (Object.hasOwn(allDefinitions, refName)) return allDefinitions[refName];
+          const resolvedId = resolveCodecId(refName, {
+            hasExact: id => index.compiledNodes.has(id),
+            preferredAliases: index.localAliases.get(targetEntry.graph),
+            globalAliases: index.globalAliases,
+            place: 'schema reference',
+          });
+          return resolvedId === undefined ? undefined : allDefinitions[resolvedId];
+        },
+        executableBindings: targetEntry.node.validation !== false,
+        opaqueReferenceIds: index.opaqueReferenceIds,
+        ...(targetEntry.node.validation === false || stringGuardId === undefined
+          ? {}
+          : { stringGuardId, ...(stringGuardApplyOn === undefined ? {} : { stringGuardApplyOn }) }),
+        representation,
+        guardMode,
+        referencePrefix: GENERATED_MODEL_SCHEMA_REF_PREFIX,
+      });
+      synthesized.set(synthesizedId, { schema, graph: targetEntry.graph, node: targetEntry.node, plane });
+      queue.push({ schema, graph: targetEntry.graph });
+    }
+  }
+  return synthesized;
 }
