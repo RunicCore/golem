@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { canonicalPath, displayPath, isInsideDirectory, isRecord, recordOrUndefined } from './generator-core.js';
-import { canonicalFilename, isRelativeSpecifier, runtimeExtensionOf } from './path-identity.js';
+import { canonicalFilename, isDeclarationFilename, isRelativeSpecifier, runtimeExtensionOf } from './path-identity.js';
 import { matchStarPattern } from './star-pattern.js';
 
 type PackageSpecifierResult =
@@ -123,6 +123,9 @@ export function owningPackageName(file: string): string | undefined {
 /** Conditions a generated TypeScript file matches under Node's ESM rules, besides `default`. */
 const IMPORT_CONDITIONS: ReadonlySet<string> = new Set(['types', 'import', 'node', 'default']);
 
+/** Conditions used when a workspace compiles another package directly from its `.ts` source. */
+const SOURCE_IMPORT_CONDITIONS: ReadonlySet<string> = new Set(['source', 'types', 'import', 'node', 'default']);
+
 /**
  * The file one exports target names for a subpath, after Node's target rules: the first matching condition (in
  * object order) decides, the first resolvable array item wins, and `null` excludes. `undefined` means no target
@@ -154,8 +157,12 @@ function resolveTarget(target: unknown, capture: string | undefined, conditions:
 }
 
 /** Node's PACKAGE_EXPORTS_RESOLVE for one subpath: an exact key, else the pattern key with the longest prefix. */
-function resolveSubpath(map: Readonly<Record<string, unknown>>, subpath: string): string | null | undefined {
-  if (Object.hasOwn(map, subpath) && !subpath.includes('*')) return resolveTarget(map[subpath], undefined, IMPORT_CONDITIONS);
+function resolveSubpath(
+  map: Readonly<Record<string, unknown>>,
+  subpath: string,
+  conditions: ReadonlySet<string> = IMPORT_CONDITIONS,
+): string | null | undefined {
+  if (Object.hasOwn(map, subpath) && !subpath.includes('*')) return resolveTarget(map[subpath], undefined, conditions);
   let best: { readonly key: string; readonly base: string; readonly capture: string } | undefined;
   for (const key of Object.keys(map)) {
     const star = key.indexOf('*');
@@ -166,7 +173,7 @@ function resolveSubpath(map: Readonly<Record<string, unknown>>, subpath: string)
     if (best && (best.base.length > base.length || (best.base.length === base.length && best.key.length >= key.length))) continue;
     best = { key, base, capture };
   }
-  return best ? resolveTarget(map[best.key], best.capture, IMPORT_CONDITIONS) : undefined;
+  return best ? resolveTarget(map[best.key], best.capture, conditions) : undefined;
 }
 
 /** The exports field as a map of subpath keys: a string, an array or a condition object with no `.` key is the entry of `.`. */
@@ -227,8 +234,12 @@ function subpathFor(exportsField: unknown, relativeFile: string): string | undef
           if (capture !== undefined) subpath = key.replace('*', capture);
         }
         if (subpath === undefined) continue;
-        const resolved = resolveSubpath(map, subpath);
+        const resolved = resolveSubpath(map, subpath, IMPORT_CONDITIONS);
         if (resolved && candidates.includes(resolved.slice(2))) return subpath;
+        if (resolved !== null && /\.[cm]?ts$/.test(relativeFile) && !isDeclarationFilename(relativeFile)) {
+          const sourceResolved = resolveSubpath(map, subpath, SOURCE_IMPORT_CONDITIONS);
+          if (sourceResolved && candidates.includes(sourceResolved.slice(2))) return subpath;
+        }
       }
     }
   }

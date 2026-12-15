@@ -325,6 +325,55 @@ test('packageSpecifier canonicalizes symlinked package roots, rejects multi-star
   assert.equal(readManifest(manifestFile), undefined);
 });
 
+test('packageSpecifier resolves exports source condition for workspace .ts files while preserving types and null exclusions', t => {
+  // protects: T-1140 dual source/types exports resolve cleanly for both workspace .ts and published dist/*.d.ts while keeping null exclusions blocked
+  const tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'golem-source-cond-')));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const pkgDir = path.join(tempDir, 'core');
+  const consumerDir = path.join(tempDir, 'app');
+  fs.mkdirSync(path.join(pkgDir, 'lib'), { recursive: true });
+  fs.mkdirSync(path.join(pkgDir, 'dist/lib'), { recursive: true });
+  fs.mkdirSync(consumerDir, { recursive: true });
+  fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({
+    name: '@acme/core',
+    exports: {
+      './lib/text': {
+        source: './lib/text.ts',
+        types: './dist/lib/text.d.ts',
+        default: './dist/lib/text.js',
+      },
+      './lib/internal-*': null,
+      './lib/*': {
+        source: './lib/*.ts',
+        types: './dist/lib/*.d.ts',
+        default: './dist/lib/*.js',
+      },
+    },
+  }));
+  const srcText = path.join(pkgDir, 'lib/text.ts');
+  const dtsText = path.join(pkgDir, 'dist/lib/text.d.ts');
+  const srcInternal = path.join(pkgDir, 'lib/internal-scan.ts');
+  fs.writeFileSync(srcText, 'export function assertPlainText(): void {}\n');
+  fs.writeFileSync(dtsText, 'export declare function assertPlainText(): void;\n');
+  fs.writeFileSync(srcInternal, 'export function scan(): void {}\n');
+  fs.writeFileSync(path.join(consumerDir, 'package.json'), JSON.stringify({ name: 'app' }));
+  const consumerFile = path.join(consumerDir, 'index.ts');
+  fs.writeFileSync(consumerFile, 'export {};\n');
+
+  assert.deepEqual(
+    packageSpecifier(srcText, consumerFile, consumerDir),
+    { kind: 'package', specifier: '@acme/core/lib/text' },
+  );
+  assert.deepEqual(
+    packageSpecifier(dtsText, consumerFile, consumerDir),
+    { kind: 'package', specifier: '@acme/core/lib/text' },
+  );
+  assert.deepEqual(
+    packageSpecifier(srcInternal, consumerFile, consumerDir),
+    { kind: 'unexported', packageName: '@acme/core', packageRoot: pkgDir },
+  );
+});
+
 test('path-identity helpers and emittedPathOf classify declarations, runtime extensions, spelled sources, and JSX preserve', () => {
   // protects: G2.2 path-identity leaf helpers and emittedPathOf
   assert.equal(isDeclarationFilename('a.d.ts'), true);
