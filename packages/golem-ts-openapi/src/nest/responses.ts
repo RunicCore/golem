@@ -16,7 +16,7 @@ import {
 } from './analysis-utils.js';
 import { decoratorOptions, inApplicationOrder, readNumber, readString, type DecoratorOptions, type MetadataReader } from './metadata.js';
 import { evaluateStaticValue } from '@exprtlabs/golem/internal/static-value';
-import { NEST_COMMON, NEST_SWAGGER } from './packages.js';
+import type { DecoratorCatalog } from './packages.js';
 import { callArguments, decoratorsOf } from './symbols.js';
 import { DEFAULT_MEDIA_TYPE, type DecoratorInfo, type NestAnalysisContext, type NestHttpMethod, type RequestBodyDescription, type ResponseDescription, type TypeReference } from './types.js';
 const DEFAULT_RESPONSE_STATUS: Record<NestHttpMethod, string> = {
@@ -105,8 +105,9 @@ const NAMED_RESPONSE_STATUS: Readonly<Record<string, string>> = {
   ApiDefaultResponse: 'default',
 };
 
-function isSwaggerResponseDecorator(decorator: DecoratorInfo): boolean {
-  return decorator.packageName === NEST_SWAGGER
+function isSwaggerResponseDecorator(decorator: DecoratorInfo, catalog: DecoratorCatalog): boolean {
+  return decorator.packageName !== undefined
+    && catalog.openApiPackages.includes(decorator.packageName)
     && decorator.name !== undefined
     && (decorator.name === 'ApiResponse' || /^Api.+Response$/.test(decorator.name));
 }
@@ -274,7 +275,7 @@ function applySwaggerResponses(
 ): Map<string, ResponseDescription> {
   const result = new Map(inherited);
   // experimentalDecorators apply bottom-to-top, matching Nest Reflect.defineMetadata order.
-  for (const decorator of inApplicationOrder(decorators.filter(isSwaggerResponseDecorator))) {
+  for (const decorator of inApplicationOrder(decorators.filter(item => isSwaggerResponseDecorator(item, context.catalog)))) {
     const name = decorator.name ?? 'ApiResponse';
     if (name !== 'ApiResponse' && NAMED_RESPONSE_STATUS[name] === undefined) {
       invalidStatus(
@@ -302,7 +303,7 @@ function classSwaggerResponses(
     responses = applySwaggerResponses(
       context,
       method,
-      decoratorsOf(context.checker, classDeclaration),
+      decoratorsOf(context.checker, classDeclaration, context.catalog),
       runtimeStatus,
       'class',
       responses,
@@ -327,8 +328,8 @@ export function parseResponses(
   controllerClass: ts.ClassDeclaration,
 ): ResponseDescription[] {
   const checker = context.checker;
-  const methodDecorators = decoratorsOf(checker, method);
-  const httpCode = hasDecorator(methodDecorators, 'HttpCode', NEST_COMMON);
+  const methodDecorators = decoratorsOf(checker, method, context.catalog);
+  const httpCode = hasDecorator(methodDecorators, 'HttpCode', context.catalog.httpPackages);
   const statusOverride = httpCode ? nestHttpCodeStatus(context, method, httpCode) : undefined;
   const defaults = responseDefaults(context, method, controllerClass, httpMethod, statusOverride);
   const runtimeStatus = defaults[0]?.status ?? DEFAULT_RESPONSE_STATUS[httpMethod];
@@ -382,7 +383,7 @@ function nestResponseHeaders(
 ): { readonly headers: Record<string, unknown>; readonly mediaType?: string } {
   const headers: Record<string, unknown>[] = [];
   let mediaType: string | undefined;
-  for (const decorator of hasAnyDecorator(inApplicationOrder(decorators), ['Header'], NEST_COMMON)) {
+  for (const decorator of hasAnyDecorator(inApplicationOrder(decorators), ['Header'], reader.catalog.httpPackages)) {
     const [nameArgument, valueArgument] = callArguments(decorator);
     const name = readString(reader, nameArgument, '@Header() name', TsToOpenApiDiagnosticCode.UnsupportedRouteDecorator);
     if (name === undefined) continue;
@@ -401,7 +402,7 @@ export function parseRequestBody(
   context: NestAnalysisContext,
   decorators: readonly DecoratorInfo[],
 ): RequestBodyDescription | undefined {
-  const decorator = hasDecorator(decorators, 'ApiBody', NEST_SWAGGER);
+  const decorator = hasDecorator(decorators, 'ApiBody', context.catalog.openApiPackages);
   if (!decorator) return undefined;
   const options = decoratorOptions(context, decorator);
   const typed = typeExpressionFromApiOption(context.checker, options.expression('type'));

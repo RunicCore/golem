@@ -8,7 +8,7 @@ import {
   type TsToOpenApiDiagnostic,
 } from '../diagnostics.js';
 import { findBuiltinClass } from '@exprtlabs/golem/internal/type-analysis';
-import { NEST_SWAGGER } from './packages.js';
+import type { DecoratorCatalog } from './packages.js';
 import { evaluateStaticValue, isStaticArray, resolveValueSymbol, singleReturnExpression, unwrapExpression } from '@exprtlabs/golem/internal/static-value';
 import { hasDecorator, isTypeScriptBuiltinConstructor, unwrapAsyncType } from './analysis-utils.js';
 import {
@@ -31,6 +31,7 @@ import { decoratorsOf } from './symbols.js';
 import type { TypeReference } from './types.js';
 
 interface DtoSchemaOptions extends SchemaMergeOptions {
+  readonly catalog: DecoratorCatalog;
   readonly isAuthoritativeType?: (type: ts.Type, node: ts.Node | undefined) => boolean;
   /** Receives non-fatal findings, such as a Swagger `type` this adapter does not model. */
   readonly onWarning?: (warning: TsToOpenApiDiagnostic) => void;
@@ -200,10 +201,10 @@ function nodeForProperty(property: ts.Symbol, fallback: ts.Node): ts.Node {
 
 function propertyMetadata(reader: MetadataReader, property: ts.Symbol, fallback: ts.Node): PropertyMetadata | undefined {
   const node = nodeForProperty(property, fallback);
-  const decorators = decoratorsOf(reader.checker, node);
-  const hide = hasDecorator(decorators, 'ApiHideProperty', NEST_SWAGGER);
-  const api = hasDecorator(decorators, 'ApiProperty', NEST_SWAGGER);
-  const optional = hasDecorator(decorators, 'ApiPropertyOptional', NEST_SWAGGER);
+  const decorators = decoratorsOf(reader.checker, node, reader.catalog);
+  const hide = hasDecorator(decorators, 'ApiHideProperty', reader.catalog.openApiPackages);
+  const api = hasDecorator(decorators, 'ApiProperty', reader.catalog.openApiPackages);
+  const optional = hasDecorator(decorators, 'ApiPropertyOptional', reader.catalog.openApiPackages);
   const decorator = api ?? optional;
   if (!hide && !decorator) return undefined;
   return {
@@ -513,6 +514,7 @@ function overlay(
   try {
     const reader: MetadataReader = {
       checker,
+      catalog: options.catalog,
       ...(options.registerSchemaComponent ? { registerSchemaComponent: options.registerSchemaComponent } : {}),
       ...(options.onWarning ? { onWarning: options.onWarning } : {}),
     };
@@ -565,7 +567,7 @@ export function applySwaggerPropertyMetadata(
   type: ts.Type,
   schema: DtoSchema,
   sourceNode: ts.Node,
-  options: DtoSchemaOptions = {},
+  options: DtoSchemaOptions,
 ): DtoSchema {
   return overlay(checker, type, schema, sourceNode, options, new Set());
 }

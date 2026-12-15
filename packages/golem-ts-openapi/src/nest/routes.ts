@@ -11,7 +11,7 @@ import {
 import { baseClassDeclarations, classHierarchyBaseToDerived, evaluateContextExpression, evaluateStringValues, hasAnyDecorator, hasDecorator } from './analysis-utils.js';
 import { callStringValues, decoratorOptions, parseSecurity, parseTags, readBoolean, type MetadataReader } from './metadata.js';
 import { literalPropertyName, resolveValueSymbol, unwrapExpression } from '@exprtlabs/golem/internal/static-value';
-import { NEST_COMMON, NEST_SWAGGER } from './packages.js';
+import type { DecoratorCatalog } from './packages.js';
 import { isUriVersioningType, URI_VERSIONING_TYPES_PHRASE } from '../uri-versioning.js';
 import { callArguments, decoratorsOf, propertyInitializer, staticObject } from './symbols.js';
 import { classParameterDecorators, parseParameters, parseParameterOverride } from './parameters.js';
@@ -187,8 +187,9 @@ function parseUriVersioning(value: unknown): UriVersioning {
 function classControllerPath(
   checker: ts.TypeChecker,
   classDeclaration: ts.ClassDeclaration,
+  catalog: DecoratorCatalog,
 ): { readonly path: ts.Expression | undefined; readonly version?: ts.Expression } {
-  const controller = hasDecorator(decoratorsOf(checker, classDeclaration), 'Controller', NEST_COMMON);
+  const controller = hasDecorator(decoratorsOf(checker, classDeclaration, catalog), 'Controller', catalog.httpPackages);
   if (!controller) throw new Error(`Controller class ${classDeclaration.name?.text ?? '<anonymous>'} has no @Controller decorator.`);
   const argument = callArguments(controller)[0];
   const object = staticObject(argument);
@@ -247,12 +248,13 @@ function routeDecorator(
   reader: MetadataReader,
   decorators: readonly DecoratorInfo[],
 ): RouteDecorator | undefined {
+  const isHttpPackage = (packageName: string | undefined): boolean => packageName !== undefined && reader.catalog.httpPackages.includes(packageName);
   // Check every decorator first so the diagnostic does not depend on decorator order.
-  const unsupported = decorators.find(decorator => decorator.packageName === NEST_COMMON
+  const unsupported = decorators.find(decorator => isHttpPackage(decorator.packageName)
     && decorator.name !== undefined && UNSUPPORTED_ROUTE_DECORATORS.has(decorator.name));
   if (unsupported) unsupportedRoute(unsupported);
   for (const decorator of decorators) {
-    if (decorator.packageName !== NEST_COMMON) continue;
+    if (!isHttpPackage(decorator.packageName)) continue;
     if (decorator.name === 'RequestMapping') return requestMappingRoute(reader, decorator);
     const method = decorator.name ? ROUTE_DECORATORS.get(decorator.name) : undefined;
     const path = callArguments(decorator)[0];
@@ -272,7 +274,7 @@ function routeExcluded(
   reader: MetadataReader,
   decorators: readonly DecoratorInfo[],
 ): boolean {
-  const matches = [...hasAnyDecorator(decorators, ['ApiExcludeEndpoint'], NEST_SWAGGER)].reverse();
+  const matches = [...hasAnyDecorator(decorators, ['ApiExcludeEndpoint'], reader.catalog.openApiPackages)].reverse();
   let disable = false;
   for (const decorator of matches) {
     // An omitted argument excludes the endpoint; `false` includes it.
@@ -294,16 +296,16 @@ function parseOperation(
   readonly produces?: readonly string[];
   readonly security?: readonly Record<string, string[]>[];
 } {
-  const decorators = decoratorsOf(reader.checker, method);
-  const operation = hasDecorator(decorators, 'ApiOperation', NEST_SWAGGER);
+  const decorators = decoratorsOf(reader.checker, method, reader.catalog);
+  const operation = hasDecorator(decorators, 'ApiOperation', reader.catalog.openApiPackages);
   const options = operation && decoratorOptions(reader, operation);
   const operationId = options?.string('operationId');
   const summary = options?.documentationString('summary');
   const description = options?.documentationString('description');
   const deprecated = options?.boolean('deprecated');
   const tags = parseTags(reader, decorators);
-  const producesDecorator = hasDecorator(decorators, 'ApiProduces', NEST_SWAGGER);
-  const consumesDecorator = hasDecorator(decorators, 'ApiConsumes', NEST_SWAGGER);
+  const producesDecorator = hasDecorator(decorators, 'ApiProduces', reader.catalog.openApiPackages);
+  const consumesDecorator = hasDecorator(decorators, 'ApiConsumes', reader.catalog.openApiPackages);
   const produces = producesDecorator ? callStringValues(reader, producesDecorator) : undefined;
   const consumes = consumesDecorator ? callStringValues(reader, consumesDecorator) : undefined;
   const security = parseSecurity(reader, decorators);
@@ -321,8 +323,9 @@ function parseOperation(
 
 function versionExpressions(
   decorators: readonly DecoratorInfo[],
+  catalog: DecoratorCatalog,
 ): readonly ts.Expression[] {
-  const decorator = hasDecorator(decorators, 'Version', NEST_COMMON);
+  const decorator = hasDecorator(decorators, 'Version', catalog.httpPackages);
   return decorator ? [...callArguments(decorator)] : [];
 }
 
@@ -357,16 +360,16 @@ async function analyzeController(
   globalPrefix: string | undefined,
   uriVersioning: UriVersioning,
 ): Promise<readonly ControllerRoute[]> {
-  const classDecorators = decoratorsOf(context.checker, classDeclaration);
-  const controllerPath = classControllerPath(context.checker, classDeclaration);
+  const classDecorators = decoratorsOf(context.checker, classDeclaration, context.catalog);
+  const controllerPath = classControllerPath(context.checker, classDeclaration, context.catalog);
   const classExpansion = expandOptionalSegments(await evaluateStringValues(controllerPath.path, context, ['']), classDeclaration);
   const classPaths = classExpansion.paths;
   const classVersionValues = await versionValues(
-    controllerPath.version ? [controllerPath.version] : versionExpressions(classDecorators),
+    controllerPath.version ? [controllerPath.version] : versionExpressions(classDecorators, context.catalog),
     context,
   );
   // @nestjs/swagger class tags and security accumulate along the constructor chain, base first.
-  const hierarchy = classHierarchyBaseToDerived(context.checker, classDeclaration).map(item => decoratorsOf(context.checker, item));
+  const hierarchy = classHierarchyBaseToDerived(context.checker, classDeclaration).map(item => decoratorsOf(context.checker, item, context.catalog));
   const classTags = hierarchy.flatMap(item => parseTags(context, item));
   const classSecurity = hierarchy.flatMap(item => parseSecurity(context, item) ?? []);
   const methods = classMethods(context.checker, classDeclaration);
@@ -374,7 +377,7 @@ async function analyzeController(
   const controllerName = classDeclaration.name?.text
     ?? stripSourceSuffix(path.basename(classDeclaration.getSourceFile().fileName), context.suffixes);
   for (const method of methods) {
-    const decorators = decoratorsOf(context.checker, method);
+    const decorators = decoratorsOf(context.checker, method, context.catalog);
     if (routeExcluded(context, decorators)) continue;
     const selected = routeDecorator(context, decorators);
     if (!selected) continue;
@@ -392,7 +395,7 @@ async function analyzeController(
     const optionalNames = new Set([...classExpansion.optionalNames, ...routeExpansion.optionalNames]);
     const operation = parseOperation(context, method);
     const parameterResult = parseParameters(context, method, classDeclaration);
-    const methodVersions = await versionValues(versionExpressions(decorators), context);
+    const methodVersions = await versionValues(versionExpressions(decorators, context.catalog), context);
     const versions = methodVersions.length > 0 ? methodVersions : classVersionValues.length > 0 ? classVersionValues : uriVersioning.defaultVersions.length > 0 ? uriVersioning.defaultVersions : [''];
     const effectiveVersions = uriVersioning.enabled
       ? versions
@@ -410,7 +413,7 @@ async function analyzeController(
       ? { ...parsedBody, declaredType: wholeBody.type }
       : parsedBody;
     const parameterOverrides = {
-      ...parseParameterOverride(context, classParameterDecorators(context.checker, method, classDeclaration)),
+      ...parseParameterOverride(context, classParameterDecorators(context.checker, method, classDeclaration, context.catalog)),
       ...parseParameterOverride(context, decorators),
     };
     const pathExpansion = routePaths.length > 1 || classPaths.length > 1;
@@ -475,7 +478,7 @@ async function analyzeController(
  * the class) is true.
  */
 function apiExcludeController(reader: MetadataReader, decorators: readonly DecoratorInfo[]): boolean {
-  const nearest = hasAnyDecorator(decorators, ['ApiExcludeController'], NEST_SWAGGER).at(-1);
+  const nearest = hasAnyDecorator(decorators, ['ApiExcludeController'], reader.catalog.openApiPackages).at(-1);
   if (!nearest) return false;
   return readBoolean(reader, callArguments(nearest)[0], '@ApiExcludeController()', TsToOpenApiDiagnosticCode.UnsupportedRouteDecorator) ?? true;
 }
@@ -487,9 +490,9 @@ function exportedControllerClasses(
   const controllers: ts.ClassDeclaration[] = [];
   for (const statement of sourceFile.statements) {
     if (!ts.isClassDeclaration(statement) || !exportClass(statement)) continue;
-    const decorators = decoratorsOf(context.checker, statement);
+    const decorators = decoratorsOf(context.checker, statement, context.catalog);
     if (apiExcludeController(context, decorators)) continue;
-    if (hasDecorator(decorators, 'Controller', NEST_COMMON)) controllers.push(statement);
+    if (hasDecorator(decorators, 'Controller', context.catalog.httpPackages)) controllers.push(statement);
   }
   return controllers;
 }

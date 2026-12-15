@@ -245,7 +245,7 @@ test('the plan entries and the run-time entries of every generator package impor
     return Object.entries(manifest.exports).filter(([key]) => key !== manifest.golem.generator && !extensions.includes(key)).map(([, target]) => path.join(folder, target.import));
   };
   const entries = ['golem-model', 'golem-ts-openapi', 'golem-openapi-ts'].flatMap(lightEntries);
-  assert.equal(entries.length, 9);
+  assert.equal(entries.length, 11);
   const planHelpers = /\/@exprtlabs\/golem\/dist\/tooling\/(?:job-facts|plan-support|generated-paths)\.js$/;
   for (const entry of entries) {
     // The nest and mobx peers are not installed: they are run-time imports of the app.

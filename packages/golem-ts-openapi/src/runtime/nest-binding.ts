@@ -4,10 +4,11 @@
  * `objectCodecFromMetatype`; the decorators are internal because only generated code calls them.
  */
 import { createParamDecorator, type ExecutionContext } from '@nestjs/common';
-import { presentValue, recordOrUndefined, requireModelObject, unknownDiscriminatorValue, type DiscriminatorValue, type InternalObjectCodec } from '@exprtlabs/golem/internal/model-runtime';
+import type { DiscriminatorValue, InternalObjectCodec } from '@exprtlabs/golem/internal/model-runtime';
 import type { GeneratedModelConstructor } from '@exprtlabs/golem/model';
 import { getIModelClass, getObjectCodec, type ObjectCodec, type SerdeOptions } from '@exprtlabs/golem/serde';
-import { decodeQueryField, type QueryFieldTable } from './query-decode.js';
+import type { QueryFieldTable } from './query-decode.js';
+import { createDiscriminatedUnionInput, createQueryWireDecoder, type QueryWireDecoder } from './wire-binding.js';
 
 declare module '@exprtlabs/golem/internal/model-runtime' {
   /** The nest extension's data on a codec: the fields of the model that a query string decodes, by name. */
@@ -177,32 +178,9 @@ export function nestModelUnion(property: string, variants: readonly NestUnionVar
 
 /** The union of the variants, or undefined while the codec of one is not registered. */
 function nestUnionInput(property: string, variants: readonly NestUnionVariant[]): NestUnionBinding | undefined {
-  const members = variants.map(([values, id]) => ({ values, codec: getObjectCodec(id), construct: getIModelClass(id) }));
-  const registered = members.flatMap((member) => member.codec === undefined ? [] : [{ ...member, codec: member.codec }]);
-  if (registered.length !== members.length) return undefined;
-  const picked = (record: Readonly<Record<string, unknown>>): (typeof registered)[number] | undefined => {
-    const tag = presentValue(record, property);
-    return registered.find((member) => member.values.includes(tag as DiscriminatorValue));
-  };
-  return {
-    key: JSON.stringify([property, variants]),
-    fromWireFormat(wire, options) {
-      const record = requireModelObject(wire, 'The input');
-      const member = picked(record);
-      if (!member) return unknownDiscriminatorValue(property, presentValue(record, property), 'deserialize');
-      return member.codec.fromWireFormat(wire, { ...options, construct: member.construct });
-    },
-    decodeQuery(query) {
-      const record = recordOrUndefined(query);
-      const tag = record && presentValue(record, property);
-      // A query tag is text: the picked variant decodes it to a number or a boolean when its tag has that type.
-      const member = typeof tag === 'string' ? registered.find((each) => each.values.some((value) => String(value) === tag)) : undefined;
-      return member ? queryWireDecoder(member.codec)(query) : query;
-    },
-  };
+  const resolved = createDiscriminatedUnionInput(property, variants, (codec, query) => queryWireDecoder(codec)(query));
+  return resolved.ok ? resolved.union : undefined;
 }
-
-type QueryWireDecoder = (query: unknown) => unknown;
 
 const queryWireDecoders = new WeakMap<InternalObjectCodec, QueryWireDecoder>();
 
@@ -218,21 +196,7 @@ export function queryWireDecoder(input: ModelInput): QueryWireDecoder {
   const codec = input;
   const cached = queryWireDecoders.get(codec);
   if (cached) return cached;
-  const decoded = Object.entries(codec.data?.nest ?? {});
-  const decoder: QueryWireDecoder = decoded.length === 0 ? (query) => query : (query) => {
-    const record = recordOrUndefined(query);
-    if (!record) return query;
-    let copy: Record<string, unknown> | undefined;
-    for (const [name, shape] of decoded) {
-      if (!Object.hasOwn(record, name)) continue;
-      copy ??= { ...record };
-      // Define rather than assign so a field named __proto__ stays data.
-      Object.defineProperty(copy, name, {
-        value: decodeQueryField(record[name], shape), writable: true, enumerable: true, configurable: true,
-      });
-    }
-    return copy ?? query;
-  };
+  const decoder = createQueryWireDecoder(codec.data?.nest);
   queryWireDecoders.set(codec, decoder);
   return decoder;
 }

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import * as ts from '@exprtlabs/golem/internal/ts';
 import { parameterIdentity } from '@exprtlabs/golem/internal/generator-support';
 import {
@@ -24,8 +26,8 @@ import {
   unionModelIds,
 } from './analysis-utils.js';
 import { isStaticArray } from '@exprtlabs/golem/internal/static-value';
-import { arrayItemNode, staticDecoratorKey } from '@exprtlabs/golem/internal/type-analysis';
-import { NEST_COMMON, NEST_SWAGGER } from './packages.js';
+import { arrayItemNode, resolveSymbol, staticDecoratorKey } from '@exprtlabs/golem/internal/type-analysis';
+import type { DecoratorCatalog } from './packages.js';
 import { decoratorOptions, headerOptionsList, inApplicationOrder, readString, type DecoratorOptions, type MetadataReader } from './metadata.js';
 import { callArguments, decoratorsOf, staticObject } from './symbols.js';
 import type { ControllerParameter, DecoratorInfo, NestAnalysisContext, ParameterOverride, TypeReference } from './types.js';
@@ -69,7 +71,7 @@ function parameterOptionsOf(
   decorators: readonly DecoratorInfo[],
   names: readonly string[],
 ): readonly ParameterOptions[] {
-  return hasAnyDecorator(decorators, names, NEST_SWAGGER).flatMap((decorator): readonly ParameterOptions[] => {
+  return hasAnyDecorator(decorators, names, reader.catalog.openApiPackages).flatMap((decorator): readonly ParameterOptions[] => {
     if (decorator.name !== 'ApiHeaders') return [{ decorator, options: decoratorOptions(reader, decorator) }];
     return headerOptionsList(reader, decorator).map(options => ({ decorator, options }));
   });
@@ -96,12 +98,13 @@ export function classParameterDecorators(
   checker: ts.TypeChecker,
   method: ts.MethodDeclaration,
   controllerClass: ts.ClassLikeDeclaration,
+  catalog: DecoratorCatalog,
 ): readonly DecoratorInfo[] {
   const headers = classHierarchyBaseToDerived(checker, controllerClass)
-    .flatMap(declaration => hasAnyDecorator(decoratorsOf(checker, declaration), ['ApiHeader', 'ApiHeaders'], NEST_SWAGGER));
+    .flatMap(declaration => hasAnyDecorator(decoratorsOf(checker, declaration, catalog), ['ApiHeader', 'ApiHeaders'], catalog.openApiPackages));
   const declaring = method.parent;
   const own = ts.isClassLike(declaring)
-    ? hasAnyDecorator(decoratorsOf(checker, declaring), ['ApiQuery', 'ApiParam'], NEST_SWAGGER)
+    ? hasAnyDecorator(decoratorsOf(checker, declaring, catalog), ['ApiQuery', 'ApiParam'], catalog.openApiPackages)
     : [];
   return [...headers, ...own];
 }
@@ -187,11 +190,11 @@ function parameterLocation(
     ['Headers', 'header'],
   ];
   for (const [name, location] of locations) {
-    const decorator = hasDecorator(decorators, name, NEST_COMMON);
+    const decorator = hasDecorator(decorators, name, reader.catalog.httpPackages);
     if (decorator) return { location, name: parameterKey(reader, decorator) };
   }
   for (const { name, packageName } of decorators) {
-    if (packageName !== NEST_COMMON || name === undefined) continue;
+    if (packageName === undefined || !reader.catalog.httpPackages.includes(packageName) || name === undefined) continue;
     const handling = INJECTED_PARAMETER_DECORATORS.get(name);
     if (handling !== undefined) return { injected: { name, handling } };
   }
@@ -383,6 +386,55 @@ function arrayFieldPath(checker: ts.TypeChecker, type: ts.Type, node: ts.Node, s
   return undefined;
 }
 
+const runicCorePackageRootCache = new Map<string, string | undefined>();
+
+/** Finds the enclosing `@runic/core` package root for `fileName`, cached by directory. */
+function findRunicCorePackageRoot(fileName: string): string | undefined {
+  const startDir = path.dirname(fileName);
+  if (runicCorePackageRootCache.has(startDir)) return runicCorePackageRootCache.get(startDir);
+  const visited: string[] = [];
+  let dir = startDir;
+  let found: string | undefined;
+  for (;;) {
+    if (runicCorePackageRootCache.has(dir)) {
+      found = runicCorePackageRootCache.get(dir);
+      break;
+    }
+    visited.push(dir);
+    const manifestPath = path.join(dir, 'package.json');
+    if (fs.existsSync(manifestPath)) {
+      try {
+        const parsed: unknown = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        if (parsed !== null && typeof parsed === 'object' && 'name' in parsed && typeof parsed.name === 'string') {
+          found = parsed.name === '@runic/core' ? dir : undefined;
+          break;
+        }
+      } catch {
+        // Ignore unreadable package.json and continue walking up.
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  for (const d of visited) runicCorePackageRootCache.set(d, found);
+  return found;
+}
+
+/** True when a `@runic/core` decorator originates from the `@runic/core/http` kernel rather than a custom-param subpath (e.g. `@JWTContent`, `@RequestTraceContext`). */
+function isRunicHttpParameterDecorator(checker: ts.TypeChecker, item: DecoratorInfo): boolean {
+  const sym = resolveSymbol(checker, checker.getSymbolAtLocation(item.expression));
+  const declarations = sym?.declarations;
+  if (!declarations || declarations.length === 0) return false;
+  return declarations.some((decl: ts.Declaration) => {
+    const file = decl.getSourceFile().fileName;
+    const pkgRoot = findRunicCorePackageRoot(file);
+    if (pkgRoot === undefined) return false;
+    const rel = path.relative(pkgRoot, file).replace(/\\/g, '/');
+    return rel.startsWith('http/') || rel.startsWith('dist/http/') || rel.startsWith('src/http/') || /^(?:(?:dist|src)\/)?http\.(?:[cm]?[jt]s|d\.[cm]?ts)$/.test(rel);
+  });
+}
+
 export function parseParameters(
   context: NestAnalysisContext,
   method: ts.MethodDeclaration,
@@ -397,20 +449,22 @@ export function parseParameters(
   let manualResponse: ts.ParameterDeclaration | undefined;
   const signature = controllerMethodSignature(context.checker, method, controllerClass);
   method.parameters.forEach((parameter, index) => {
-    const decorators = decoratorsOf(context.checker, parameter);
+    const decorators = decoratorsOf(context.checker, parameter, context.catalog);
     const location = parameterLocation(context, decorators);
     if (location.injected) {
       const { name: injected, handling } = location.injected;
       switch (handling) {
         case 'manual-response': {
-          const decorator = hasDecorator(decorators, injected, NEST_COMMON);
+          const decorator = hasDecorator(decorators, injected, context.catalog.httpPackages);
           if (decorator && resPassthrough(context, decorator)) return;
           manualResponse = parameter;
           return;
         }
         case 'skip': return;
-        case 'reject':
-          throw new TsToOpenApiError(diagnostic(parameter.getSourceFile(), parameter, TsToOpenApiDiagnosticCode.UnsupportedNestParameter, `Nest parameter decorator @${injected} injects runtime request state and has no OpenAPI parameter mapping.`));
+        case 'reject': {
+          const frameworkName = context.catalog.kind === 'runic' ? 'Runic' : 'Nest';
+          throw new TsToOpenApiError(diagnostic(parameter.getSourceFile(), parameter, TsToOpenApiDiagnosticCode.UnsupportedNestParameter, `${frameworkName} parameter decorator @${injected} injects runtime request state and has no OpenAPI parameter mapping.`));
+        }
         default: {
           const unhandled: never = handling;
           return unhandled;
@@ -418,8 +472,16 @@ export function parseParameters(
       }
     }
     if (!location.location) {
-      if (decorators.some(item => item.packageName === NEST_COMMON)) {
-        throw new TsToOpenApiError(diagnostic(parameter.getSourceFile(), parameter, TsToOpenApiDiagnosticCode.UnrepresentableNestParameter, 'A Nest parameter decorator is not representable as an OpenAPI parameter.'));
+      if (
+        decorators.some(
+          (item) =>
+            item.packageName !== undefined &&
+            context.catalog.httpPackages.includes(item.packageName) &&
+            (context.catalog.kind !== 'runic' || isRunicHttpParameterDecorator(context.checker, item)),
+        )
+      ) {
+        const frameworkName = context.catalog.kind === 'runic' ? 'Runic' : 'Nest';
+        throw new TsToOpenApiError(diagnostic(parameter.getSourceFile(), parameter, TsToOpenApiDiagnosticCode.UnrepresentableNestParameter, `A ${frameworkName} parameter decorator is not representable as an OpenAPI parameter.`));
       }
       return;
     }
@@ -463,8 +525,8 @@ export function parseParameters(
     }
     parameters.push(...flattenParameter(context, parameter, parameterType, location.location));
   });
-  const methodDecorators = decoratorsOf(context.checker, method);
-  const classDecorators = classParameterDecorators(context.checker, method, controllerClass);
+  const methodDecorators = decoratorsOf(context.checker, method, context.catalog);
+  const classDecorators = classParameterDecorators(context.checker, method, controllerClass, context.catalog);
   // `@nestjs/swagger` puts class-level headers before the route's own parameters.
   const classHeaders: ControllerParameter[] = [];
   for (const [decoratorNames, location] of SWAGGER_PARAMETER_LOCATIONS) {

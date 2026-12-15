@@ -11,24 +11,30 @@ import {
 import { evaluateRouteExpression } from '../evaluation/evaluate.js';
 import type { DecoratorInfo, NestAnalysisContext, TypeReference } from './types.js';
 
-function isDecorator(info: DecoratorInfo, name: string, packageName?: string): boolean {
-  return info.name === name && (packageName === undefined || info.packageName === packageName);
+function matchesPackage(packageName: string | undefined, allowed?: string | readonly string[]): boolean {
+  if (allowed === undefined) return true;
+  if (packageName === undefined) return false;
+  return typeof allowed === 'string' ? packageName === allowed : allowed.includes(packageName);
+}
+
+function isDecorator(info: DecoratorInfo, name: string, packages?: string | readonly string[]): boolean {
+  return info.name === name && matchesPackage(info.packageName, packages);
 }
 
 export function hasDecorator(
   decorators: readonly DecoratorInfo[],
   name: string,
-  packageName?: string,
+  packages?: string | readonly string[],
 ): DecoratorInfo | undefined {
-  return decorators.find(item => isDecorator(item, name, packageName));
+  return decorators.find(item => isDecorator(item, name, packages));
 }
 
 export function hasAnyDecorator(
   decorators: readonly DecoratorInfo[],
   names: readonly string[],
-  packageName?: string,
+  packages?: string | readonly string[],
 ): readonly DecoratorInfo[] {
-  return decorators.filter(item => names.some(name => isDecorator(item, name, packageName)));
+  return decorators.filter(item => names.some(name => isDecorator(item, name, packages)));
 }
 
 function isUserValueDeclaration(declaration: ts.Node | undefined): boolean {

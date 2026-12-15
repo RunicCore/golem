@@ -1,10 +1,11 @@
 {
   "name": "@exprtlabs/golem-ts-openapi",
   "version": "1.2.0",
-  "description": "Generate OpenAPI documents from TypeScript controllers without starting the application",
+  "description": "Generate OpenAPI documents and runtime route codecs from NestJS or Runic TypeScript controllers without starting the application",
   "keywords": [
     "openapi",
     "nestjs",
+    "runic",
     "typescript",
     "golem",
     "codegen",
@@ -41,7 +42,8 @@
     "plan": "./plan",
     "generator": "./generator",
     "extensions": {
-      "nest": "./nest-extension"
+      "nest": "./nest-extension",
+      "runic": "./runic-extension"
     },
     "schema": "./golem-schema.json"
   },
@@ -70,6 +72,21 @@
       "types": "./dist/runtime/runtime-nest.d.ts",
       "import": "./dist/runtime/runtime-nest.js",
       "default": "./dist/runtime/runtime-nest.js"
+    },
+    "./runic-extension": {
+      "types": "./dist/runic/rewrite-participant.d.ts",
+      "import": "./dist/runic/rewrite-participant.js",
+      "default": "./dist/runic/rewrite-participant.js"
+    },
+    "./runic": {
+      "types": "./dist/runtime/runic.d.ts",
+      "import": "./dist/runtime/runic.js",
+      "default": "./dist/runtime/runic.js"
+    },
+    "./internal/runic-runtime": {
+      "types": "./dist/runtime/runic-binding.d.ts",
+      "import": "./dist/runtime/runic-binding.js",
+      "default": "./dist/runtime/runic-binding.js"
     }
   },
   "dependencies": {
