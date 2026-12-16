@@ -325,6 +325,115 @@ test('packageSpecifier canonicalizes symlinked package roots, rejects multi-star
   assert.equal(readManifest(manifestFile), undefined);
 });
 
+test('packageSpecifier resolves exports source condition for workspace .ts/.tsx/.mts/.cts files while enforcing conditional/array null exclusions and multi-entry precedence', t => {
+  // protects: T-1140 / T-1141 dual source/types exports, runtime/array null exclusions, multi-pass precedence, and TS source vs declaration classification
+  const tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'golem-source-cond-')));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const pkgDir = path.join(tempDir, 'core');
+  const consumerDir = path.join(tempDir, 'app');
+  fs.mkdirSync(path.join(pkgDir, 'lib'), { recursive: true });
+  fs.mkdirSync(path.join(pkgDir, 'dist/lib'), { recursive: true });
+  fs.mkdirSync(consumerDir, { recursive: true });
+  fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({
+    name: '@acme/core',
+    exports: {
+      // Source-only entry listed BEFORE runtime-backed dual entry must NOT shadow it.
+      './raw/text': { source: './lib/text.ts' },
+      // Earlier source entry must NOT shadow a later IMPORT_CONDITIONS entry.
+      './alt/direct': { source: './lib/direct.ts', default: './dist/lib/alt-direct.js' },
+      './direct': './lib/direct.js',
+      './lib/text': {
+        source: './lib/text.ts',
+        types: './dist/lib/text.d.ts',
+        default: './dist/lib/text.js',
+      },
+      './lib/button': {
+        source: './lib/button.tsx',
+        types: './dist/lib/button.d.ts',
+        default: './dist/lib/button.js',
+      },
+      './lib/esm': {
+        source: './lib/esm.mts',
+        types: './dist/lib/esm.d.mts',
+        default: './dist/lib/esm.mjs',
+      },
+      './lib/cjs': {
+        source: './lib/cjs.cts',
+        types: './dist/lib/cjs.d.cts',
+        default: './dist/lib/cjs.cjs',
+      },
+      // Conditional runtime null exclusions (must NOT be bypassed by preceding `types`).
+      './lib/cjs-only': {
+        source: './lib/cjs-only.ts',
+        types: './dist/lib/cjs-only.d.ts',
+        import: null,
+        require: './dist/lib/cjs-only.cjs',
+      },
+      './lib/default-null': {
+        default: null,
+        source: './lib/default-null.ts',
+      },
+      './lib/source-null': {
+        source: null,
+        types: './dist/lib/source-null.d.ts',
+        default: './dist/lib/source-null.js',
+      },
+      // Array null and empty-array exclusions per Node PACKAGE_TARGET_RESOLVE.
+      './lib/arr-null': [null, { source: './lib/arr-null.ts', default: './dist/lib/arr-null.js' }],
+      './lib/arr-empty': [],
+      './lib/internal-*': null,
+      './lib/*': {
+        source: './lib/*.ts',
+        types: './dist/lib/*.d.ts',
+        default: './dist/lib/*.js',
+      },
+    },
+  }));
+
+  const touch = (rel: string): string => {
+    const full = path.join(pkgDir, rel);
+    fs.writeFileSync(full, 'export {};\n');
+    return full;
+  };
+  const srcText = touch('lib/text.ts');
+  const dtsText = touch('dist/lib/text.d.ts');
+  const srcDirect = touch('lib/direct.ts');
+  const srcButton = touch('lib/button.tsx');
+  const srcEsm = touch('lib/esm.mts');
+  const dtsEsm = touch('dist/lib/esm.d.mts');
+  const srcCjs = touch('lib/cjs.cts');
+  const dtsCjs = touch('dist/lib/cjs.d.cts');
+  const dtsCss = touch('lib/styles.d.css.ts');
+  const srcInternal = touch('lib/internal-scan.ts');
+  const srcCjsOnly = touch('lib/cjs-only.ts');
+  const srcDefaultNull = touch('lib/default-null.ts');
+  const srcSourceNull = touch('lib/source-null.ts');
+  const srcArrNull = touch('lib/arr-null.ts');
+  const srcArrEmpty = touch('lib/arr-empty.ts');
+
+  fs.writeFileSync(path.join(consumerDir, 'package.json'), JSON.stringify({ name: 'app' }));
+  const consumerFile = path.join(consumerDir, 'index.ts');
+  fs.writeFileSync(consumerFile, 'export {};\n');
+
+  // Dual source/types/default resolution & multi-pass precedence (./lib/text beats earlier source-only ./raw/*).
+  assert.deepEqual(packageSpecifier(srcText, consumerFile, consumerDir), { kind: 'package', specifier: '@acme/core/lib/text' });
+  assert.deepEqual(packageSpecifier(dtsText, consumerFile, consumerDir), { kind: 'package', specifier: '@acme/core/lib/text' });
+  // Pass 1 IMPORT_CONDITIONS (./direct) beats earlier source fallback (./alt/direct).
+  assert.deepEqual(packageSpecifier(srcDirect, consumerFile, consumerDir), { kind: 'package', specifier: '@acme/core/direct' });
+  // .tsx, .mts, .cts workspace sources & .d.mts/.d.cts declarations resolve cleanly.
+  assert.deepEqual(packageSpecifier(srcButton, consumerFile, consumerDir), { kind: 'package', specifier: '@acme/core/lib/button' });
+  assert.deepEqual(packageSpecifier(srcEsm, consumerFile, consumerDir), { kind: 'package', specifier: '@acme/core/lib/esm' });
+  assert.deepEqual(packageSpecifier(dtsEsm, consumerFile, consumerDir), { kind: 'package', specifier: '@acme/core/lib/esm' });
+  assert.deepEqual(packageSpecifier(srcCjs, consumerFile, consumerDir), { kind: 'package', specifier: '@acme/core/lib/cjs' });
+  assert.deepEqual(packageSpecifier(dtsCjs, consumerFile, consumerDir), { kind: 'package', specifier: '@acme/core/lib/cjs' });
+  // Arbitrary declaration file (.d.css.ts) must NOT match `source` fallback.
+  assert.deepEqual(packageSpecifier(dtsCss, consumerFile, consumerDir), { kind: 'unexported', packageName: '@acme/core', packageRoot: pkgDir });
+  // Pattern, conditional runtime, source:null, array [null, ...], and empty-array [] exclusions must all stay unexported.
+  for (const blocked of [srcInternal, srcCjsOnly, srcDefaultNull, srcSourceNull, srcArrNull, srcArrEmpty]) {
+    assert.deepEqual(packageSpecifier(blocked, consumerFile, consumerDir), { kind: 'unexported', packageName: '@acme/core', packageRoot: pkgDir });
+  }
+});
+
 test('path-identity helpers and emittedPathOf classify declarations, runtime extensions, spelled sources, and JSX preserve', () => {
   // protects: G2.2 path-identity leaf helpers and emittedPathOf
   assert.equal(isDeclarationFilename('a.d.ts'), true);

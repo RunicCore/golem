@@ -9,7 +9,7 @@ import { canonicalPath, displayPath, errorMessage, failureText, GolemDiagnosticS
 import type { GolemDiagnostic } from './generator-core.js';
 import { emittedPathOf, nodeSpecifierEdits, resolvePathsAliasTarget } from './node-specifiers.js';
 import { writeChanged } from './outputs.js';
-import { isDeclarationFilename, isRelativeSpecifier, relativeSpecifierOf, resolveSpelledSource } from './path-identity.js';
+import { isRelativeSpecifier, isTypeScriptSourceFilename, relativeSpecifierOf, resolveSpelledSource } from './path-identity.js';
 import { recordLoadedFiles } from './load-record.js';
 import { GeneratorSessionResources, runPipeline } from './pipeline.js';
 import type { PipelineState } from './pipeline.js';
@@ -335,7 +335,7 @@ function collectModelOutputFiles(directory: string): string[] {
         isFile = stat.isFile();
       }
       if (isDir) visit(full);
-      else if (isFile && /\.[cm]?ts$/.test(entry.name) && !isDeclarationFilename(entry.name)) found.push(full);
+      else if (isFile && isTypeScriptSourceFilename(entry.name)) found.push(full);
     }
   };
   visit(directory);

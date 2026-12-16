@@ -38,10 +38,16 @@ export function isInstalledFile(filename: string): boolean {
 }
 
 const DECLARATION_FILENAME = /\.d\.(?:[^./\\]+\.)?[cm]?ts$/;
+const TYPESCRIPT_SOURCE_FILENAME = /\.(?:[cm]?ts|tsx)$/;
 
 /** Whether `filename` is a TypeScript declaration file (`.d.ts`, `.d.mts`, `.d.cts`, or arbitrary-extension `.d.<ext>.ts`). */
 export function isDeclarationFilename(filename: string): boolean {
   return DECLARATION_FILENAME.test(filename);
+}
+
+/** Whether `filename` is a non-declaration TypeScript source file (`.ts`, `.tsx`, `.mts`, or `.cts`). */
+export function isTypeScriptSourceFilename(filename: string): boolean {
+  return TYPESCRIPT_SOURCE_FILENAME.test(filename) && !isDeclarationFilename(filename);
 }
 
 const RUNTIME_EXTENSIONS: Readonly<Record<string, string>> = {
