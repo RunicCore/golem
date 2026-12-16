@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { canonicalPath, displayPath, isInsideDirectory, isRecord, recordOrUndefined } from './generator-core.js';
-import { canonicalFilename, isDeclarationFilename, isRelativeSpecifier, runtimeExtensionOf } from './path-identity.js';
+import { canonicalFilename, isRelativeSpecifier, isTypeScriptSourceFilename, runtimeExtensionOf } from './path-identity.js';
 import { matchStarPattern } from './star-pattern.js';
 
 type PackageSpecifierResult =
@@ -123,7 +123,10 @@ export function owningPackageName(file: string): string | undefined {
 /** Conditions a generated TypeScript file matches under Node's ESM rules, besides `default`. */
 const IMPORT_CONDITIONS: ReadonlySet<string> = new Set(['types', 'import', 'node', 'default']);
 
-/** Conditions used when a workspace compiles another package directly from its `.ts` source. */
+/** Runtime Node ESM conditions (excluding `types`), used to ensure `types` never masks a runtime `null` exclusion. */
+const RUNTIME_IMPORT_CONDITIONS: ReadonlySet<string> = new Set(['import', 'node', 'default']);
+
+/** Conditions used when a workspace compiles another package directly from its `.ts`/`.tsx` source. */
 const SOURCE_IMPORT_CONDITIONS: ReadonlySet<string> = new Set(['source', 'types', 'import', 'node', 'default']);
 
 /**
@@ -138,13 +141,12 @@ function resolveTarget(target: unknown, capture: string | undefined, conditions:
     return capture === undefined ? target : target.replaceAll('*', capture);
   }
   if (Array.isArray(target)) {
-    let excluded: null | undefined;
+    if (target.length === 0) return null;
     for (const item of target) {
       const resolved = resolveTarget(item, capture, conditions);
-      if (resolved === null) excluded = null;
-      else if (resolved !== undefined) return resolved;
+      if (resolved !== undefined) return resolved;
     }
-    return excluded;
+    return undefined;
   }
   if (target && typeof target === 'object') {
     for (const [condition, value] of Object.entries(target)) {
@@ -213,14 +215,9 @@ function matchRepeatedStarTarget(pattern: string, candidate: string): string | u
   return parts.join(capture) === candidate ? capture : undefined;
 }
 
-/**
- * The subpath through which Node resolves to `relativeFile`. Each exports entry proposes a subpath for the file;
- * the proposal stands only if resolving that subpath forward, with Node's precedence, `null` and condition rules,
- * lands on the file again.
- */
-function subpathFor(exportsField: unknown, relativeFile: string): string | undefined {
-  const map = subpathMap(exportsField);
-  const candidates = exportCandidates(relativeFile);
+function proposedSubpaths(map: Readonly<Record<string, unknown>>, candidates: readonly string[]): string[] {
+  const proposals: string[] = [];
+  const seen = new Set<string>();
   for (const [key, entry] of Object.entries(map)) {
     for (const target of targetStrings(entry)) {
       if (!target.startsWith('./')) continue;
@@ -233,16 +230,52 @@ function subpathFor(exportsField: unknown, relativeFile: string): string | undef
           const capture = matchRepeatedStarTarget(normalized, candidate);
           if (capture !== undefined) subpath = key.replace('*', capture);
         }
-        if (subpath === undefined) continue;
-        const resolved = resolveSubpath(map, subpath, IMPORT_CONDITIONS);
-        if (resolved && candidates.includes(resolved.slice(2))) return subpath;
-        if (resolved !== null && /\.[cm]?ts$/.test(relativeFile) && !isDeclarationFilename(relativeFile)) {
-          const sourceResolved = resolveSubpath(map, subpath, SOURCE_IMPORT_CONDITIONS);
-          if (sourceResolved && candidates.includes(sourceResolved.slice(2))) return subpath;
+        if (subpath !== undefined && !seen.has(subpath)) {
+          seen.add(subpath);
+          proposals.push(subpath);
         }
       }
     }
   }
+  return proposals;
+}
+
+/**
+ * The subpath through which Node resolves to `relativeFile`. Each exports entry proposes a subpath for the file;
+ * the proposal stands only if resolving that subpath forward, with Node's precedence, `null` and condition rules,
+ * lands on the file again.
+ */
+function subpathFor(exportsField: unknown, relativeFile: string): string | undefined {
+  const map = subpathMap(exportsField);
+  const candidates = exportCandidates(relativeFile);
+  const proposals = proposedSubpaths(map, candidates);
+
+  // Pass 1: standard Node + TypeScript import conditions across all entries.
+  for (const subpath of proposals) {
+    const resolved = resolveSubpath(map, subpath, IMPORT_CONDITIONS);
+    if (resolved && candidates.includes(resolved.slice(2))) return subpath;
+  }
+
+  if (!isTypeScriptSourceFilename(relativeFile)) return undefined;
+
+  // Pass 2: workspace `source` condition on runtime-backed entries (preferring entries valid in published Node ESM).
+  for (const subpath of proposals) {
+    const stdResolved = resolveSubpath(map, subpath, IMPORT_CONDITIONS);
+    const runtimeResolved = resolveSubpath(map, subpath, RUNTIME_IMPORT_CONDITIONS);
+    if (stdResolved === null || runtimeResolved === null || runtimeResolved === undefined) continue;
+    const sourceResolved = resolveSubpath(map, subpath, SOURCE_IMPORT_CONDITIONS);
+    if (sourceResolved && candidates.includes(sourceResolved.slice(2))) return subpath;
+  }
+
+  // Pass 3: workspace `source`-only entries (still respecting `null` exclusions under both import and runtime conditions).
+  for (const subpath of proposals) {
+    const stdResolved = resolveSubpath(map, subpath, IMPORT_CONDITIONS);
+    const runtimeResolved = resolveSubpath(map, subpath, RUNTIME_IMPORT_CONDITIONS);
+    if (stdResolved === null || runtimeResolved === null) continue;
+    const sourceResolved = resolveSubpath(map, subpath, SOURCE_IMPORT_CONDITIONS);
+    if (sourceResolved && candidates.includes(sourceResolved.slice(2))) return subpath;
+  }
+
   return undefined;
 }
 
